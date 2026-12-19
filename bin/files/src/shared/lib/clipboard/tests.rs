@@ -1,6 +1,6 @@
 use super::{
-    Clipboard, Error, Identity, Mode, Snapshot,
-    native::{DecodedUris, EncodedSnapshot, NativeClipboard},
+    Clipboard, Error, Identity, Mode, Snapshot, UriSnapshot,
+    native::{EncodedSnapshot, EncodedUris, NativeClipboard},
     protocol::{
         CLIPBOARD_ID, GNOME_FILES, KDE_CUT, PORTAL_FILE_TRANSFER, TEXT_PLAIN_MIMES,
         TEXT_PLAIN_UTF8, URI_LIST,
@@ -69,6 +69,7 @@ fn stale_cut_validation_cannot_override_a_newer_intent() {
             generation,
             Ok(OfferProbe {
                 snapshot: Some(cut),
+                uri_snapshot: None,
                 remote_copy: false,
                 portal_transfer: false,
             }
@@ -85,6 +86,7 @@ fn stale_cut_validation_cannot_override_a_newer_intent() {
             validating_generation,
             Ok(OfferProbe {
                 snapshot: Some(newer),
+                uri_snapshot: None,
                 remote_copy: false,
                 portal_transfer: false,
             }
@@ -211,15 +213,90 @@ fn remote_file_offers_preserve_cut_intent_without_becoming_local_paths() {
             b"cut\nsftp://example.com/home/user/a%20b",
         )],
     };
-    let DecodedUris { mode, uris } = NativeClipboard::decode_uris(&offer)
+    let decoded = NativeClipboard::decode_uris(&offer)
         .expect("URI format")
         .expect("offer");
-    assert_eq!(mode, Mode::Cut);
-    assert_eq!(uris, ["sftp://example.com/home/user/a%20b"]);
+    assert_eq!(decoded.mode, Mode::Cut);
+    assert_eq!(decoded.uris, ["sftp://example.com/home/user/a%20b"]);
+    assert!(!decoded.can_cancel());
     assert!(matches!(
         NativeClipboard::decode_snapshot(&offer),
         Err(Error::InvalidUri(_))
     ));
+}
+
+#[test]
+fn remote_cut_uris_round_trip_with_identity_and_partial_cas_cleanup() {
+    let u1 = "sftp://example.com/srv/a.txt".to_owned();
+    let u2 = "sftp://example.com/srv/b.txt".to_owned();
+    let snapshot = UriSnapshot::new(Mode::Cut, vec![u1.clone(), u2.clone()]);
+    let EncodedUris {
+        snapshot: written,
+        copyable,
+        entries,
+    } = NativeClipboard::encode_uris(&snapshot).expect("encode remote cut");
+    assert!(copyable);
+    assert_eq!(written.mode, Mode::Cut);
+    assert!(written.can_cancel());
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.mime_type == GNOME_FILES && e.bytes.starts_with(b"cut\n"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.mime_type == KDE_CUT && e.bytes == b"1")
+    );
+    assert!(entries.iter().any(|e| e.mime_type == CLIPBOARD_ID));
+
+    let offer = ClipboardMimeOffer {
+        revision: 12,
+        offered_mime_types: entries.iter().map(|e| e.mime_type.clone()).collect(),
+        entries,
+    };
+    let decoded = NativeClipboard::decode_uris(&offer)
+        .expect("decode uris")
+        .expect("uri snapshot");
+    assert_eq!(decoded, written);
+
+    let probed = Clipboard::interpret_offer(&offer).expect("interpret remote cut offer");
+    let mut cache = Cache::default();
+    let generation = cache.begin_refresh().expect("refresh");
+    assert!(cache.reconcile(generation, Ok(probed)));
+    assert!(cache.can_paste());
+    assert!(cache.is_cut_uri(&u1));
+    assert!(cache.is_cut_uri(&u2));
+
+    // Partial CAS cleanup keeps failed/skipped URI on the clipboard.
+    let remaining = written
+        .remaining_after(&decoded, std::slice::from_ref(&u1))
+        .expect("partial remaining");
+    assert_eq!(remaining, vec![u2.clone()]);
+
+    cache.note_uris_pasted(&written, std::slice::from_ref(&u1));
+    assert!(!cache.is_cut_uri(&u1));
+    assert!(cache.is_cut_uri(&u2));
+
+    // Newer clipboard write with distinct identity must never be overwritten by stale CAS.
+    let newer = UriSnapshot::new(Mode::Cut, vec![u1.clone(), u2.clone()]);
+    assert!(
+        written
+            .remaining_after(&newer, std::slice::from_ref(&u1))
+            .is_none()
+    );
+
+    // Foreign remote cut without CLIPBOARD_ID cannot be cleared via CAS.
+    let foreign = UriSnapshot {
+        mode: Mode::Cut,
+        uris: vec![u1.clone()],
+        identity: Identity(None),
+    };
+    assert!(
+        foreign
+            .remaining_after(&foreign, std::slice::from_ref(&u1))
+            .is_none()
+    );
 }
 
 #[test]
@@ -254,6 +331,7 @@ fn portal_file_transfer_offer_enables_paste_without_consuming_payload() {
         probed,
         ProbedOffer::Available(OfferContents {
             snapshot: None,
+            uri_snapshot: None,
             remote_copy: false,
             portal_transfer: true,
         })
@@ -290,6 +368,7 @@ fn portal_file_transfer_survives_unreadable_uri_offer() {
         probed,
         ProbedOffer::Available(OfferContents {
             snapshot: None,
+            uri_snapshot: None,
             remote_copy: false,
             portal_transfer: true,
         })

@@ -92,6 +92,7 @@ pub(super) fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) 
 }
 
 fn fact_row(key: &'static str, value: String) -> AnyView {
+    let a11y_value = value.clone();
     AnyView::new(view! {
         row(class = "images-field-row") {
             text(
@@ -99,7 +100,11 @@ fn fact_row(key: &'static str, value: String) -> AnyView {
                 a11y:role = Role::Label,
                 a11y:label = move || text(key),
             ) {{move || text(key)}}
-            text(class = "images-value") {{value}}
+            text(
+                class = "images-value",
+                a11y:role = Role::Label,
+                a11y:label = a11y_value,
+            ) {{value}}
         }
     })
 }
@@ -186,6 +191,44 @@ fn build_fact_rows(
         }));
     }
     rows
+}
+
+fn build_metadata_summary_rows(metadata: Option<&MetadataState>) -> Vec<AnyView> {
+    let mut rows = Vec::new();
+    let Some(meta) = metadata else {
+        return rows;
+    };
+    let fields = [
+        ("metadata-field-title", meta.draft.title.clone()),
+        ("metadata-field-artist", meta.draft.artist.clone()),
+        (
+            "metadata-field-rating",
+            meta.draft.rating.map(|r| format!("{r}★")),
+        ),
+        (
+            "metadata-field-tags",
+            (!meta.tags.is_empty()).then(|| meta.tags.join(", ")),
+        ),
+    ];
+    for (key, value) in fields {
+        if let Some(value) = value {
+            rows.push(fact_row(key, value));
+        }
+    }
+    rows
+}
+
+#[component]
+fn MetadataSummary(page: Page) -> impl IntoView {
+    let rows = move || {
+        page.window().version.track();
+        page.read(|state| build_metadata_summary_rows(state.metadata.as_ref()))
+    };
+    view! {
+        column(class = "images-fields") {
+            {rows}
+        }
+    }
 }
 
 #[component]
@@ -324,6 +367,12 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
             text(class = "images-style-empty") {{move || text("inspector-style-empty")}}
         }),
     };
+    let edit_metadata_disabled = Signal::derive_local(move || {
+        page.window().version.track();
+        page.window().busy.track();
+        page.window().load_state.track();
+        !page.enabled(Command::EditMetadata)
+    });
     let strip_disabled = Signal::derive_local(move || {
         page.window().version.track();
         page.window().busy.track();
@@ -419,13 +468,24 @@ pub(super) fn InspectorPanel(page: Page) -> impl IntoView {
                     }
                     column(class = "images-inspector-group") {
                         SectionHeading(label = Signal::derive_local(|| text("inspector-metadata")))
-                        Button(
-                            size = ButtonSize::Sm,
-                            variant = ButtonVariant::Outline,
-                            icon = IconName::Shield,
-                            disabled = strip_disabled,
-                            on:click = move |_| page.action(Command::Strip),
-                        ) {{move || text("inspector-strip-privacy")}}
+                        MetadataSummary(page = page)
+                        column(class = "images-metadata-actions") {
+                            Button(
+                                size = ButtonSize::Sm,
+                                variant = ButtonVariant::Outline,
+                                icon = IconName::Pencil,
+                                disabled = edit_metadata_disabled,
+                                attr:data-testid = "inspector-edit-metadata",
+                                on:click = move |_| page.action(Command::EditMetadata),
+                            ) {{move || text("inspector-edit-metadata")}}
+                            Button(
+                                size = ButtonSize::Sm,
+                                variant = ButtonVariant::Outline,
+                                icon = IconName::Shield,
+                                disabled = strip_disabled,
+                                on:click = move |_| page.action(Command::Strip),
+                            ) {{move || text("inspector-strip-privacy")}}
+                        }
                     }
                 }
             }

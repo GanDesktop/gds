@@ -501,7 +501,7 @@ struct ExportSnapshot {
     strip_privacy_on_save: bool,
     rgba: Arc<RgbaImage>,
     existing_exif: Option<Vec<u8>>,
-    edits: EditableFields,
+    edits: Option<EditableFields>,
 }
 
 enum PrepState {
@@ -555,11 +555,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                 };
                 let strip_privacy_on_save =
                     s.metadata.as_ref().is_some_and(|m| m.strip_privacy_on_save);
-                let edits = s
-                    .metadata
-                    .as_ref()
-                    .map(|m| m.draft.normalized())
-                    .unwrap_or_default();
+                let edits = s.metadata.as_ref().and_then(|m| m.pending_edits());
                 Some((
                     ow,
                     oh,
@@ -677,7 +673,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                 strip_privacy_on_save: bool,
                 rgba: Arc<RgbaImage>,
                 existing_exif: Option<Vec<u8>>,
-                edits: EditableFields,
+                edits: Option<EditableFields>,
             },
         }
         let snap_read = {
@@ -746,7 +742,7 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                         &encode_rgba,
                         &opts,
                         existing_exif.as_deref(),
-                        Some(&encode_edits),
+                        encode_edits.as_ref(),
                         strip_privacy_on_save,
                     )?)
                 })

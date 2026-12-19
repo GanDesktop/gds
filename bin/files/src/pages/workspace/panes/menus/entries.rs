@@ -120,17 +120,6 @@ fn command_item(ctx: &Context, command: Command, action: impl Fn(&Context) + 'st
     )
 }
 
-fn paste_item(ctx: &Context) -> MenuEntry {
-    labeled_item(
-        ctx,
-        i18n::text_untracked(Command::Paste.label_id()),
-        Some(IconName::ClipboardPaste),
-        Some(Command::Paste),
-        !ctx.services().clipboard.can_paste_untracked(),
-        |c| Dispatch(c).paste(),
-    )
-}
-
 fn plural_label(count: usize, singular: &'static str, plural: &'static str) -> String {
     if count > 1 {
         i18n::count_untracked(plural, count)
@@ -179,6 +168,9 @@ pub(super) fn context_popup_entries(
             .read_untracked(|state| target.resolve_row(state))
             .map(|row| (x, y, selection_entries(ctx, &row))),
         Surface::Directory { target, x, y } => Some((x, y, directory_entries(ctx, target))),
+        Surface::RemoteDirectory { tab, x, y, .. } => {
+            Some((x, y, remote_directory_entries(ctx, tab)))
+        }
         Surface::Trash { x, y, .. } => Some((x, y, trash_entries(ctx, false))),
         Surface::Tab { id, x, y } => ctx
             .read_untracked(|state| {
@@ -558,6 +550,7 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
         });
     let is_dir = entry.kind == gds::service::remote::EntryKind::Directory && all_dirs;
     let copy_label = plural_label(count, Command::Copy.label_id(), "copy-selected-files");
+    let cut_label = plural_label(count, Command::Cut.label_id(), "cut-selected-files");
     let copy_paths_label = plural_label(count, "copy-path", "copy-selected-paths");
     let delete_label = plural_label(
         count,
@@ -597,7 +590,22 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
             remote_busy,
             |c| LocalOps(c).copy(false),
         ),
-        paste_item(ctx),
+        labeled_item(
+            ctx,
+            cut_label,
+            command_icon(Command::Cut),
+            Some(Command::Cut),
+            remote_busy,
+            |c| LocalOps(c).copy(true),
+        ),
+        labeled_item(
+            ctx,
+            i18n::text_untracked(Command::Paste.label_id()),
+            Some(IconName::ClipboardPaste),
+            Some(Command::Paste),
+            remote_busy || !ctx.services().clipboard.can_paste_untracked(),
+            |c| Dispatch(c).paste(),
+        ),
         labeled_item(
             ctx,
             copy_paths_label,
@@ -668,6 +676,49 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
         ),
     ]);
     items
+}
+
+fn remote_directory_entries(ctx: &Context, tab_id: u64) -> Vec<MenuEntry> {
+    let remote_busy = ctx.is_files_task_busy_untracked()
+        || ctx.is_background_task_busy_untracked(&remote_task_key(tab_id))
+        || ctx.read_untracked(|state| state.tab().navigation.is_loading());
+    vec![
+        menu_item_entry(
+            ctx,
+            "new-folder",
+            Some(IconName::FolderPlus),
+            Some(Command::NewFolder),
+            remote_busy,
+            |c| LocalOps(c).new_folder(),
+        ),
+        MenuEntry::Separator,
+        labeled_item(
+            ctx,
+            i18n::text_untracked(Command::Paste.label_id()),
+            Some(IconName::ClipboardPaste),
+            Some(Command::Paste),
+            remote_busy || !ctx.services().clipboard.can_paste_untracked(),
+            |c| Dispatch(c).paste(),
+        ),
+        menu_item_entry(
+            ctx,
+            "remote-upload",
+            Some(IconName::Upload),
+            None,
+            remote_busy,
+            |c| RemoteOps(c).upload_remote(),
+        ),
+        MenuEntry::Separator,
+        command_item(ctx, Command::Refresh, |c| Navigator(c).refresh()),
+        menu_item_entry(
+            ctx,
+            "remote-disconnect",
+            Some(IconName::Unplug),
+            None,
+            remote_busy,
+            |c| RemoteOps(c).disconnect_remote(),
+        ),
+    ]
 }
 
 fn trash_entries(ctx: &Context, selection: bool) -> Vec<MenuEntry> {
@@ -897,13 +948,16 @@ fn recent_file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
 }
 
 fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
-    let (selected, picker, busy, current_dir) = ctx.read_untracked(|state| {
+    let (selected, picker, busy, current_dir, in_search) = ctx.read_untracked(|state| {
         let tab = state.tab();
         (
             tab.selected(),
             state.picker.is_some(),
             ctx.is_files_task_busy_untracked() || tab.navigation.is_loading(),
             tab.navigation.path().map(ToOwned::to_owned),
+            tab.search.as_ref().is_some_and(
+                crate::pages::workspace::state::model::SearchSession::has_active_query,
+            ),
         )
     });
     let many = selected.len() > 1;
@@ -984,6 +1038,16 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
             "open-directories-new-tabs",
             open_selected_tab,
             false,
+        ));
+    }
+    if in_search && !many && !picker {
+        entries.push(menu_item_entry(
+            ctx,
+            "tags-show-parent",
+            Some(IconName::FolderOpen),
+            None,
+            unavailable,
+            show_selected_parent,
         ));
     }
     if !entries.is_empty() {

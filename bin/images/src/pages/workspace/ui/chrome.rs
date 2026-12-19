@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod filmstrip;
+mod metadata_dialog;
 mod overlays;
 mod shell;
 mod styles;

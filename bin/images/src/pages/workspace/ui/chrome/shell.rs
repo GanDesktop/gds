@@ -13,6 +13,8 @@ use gds::ui::{
 };
 use zgui::{component, reactive::UnsyncCallback, view, vocab::Role};
 
+use crate::widgets::help::ImagesHelpProps;
+
 use super::{
     super::{
         canvas::CanvasViewProps,
@@ -22,6 +24,7 @@ use super::{
     },
     dialogs::{ExportDialogProps, ResizeDialogProps},
     filmstrip::FilmstripProps,
+    metadata_dialog::MetadataDialogProps,
     overlays::{CropActionBarProps, TextAnnotationEditorProps},
     styles::WORKSPACE_CSS,
     toolbar::{AppMenuProps, WorkspaceToolbarProps, button},
@@ -139,7 +142,7 @@ fn WorkspaceBody(page: Page) -> impl IntoView {
 pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoView {
     use Command::*;
     let w = page.window();
-    let settings = w.settings;
+    let subpage = w.subpage;
     zgui::view::install_stylesheet("gds-images", WORKSPACE_CSS);
     let prefs = w.prefs.state();
     let expanded = Signal::derive_local(move || prefs.with(|s| s.filmstrip_open));
@@ -151,27 +154,30 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
         })
     });
     let sidebar_presentation = use_sidebar_presentation(Signal::derive_local(move || {
-        let force_collapsed = is_micro.get() || (!settings.get() && !page.filmstrip_available());
+        let current = subpage.get();
+        let force_collapsed = is_micro.get()
+            || current == Subpage::Help
+            || (!current.is_settings() && !page.filmstrip_available());
         SidebarState::from_collapsed(force_collapsed || !expanded.get())
     }));
     let sidebar_width = Signal::derive_local(move || sidebar_presentation.get().width());
     let settings_page = crate::widgets::settings::View::new(w.prefs.clone());
     let navigation = settings_page.clone();
-    let sidebar = AnyView::new(move || {
-        if settings.get() {
-            navigation.navigation(sidebar_presentation)
-        } else {
+    let sidebar = AnyView::new(move || match subpage.get() {
+        Subpage::Settings => navigation.navigation(sidebar_presentation),
+        Subpage::Help => AnyView::new(()),
+        Subpage::None => {
             AnyView::new(view! { Filmstrip(page = page, presentation = sidebar_presentation) })
         }
     });
     let leading = AnyView::new(move || {
-        if settings.get() {
+        if subpage.get().is_open() {
             AnyView::new(view! {
                 IconButton(
                     icon = IconName::ArrowLeft,
                     label = Signal::derive_local(|| gds::i18n::text("action-back")),
                     shortcut = gds::ui::Shortcut::parse("Escape"),
-                    on:click = move |_| page.action(Settings),
+                    on:click = move |_| subpage.set(Subpage::None),
                 )
             })
         } else {
@@ -182,7 +188,7 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
     let version = w.version;
     let show_controls = Memo::new(move |_| {
         version.track();
-        !settings.get() && page.read(|s| s.doc.is_some())
+        !subpage.get().is_open() && page.read(|s| s.doc.is_some())
     });
     let controls = AnyView::new(move || {
         if !show_controls.get() {
@@ -207,7 +213,7 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
     });
     let facts = move || {
         page.window().version.track();
-        if settings.get() {
+        if subpage.get().is_open() {
             return String::new();
         }
         page.read(|s| {
@@ -226,7 +232,7 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
     };
     let position = move || {
         page.window().catalog_version.track();
-        if settings.get() {
+        if subpage.get().is_open() {
             return String::new();
         }
         page.read(|s| {
@@ -239,20 +245,18 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
     let sidebar_status = AnyView::new(view! { text(class = "images-position") {{position}} });
     let footer = AnyView::new(view! {
         row(class = "images-footer") {
-            {move || {
-                if settings.get() {
-                    AnyView::new(view! {
-                        SettingsFooter(label = Signal::derive_local(|| gds::i18n::text("settings-auto-apply")))
-                    })
-                } else {
-                    AnyView::new(view! {
-                        text(
-                            class = "images-muted",
-                            a11y:role = Role::Label,
-                            a11y:label = facts,
-                        ) {{facts}}
-                    })
-                }
+            {move || match subpage.get() {
+                Subpage::Settings => AnyView::new(view! {
+                    SettingsFooter(label = Signal::derive_local(|| gds::i18n::text("settings-auto-apply")))
+                }),
+                Subpage::Help => AnyView::new(()),
+                Subpage::None => AnyView::new(view! {
+                    text(
+                        class = "images-muted",
+                        a11y:role = Role::Label,
+                        a11y:label = facts,
+                    ) {{facts}}
+                }),
             }}
         }
     });
@@ -262,19 +266,26 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
     let about = w.about;
     let confirm_title = Signal::derive_local(move || match confirm_kind.get() {
         ConfirmKind::Trash(_) => gds::i18n::text("action-trash"),
-        ConfirmKind::Discard => gds::i18n::text("dialog-discard-title"),
+        ConfirmKind::DiscardSwitch | ConfirmKind::DiscardQuit => {
+            gds::i18n::text("dialog-discard-title")
+        }
     });
     let confirm_description = Signal::derive_local(move || match confirm_kind.get() {
         ConfirmKind::Trash(path) => path.display().to_string(),
-        ConfirmKind::Discard => gds::i18n::text("dialog-discard-changes"),
+        ConfirmKind::DiscardSwitch => gds::i18n::text("dialog-discard-changes"),
+        ConfirmKind::DiscardQuit => gds::i18n::text("dialog-discard-quit-changes"),
     });
     let confirm_label = Signal::derive_local(move || match confirm_kind.get() {
         ConfirmKind::Trash(_) => gds::i18n::text("action-trash"),
-        ConfirmKind::Discard => gds::i18n::text("dialog-discard-confirm"),
+        ConfirmKind::DiscardSwitch | ConfirmKind::DiscardQuit => {
+            gds::i18n::text("dialog-discard-confirm")
+        }
     });
     let cancel_label = Signal::derive_local(move || match confirm_kind.get() {
         ConfirmKind::Trash(_) => gds::i18n::text("dialog-trash-cancel"),
-        ConfirmKind::Discard => gds::i18n::text("dialog-discard-cancel"),
+        ConfirmKind::DiscardSwitch | ConfirmKind::DiscardQuit => {
+            gds::i18n::text("dialog-discard-cancel")
+        }
     });
     let decide = UnsyncCallback::new(move |decision| {
         let pending = page.window().confirm.take_pending();
@@ -286,9 +297,9 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
         page.focus();
     });
     let root = NodeRef::new();
-    let initial = RenderEffect::new(move |previous: Option<(bool, bool)>| {
-        let route = (root.get().is_some(), settings.get());
-        if route.0 && !route.1 && Some(route) != previous {
+    let initial = RenderEffect::new(move |previous: Option<(bool, Subpage)>| {
+        let route = (root.get().is_some(), subpage.get());
+        if route.0 && !route.1.is_open() && Some(route) != previous {
             root.focus();
         }
         route
@@ -305,12 +316,10 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
                 ) {
                     FrameToolbar(menu = leading, controls = toolbar)
                     FrameWorkspace(sidebar = sidebar) {
-                        {move || {
-                            if settings.get() {
-                                settings_page.content()
-                            } else {
-                                AnyView::new(view! { WorkspaceBody(page = page) })
-                            }
+                        {move || match subpage.get() {
+                            Subpage::Settings => settings_page.content(),
+                            Subpage::Help => AnyView::new(view! { ImagesHelp() }),
+                            Subpage::None => AnyView::new(view! { WorkspaceBody(page = page) }),
                         }}
                     }
                     FrameFooter(sidebar_status = sidebar_status, status = footer, controls = controls)
@@ -328,6 +337,7 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
             )
             ResizeDialog(page = page)
             ExportDialog(page = page)
+            MetadataDialog(page = page)
             AboutDialog(open = about, application = Application::cargo("gds-images"))
         }
     }

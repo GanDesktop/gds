@@ -180,6 +180,7 @@ impl Navigator<'_> {
             tab.cancel_work();
             tab.enrichment = None;
             if !transition.is_refresh() {
+                tab.search = None;
                 tab.reveal.clear();
                 tab.reveal_hidden = false;
             }
@@ -233,10 +234,29 @@ impl Navigator<'_> {
                 self.0.changed();
             }
             Dispatch::Remote(request, address) => {
+                if !transition.is_refresh() && self.0.is_active_tab(id) {
+                    self.0.inputs().recursive_search.set(false);
+                }
                 self.clear_watch(id);
                 RemoteLoader(self.0).load_remote(id, request, address, fallback_network);
             }
-            Dispatch::Standard(request) => self.start_load(id, request),
+            Dispatch::Standard(request) => {
+                if !transition.is_refresh() && self.0.is_active_tab(id) {
+                    self.0.inputs().recursive_search.set(false);
+                }
+                self.start_load(id, request);
+                if transition.is_refresh()
+                    && self.0.read_untracked(|state| {
+                        state.tabs.by_id(id).is_some_and(|tab| {
+                            tab.search.as_ref().is_some_and(
+                                super::super::state::model::SearchSession::has_active_query,
+                            )
+                        })
+                    })
+                {
+                    self.schedule_recursive_search(id, false);
+                }
+            }
         }
     }
 
@@ -786,7 +806,10 @@ impl Navigator<'_> {
             tab.navigation.view_mut().filter = value.clone();
             tab.id
         };
-        self.0.inputs().filter.set(value);
+        self.0.inputs().filter.set(value.clone());
+        if self.update_recursive_search_query(id, &value) {
+            return;
+        }
         Rows(self.0).reproject(id);
         EnrichmentRunner(self.0).enrich_directory(id);
     }
@@ -838,6 +861,31 @@ impl Navigator<'_> {
                 .tabs
                 .iter()
                 .filter(|tab| matches!(tab.navigation.location(), Location::Favorites))
+                .map(|tab| tab.id)
+                .collect()
+        });
+        for id in ids {
+            self.refresh_tab(id);
+        }
+    }
+
+    pub(in crate::pages::workspace) fn refresh_remote_locations(
+        &self,
+        addresses: &[gds::service::remote::Address],
+    ) {
+        if addresses.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = self.0.read_untracked(|state| {
+            state
+                .tabs
+                .iter()
+                .filter(|tab| {
+                    matches!(
+                        tab.navigation.location(),
+                        Location::Remote(addr) if addresses.iter().any(|target| target == addr)
+                    )
+                })
                 .map(|tab| tab.id)
                 .collect()
         });

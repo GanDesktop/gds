@@ -137,9 +137,11 @@ pub(super) fn reveal_local_targets(ctx: &Context, targets: Vec<LocalRevealTarget
         let reveal_dotfiles = selection_has_dotfile(&target.selection);
         ctx.update(|state| {
             let tab = state.tab_mut();
+            tab.search = None;
             tab.navigation.view_mut().filter.clear();
             tab.reveal_hidden = reveal_dotfiles;
         });
+        ctx.inputs().recursive_search.set(false);
         ctx.inputs().filter.set(String::new());
         nav.reveal_paths(target.selection);
         rows.sync_address();

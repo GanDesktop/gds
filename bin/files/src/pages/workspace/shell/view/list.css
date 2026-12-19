@@ -278,6 +278,20 @@
     white-space: nowrap;
 }
 
+.gds-files-search-relpath {
+    flex: 0 2 auto;
+    min-width: 0px;
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-files-row-content[data-selected="true"] .gds-files-search-relpath {
+    color: var(--gds-selection-foreground);
+}
+
 .gds-files-cut-icon {
     flex: none;
     color: var(--gds-muted-foreground);

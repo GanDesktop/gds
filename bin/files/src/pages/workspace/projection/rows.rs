@@ -224,7 +224,39 @@ impl Rows<'_> {
             }
             let rows: Vec<Row> = match &tab.contents {
                 Contents::Directory => {
-                    if let Some(entries) = tab.navigation.directory_entries() {
+                    if let Some(search) = tab
+                        .search
+                        .as_ref()
+                        .filter(|session| session.has_active_query())
+                    {
+                        tab.sort_cache = None;
+                        let entries: Vec<directory::Entry> = search
+                            .hits
+                            .iter()
+                            .filter_map(|hit| {
+                                if let Some(projection) = picker_projection.as_ref()
+                                    && !projection.keeps(&hit.entry)
+                                {
+                                    return None;
+                                }
+                                Some(hit.entry.clone())
+                            })
+                            .collect();
+                        if let Some(custom_sort) = search.custom_sort {
+                            let mut indices: Vec<usize> = (0..entries.len()).collect();
+                            custom_sort.sort_indices_with_key(
+                                &entries,
+                                &mut indices,
+                                EntryPresentation::detailed_type_sort_key,
+                            );
+                            indices
+                                .into_iter()
+                                .map(|idx| Row::File(entries[idx].clone()))
+                                .collect()
+                        } else {
+                            entries.into_iter().map(Row::File).collect()
+                        }
+                    } else if let Some(entries) = tab.navigation.directory_entries() {
                         let keep_entry = |entry: &directory::Entry| -> bool {
                             if let Some(projection) = picker_projection.as_ref()
                                 && !projection.keeps(entry)
@@ -468,7 +500,7 @@ impl Rows<'_> {
 
     pub(in crate::pages::workspace) fn sync_active_chrome(&self) {
         self.0.reset_typeahead();
-        let (address, filter, details, widths) = self.0.read_untracked(|state| {
+        let (address, filter, recursive_search, details, widths) = self.0.read_untracked(|state| {
             let tab = state.tab();
             let loc = tab.navigation.location();
             let widths: HashMap<Column, f32> = state
@@ -480,12 +512,14 @@ impl Rows<'_> {
             (
                 loc.display_address(),
                 tab.navigation.view().filter.clone(),
+                tab.search.is_some(),
                 state.places.details_visible(loc),
                 widths,
             )
         });
         self.0.inputs().address.set(address);
         self.0.inputs().filter.set(filter);
+        self.0.inputs().recursive_search.set(recursive_search);
         self.0.chrome().details.set(details);
         self.0.chrome().column_widths.set(widths);
     }
@@ -663,17 +697,28 @@ impl Rows<'_> {
         update_sort: impl FnOnce(Sort) -> Sort,
     ) -> u64 {
         self.0.reset_typeahead();
-        let id = self.0.update(|state| {
+        let (id, save_places) = self.0.update(|state| {
             let tab = state.tab_mut();
-            tab.sort = update_sort(tab.sort);
             let id = tab.id;
+            if let Some(search) = tab
+                .search
+                .as_mut()
+                .filter(|session| session.has_active_query())
+            {
+                let base = search.custom_sort.unwrap_or(tab.sort);
+                search.custom_sort = Some(update_sort(base));
+                return (id, false);
+            }
+            tab.sort = update_sort(tab.sort);
             let location = tab.navigation.location().clone();
             let sort = tab.sort;
             state.places.set_sort(location, sort);
-            id
+            (id, true)
         });
         self.reproject(id);
-        self.0.save_places();
+        if save_places {
+            self.0.save_places();
+        }
         id
     }
 

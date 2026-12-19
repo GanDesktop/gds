@@ -4,6 +4,7 @@ mod enrichment;
 mod loader;
 mod quick_access;
 mod remote;
+mod search;
 mod tabs;
 mod watchers;
 

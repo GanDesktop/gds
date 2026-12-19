@@ -51,7 +51,8 @@ impl Default for EncodeOptions<'_> {
 /// [`SanitizePolicy::StripAll`] (or produces no EXIF tags), no EXIF chunk or segment is written.
 ///
 /// # Errors
-/// Returns [`Error::UnsupportedOperation`] for read-only formats or [`Error::Decode`] if the
+/// Returns [`Error::UnsupportedOperation`] for read-only formats, [`Error::InvalidMetadata`] when
+/// requested EXIF edits cannot safely rewrite truncated source EXIF, or [`Error::Decode`] if the
 /// underlying image encoder fails.
 pub fn encode_rgba(rgba: &RgbaImage, options: &EncodeOptions<'_>) -> Result<Vec<u8>, Error> {
     if !options.format.capabilities().can_encode {
@@ -67,7 +68,7 @@ pub fn encode_rgba(rgba: &RgbaImage, options: &EncodeOptions<'_>) -> Result<Vec<
         options.metadata_edits,
         options.sanitize_policy,
         Some((width, height)),
-    );
+    )?;
 
     let mut out = Vec::with_capacity((width as usize).saturating_mul(height as usize) + 4096);
     match options.format {

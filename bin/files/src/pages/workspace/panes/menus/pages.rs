@@ -494,6 +494,16 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
             false,
             |c| UiState(c).activate_filter(),
         ));
+        if ui_state.recursive_search_available_untracked() {
+            entries.push(page_menu_item(
+                ctx,
+                "recursive-search",
+                IconName::ScanSearch,
+                Command::RecursiveSearch,
+                false,
+                |c| Navigator(c).activate_recursive_search(),
+            ));
+        }
     }
     entries.push(page_menu_item(
         ctx,

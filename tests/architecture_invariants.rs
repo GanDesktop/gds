@@ -2727,7 +2727,6 @@ const LEGACY_OVERSIZED_PROD_FILES: &[&str] = &[
     "bin/files/src/pages/workspace/navigation/tabs.rs",
     "bin/files/src/pages/workspace/operations/local.rs",
     "bin/files/src/pages/workspace/operations/paste.rs",
-    "bin/files/src/pages/workspace/operations/remote.rs",
     "bin/files/src/pages/workspace/panes/drag/coordinator/session.rs",
     "bin/files/src/pages/workspace/panes/inspection/basic.rs",
     "bin/files/src/pages/workspace/panes/inspection/editor.rs",
@@ -2907,4 +2906,143 @@ fn nix_package_fileset_and_e2e_harness_paths_exist() {
             );
         }
     }
+}
+
+/// Shrinking ratchet of production files using `tokio::sync::Mutex`.
+/// Stateful async services must use lock-free `mpsc::Sender<Command>` Actor tasks (or short
+/// synchronous `std::sync::Mutex` critical sections dropped before `.await`).
+const LEGACY_TOKIO_ASYNC_MUTEX_FILES: &[&str] = &[
+    "bin/files/src/entities/location/places.rs",
+    "src/service/plugins_js/runtime.rs",
+    "src/service/remote/keyring.rs",
+];
+
+/// External-type extension traits permitted in production code (`*Ext` on unmodifiable external types).
+/// Never declare singleton `XxxExt` traits on first-party structs or enums; use inherent `impl` blocks
+/// or borrow-isolated contextual accessors.
+const ALLOWED_EXTERNAL_EXTENSION_TRAIT_FILES: &[&str] = &["src/appearance/theme/color.rs"];
+
+#[test]
+fn positive_design_pattern_ratchets_and_agents_exemplars() {
+    let root = repo_root();
+
+    // 1. Every repository file path cited in `agents.md` must exist on disk so exemplar pointers never rot.
+    let agents_md = read_text(&root.join("agents.md"));
+    let mut rest = agents_md.as_str();
+    let mut checked_exemplars = 0usize;
+    while let Some(open) = rest.find('`') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('`') else {
+            break;
+        };
+        let span = &after_open[..close];
+        rest = &after_open[close + 1..];
+        if (span.starts_with("src/")
+            || span.starts_with("bin/")
+            || span.starts_with("examples/")
+            || span.starts_with("tests/"))
+            && !span.contains('*')
+            && !span.contains('<')
+            && !span.contains(' ')
+        {
+            assert!(
+                root.join(span).exists(),
+                "agents.md cites non-existent repository path `{span}`"
+            );
+            checked_exemplars += 1;
+        }
+    }
+    assert!(
+        checked_exemplars >= 6,
+        "expected agents.md to cite canonical repository exemplar paths (found {checked_exemplars})"
+    );
+
+    // 2. Scan production Rust files for Actor / Dispatch / Accessor anti-pattern regressions.
+    let expected_async_mutex: BTreeSet<&str> =
+        LEGACY_TOKIO_ASYNC_MUTEX_FILES.iter().copied().collect();
+    let allowed_ext_traits: BTreeSet<&str> = ALLOWED_EXTERNAL_EXTENSION_TRAIT_FILES
+        .iter()
+        .copied()
+        .collect();
+
+    let mut actual_async_mutex = BTreeSet::new();
+    let mut async_trait_violations = Vec::new();
+    let mut ext_trait_violations = Vec::new();
+
+    for base in [
+        "src",
+        "bin/files/src",
+        "bin/images/src",
+        "bin/mail/src",
+        "bin/portal/src",
+        "examples/calendar/src",
+    ] {
+        for path in collect_files_with_ext(&root.join(base), "rs") {
+            let rel = rel_display(&path);
+            let is_test = path.file_name().and_then(|n| n.to_str()) == Some("tests.rs")
+                || rel.contains("/tests/")
+                || rel.ends_with("_tests.rs");
+            if is_test {
+                continue;
+            }
+            let cleaned = strip_rust_comments_and_strings(&read_text(&path));
+            if cleaned.contains("tokio::sync::Mutex") {
+                actual_async_mutex.insert(rel.clone());
+            }
+            for (idx, line) in cleaned.lines().enumerate() {
+                if contains_word_token(line, "async_trait") {
+                    async_trait_violations.push(format!("{rel}:{}: `{}`", idx + 1, line.trim()));
+                }
+                if let Some(pos) = line.find("trait ") {
+                    let after = &line[pos + "trait ".len()..];
+                    let ident: String = after
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if ident.ends_with("Ext") && !allowed_ext_traits.contains(rel.as_str()) {
+                        ext_trait_violations.push(format!("{rel}:{}: `trait {ident}`", idx + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        async_trait_violations.is_empty(),
+        "prefer closed enum dispatch or native `async fn` / `impl Future` / `BoxFuture` over `#[async_trait]` (see agents.md):\n{}",
+        async_trait_violations.join("\n")
+    );
+
+    let new_async_mutex: Vec<&String> = actual_async_mutex
+        .iter()
+        .filter(|rel| !expected_async_mutex.contains(rel.as_str()))
+        .collect();
+    assert!(
+        new_async_mutex.is_empty(),
+        "do not introduce new `tokio::sync::Mutex` over shared state; spawn a lock-free `mpsc::Sender<Command>` Actor task or drop a short `std::sync::Mutex` guard before `.await` (see agents.md):\n{}",
+        new_async_mutex
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let retired_async_mutex: Vec<&&str> = expected_async_mutex
+        .iter()
+        .filter(|rel| !actual_async_mutex.contains(**rel))
+        .collect();
+    assert!(
+        retired_async_mutex.is_empty(),
+        "remove retired files from LEGACY_TOKIO_ASYNC_MUTEX_FILES:\n{}",
+        retired_async_mutex
+            .iter()
+            .map(|s| **s)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+
+    assert!(
+        ext_trait_violations.is_empty(),
+        "never bolt singleton `XxxExt` traits onto first-party types; use inherent `impl` blocks or borrow-isolated contextual accessors (see agents.md):\n{}",
+        ext_trait_violations.join("\n")
+    );
 }

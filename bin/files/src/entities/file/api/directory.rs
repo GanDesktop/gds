@@ -827,7 +827,42 @@ impl Entry {
             &mut mime_xattr_supported,
         ))
     }
+}
 
+/// Reusable per-thread base metadata inspector for batch operations such as recursive search.
+pub(crate) struct BaseInspector {
+    mime: MimeGeneration,
+    identities: IdentityCache,
+    mime_xattr_supported: bool,
+}
+
+impl BaseInspector {
+    pub(crate) fn new(mime: MimeGeneration) -> Self {
+        Self {
+            mime,
+            identities: IdentityCache::new(),
+            mime_xattr_supported: true,
+        }
+    }
+
+    /// Inspect `path` using `lstat` without child-count, file-header, or symlink-target probes.
+    ///
+    /// # Errors
+    /// Reports metadata failures for `path`.
+    pub(crate) fn inspect(&mut self, path: &Path) -> io::Result<Entry> {
+        let metadata = fs::symlink_metadata(path)?;
+        Ok(Entry::from_base_metadata(
+            &self.mime,
+            path,
+            &metadata,
+            metadata.modified().ok(),
+            &mut self.identities,
+            &mut self.mime_xattr_supported,
+        ))
+    }
+}
+
+impl Entry {
     /// Preserve already-probed secondary metadata from `previous` when the entry's
     /// identity, kind, size, modification time, and metadata change time still match.
     pub(crate) fn with_reused_probes(mut self, previous: &Self) -> Self {

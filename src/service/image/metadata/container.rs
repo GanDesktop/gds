@@ -228,7 +228,7 @@ fn rewrite_jpeg(
             preserve_orientation: true,
             pixel_dims: None,
         },
-    );
+    )?;
 
     let mut out = Vec::with_capacity(bytes.len() + new_tiff.len() + 32);
     out.extend_from_slice(&[0xFF, 0xD8]);
@@ -499,7 +499,7 @@ fn rewrite_png(
             preserve_orientation: true,
             pixel_dims: None,
         },
-    );
+    )?;
 
     let mut out = Vec::with_capacity(bytes.len() + new_tiff.len() + 128);
     out.extend_from_slice(&PNG_SIG);
@@ -643,7 +643,7 @@ fn rewrite_webp(
             preserve_orientation: true,
             pixel_dims: None,
         },
-    );
+    )?;
 
     let has_xmp = xmp_chunk.is_some();
     let needs_extended = vp8x_payload.is_some()

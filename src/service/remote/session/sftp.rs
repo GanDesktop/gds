@@ -612,6 +612,53 @@ impl Client {
             .map_err(|e| Error::protocol("SFTP rename", e))
     }
 
+    pub(super) async fn rename_replace(&self, from: &Address, to: &Address) -> Result<(), Error> {
+        if from.path() == to.path() {
+            return Ok(());
+        }
+        let existing = match self.stat(to).await {
+            Ok(entry) => Some(entry),
+            Err(Error::Protocol { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        let Some(existing) = existing else {
+            return self.rename(from, to).await;
+        };
+        if existing.kind == EntryKind::Directory {
+            return Err(Error::Unsupported(
+                "cannot replace an existing remote directory with a file",
+            ));
+        }
+        let parent = to
+            .parent()
+            .ok_or(Error::Unsupported("cannot replace remote root directory"))?;
+        let backup = parent.child(&replace_backup_name())?;
+        self.rename(to, &backup).await?;
+        match self.rename(from, to).await {
+            Ok(()) => {
+                if let Err(error) = self.remove(&backup, existing.kind).await {
+                    tracing::warn!(
+                        backup = %backup,
+                        %error,
+                        "SFTP replace committed target, but could not remove temporary backup"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Err(rollback) = self.rename(&backup, to).await {
+                    tracing::error!(
+                        backup = %backup,
+                        target = %to,
+                        %rollback,
+                        "SFTP replace failed and temporary backup could not be restored"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub(super) async fn remove(&self, address: &Address, kind: EntryKind) -> Result<(), Error> {
         let result = if kind == EntryKind::Directory {
             self.files.remove_dir(address.path()).await
@@ -657,6 +704,22 @@ impl Client {
         )
         .await
     }
+}
+
+fn replace_backup_name() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(seq);
+    hasher.write_u128(nanos);
+    let nonce = hasher.finish();
+    format!(".gds-replace-{nanos:016x}-{seq:04x}-{nonce:016x}")
 }
 
 #[cfg(test)]

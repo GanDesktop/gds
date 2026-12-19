@@ -1352,3 +1352,111 @@ def test_I39_trash_image_and_open_from_clipboard(case):
             case.desktop.call('clipboard', mime='image/png')))).convert('RGBA')
         assert copied.size == clip.size
         assert copied.tobytes() == clip.tobytes()
+
+
+def test_I40_metadata_editor_modal_lossless_save_and_xmp_preservation(case):
+    # Create a PNG carrying an XMP iTXt chunk + GPS altitude/date EXIF subtags.
+    original = case.sample_image('meta-edit.png', (100, 64))
+    xmp_src = case.sample_image('xmp-keep.png', (100, 64))
+
+    def inject_png_xmp(raw_png: bytes, marker: bytes) -> bytes:
+        import struct
+        import zlib
+        chunk_data = b'XML:com.adobe.xmp\x00\x00\x00\x00\x00<x:xmpmeta>' + marker + b'</x:xmpmeta>'
+        chunk = (
+            struct.pack('>I', len(chunk_data))
+            + b'iTXt'
+            + chunk_data
+            + struct.pack('>I', zlib.crc32(b'iTXt' + chunk_data) & 0xFFFFFFFF)
+        )
+        return raw_png[:-12] + chunk + raw_png[-12:]
+
+    xmp_bytes = inject_png_xmp(case.desktop.read(case.path('xmp-keep.png')), b'E2E_KEEP_XMP')
+    case.write('xmp-keep.png', xmp_bytes)
+
+    case.launch('images', case.path('meta-edit.png'))
+    case.expect('meta-edit.png', 'image')
+    case.activate('Edit Metadata…', 'button')
+    case.expect('Edit Metadata')
+    case.fill_entry('Title', 'Harbor Dusk')
+    case.fill_entry('Artist', 'GDS QA')
+    case.fill_entry('Copyright', 'CC-BY-4.0')
+    case.activate('4 stars', 'toggle button')
+    case.fill_entry('Captured', '2026:12:15 18:30:00')
+    case.fill_entry('Latitude', '31.2304')
+    case.fill_entry('Longitude', '121.4737')
+    case.checkpoint('metadata-dialog')
+    case.activate('Apply', 'button')
+    case.expect('Edit Metadata', present=False)
+    case.expect('Harbor Dusk')
+    case.expect('GDS QA')
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+
+    with case.step('Verify lossless pixels and roundtripped EXIF/PNG metadata'):
+        saved_raw = case.desktop.read(case.path('meta-edit.png'))
+        saved = Image.open(io.BytesIO(saved_raw))
+        assert saved.convert('RGBA').tobytes() == original.convert('RGBA').tobytes()
+        exif = saved.getexif()
+        assert exif.get(315) == 'GDS QA'
+        assert exif.get(33432) == 'CC-BY-4.0'
+        assert exif.get(18246) == 4
+        assert saved.info.get('Title') == 'Harbor Dusk'
+        assert b'2026:12:15 18:30:00' in saved_raw
+    case.quit()
+
+    # Reopen untouched PNG with XMP and save without metadata edits: XMP chunk survives.
+    case.launch('images', case.path('xmp-keep.png'))
+    case.expect('xmp-keep.png', 'image')
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    with case.step('Verify XMP chunk survives unedited lossless save'):
+        saved_xmp = case.desktop.read(case.path('xmp-keep.png'))
+        assert b'E2E_KEEP_XMP' in saved_xmp
+        assert Image.open(io.BytesIO(saved_xmp)).convert('RGBA').tobytes() == xmp_src.convert('RGBA').tobytes()
+
+
+def test_I41_cli_output_saves_without_overwriting_local_source(case):
+    original = case.sample_image('local-src.png', (90, 60))
+    case.launch('images', '--output', case.path('cli-out.png'), case.path('local-src.png'))
+    case.expect('local-src.png', 'image')
+    case.key('ctrl+r')
+    case.expect(contains='60 × 90')
+    case.key('ctrl+s')
+    case.expect(contains='Saved ', role='notification')
+    case.expect_image('cli-out.png', original.transpose(Image.Transpose.ROTATE_270))
+    case.expect_image('local-src.png', original)
+
+
+def test_I42_help_shortcuts_fullscreen_and_quit_confirm_copy(case):
+    case.sample_image('01-first.png', (80, 48))
+    case.sample_image('02-second.png', (60, 90))
+    case.launch('images', case.path('01-first.png'))
+    case.expect('01-first.png', 'image')
+
+    # F1 opens Keyboard Shortcuts Help view; Esc returns to workspace.
+    case.key('f1')
+    case.expect('Back', 'button')
+    case.expect('Application', 'heading')
+    case.expect('File & Metadata', 'heading')
+    case.checkpoint('help-shortcuts')
+    case.key('escape')
+    case.expect('01-first.png', 'image')
+
+    # F11 toggles fullscreen and Esc exits cleanly while keeping app responsive.
+    case.key('f11')
+    case.key('escape')
+    case.expect('01-first.png', 'image')
+
+    # Dirty document shows distinct quit confirmation vs switch-image confirmation copy.
+    case.key('ctrl+r')
+    case.expect(contains='48 × 80')
+    case.key('ctrl+q')
+    case.expect('Discard unsaved changes and close?')
+    case.activate('Keep Editing', 'button')
+    case.expect('Discard unsaved changes and close?', present=False)
+
+    case.key('right')
+    case.expect('Discard unsaved changes and switch image?')
+    case.activate('Discard', 'button')
+    case.expect('02-second.png', 'image')

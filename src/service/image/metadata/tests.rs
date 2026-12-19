@@ -244,7 +244,8 @@ fn export_exif_resets_orientation_and_drops_ifd1_thumbnail() {
         Some(&edits),
         SanitizePolicy::KeepSafeOnPixelExport,
         Some((120, 80)),
-    );
+    )
+    .expect("keep safe export exif");
     let parsed_safe = exif_ifd::parse_exif(&keep_safe);
     assert_eq!(parsed_safe.orientation, 1);
     assert!(!parsed_safe.has_embedded_thumbnail);
@@ -256,7 +257,8 @@ fn export_exif_resets_orientation_and_drops_ifd1_thumbnail() {
         Some(&edits),
         SanitizePolicy::StripPrivacy,
         Some((120, 80)),
-    );
+    )
+    .expect("strip privacy export exif");
     let parsed_stripped = exif_ifd::parse_exif(&stripped);
     assert_eq!(parsed_stripped.orientation, 1);
     assert!(!parsed_stripped.has_embedded_thumbnail);
@@ -353,14 +355,26 @@ fn exif_ifd_blocks_cycles_oom_cap_and_strips_raw_offsets() {
         aliased[base + 4..base + 8].copy_from_slice(&(1024 * 1024u32).to_le_bytes());
         aliased[base + 8..base + 12].copy_from_slice(&data_offset.to_le_bytes());
     }
-    // Re-serializing must fit far below 10 MiB (~4 MiB cap applied during parse).
+    // Re-serializing without edits must fit far below 10 MiB (~4 MiB cap applied during parse),
+    // while attempting destructive metadata edits against truncated EXIF must fail safely.
     let rebuilt = build_export_exif(
         Some(&aliased),
         None,
         SanitizePolicy::PreserveWithEdits,
         None,
-    );
+    )
+    .expect("non-edit export exif");
     assert!(rebuilt.len() <= 4 * 1024 * 1024 + 4096);
+    assert!(
+        build_export_exif(
+            Some(&aliased),
+            Some(&sample_edits()),
+            SanitizePolicy::PreserveWithEdits,
+            None,
+        )
+        .is_err(),
+        "editing over-budget truncated EXIF must return an error"
+    );
 
     // Raw TIFF offset-pointer tags (0xA005, 0x0111, 0x0117, 0x0144, 0x0145, 0x014A) must strip.
     let mut ptr_tiff = Vec::new();
@@ -380,7 +394,8 @@ fn exif_ifd_blocks_cycles_oom_cap_and_strips_raw_offsets() {
         None,
         SanitizePolicy::PreserveWithEdits,
         None,
-    );
+    )
+    .expect("cleaned export exif");
     assert!(!cleaned.is_empty());
     let cleaned_parsed = exif_ifd::parse_exif(&cleaned);
     assert_eq!(cleaned_parsed.orientation, 1);
@@ -466,7 +481,8 @@ fn gps_rollover_invalid_gps_and_privacy_tags() {
         }),
         ..Default::default()
     };
-    let built = build_export_exif(None, Some(&edits), SanitizePolicy::PreserveWithEdits, None);
+    let built = build_export_exif(None, Some(&edits), SanitizePolicy::PreserveWithEdits, None)
+        .expect("build rollover gps exif");
     let parsed = exif_ifd::parse_exif(&built);
     let gps = parsed.editable.gps.expect("valid rolled-over gps");
     assert!((gps.latitude - 36.0).abs() < 1e-6);
@@ -514,10 +530,12 @@ fn gps_rollover_invalid_gps_and_privacy_tags() {
         Some(&EditableFields::default()),
         SanitizePolicy::PreserveWithEdits,
         None,
-    );
+    )
+    .expect("clear artist exif");
     assert!(!cleared.windows(2).any(|w| w == [0x9D, 0x9C]));
     // StripPrivacy drops XPComment & XPAuthor.
-    let stripped = build_export_exif(Some(&bad_gps), None, SanitizePolicy::StripPrivacy, None);
+    let stripped = build_export_exif(Some(&bad_gps), None, SanitizePolicy::StripPrivacy, None)
+        .expect("strip privacy bad_gps");
     assert!(!stripped.windows(2).any(|w| w == [0x9C, 0x9C]));
     assert!(!stripped.windows(2).any(|w| w == [0x9D, 0x9C]));
 }
@@ -814,7 +832,8 @@ fn exif_apply_editable_fields_normalizes_inputs_and_readers_validate_field_types
         Some(&raw_edits),
         SanitizePolicy::PreserveWithEdits,
         None,
-    );
+    )
+    .expect("normalize editable fields");
     let parsed = exif_ifd::parse_exif(&built);
     assert_eq!(parsed.editable.title.as_deref(), Some("Trimmed Title"));
     assert_eq!(parsed.editable.description, None);
@@ -939,11 +958,14 @@ fn strip_all_emits_zero_exif_bytes_for_jpeg_png_and_webp() {
             SanitizePolicy::StripAll,
             Some((8, 6)),
         )
+        .expect("strip all")
         .is_empty(),
         "StripAll must emit zero EXIF bytes even with existing EXIF and edits"
     );
     assert!(
-        build_export_exif(None, None, SanitizePolicy::StripPrivacy, Some((8, 6))).is_empty(),
+        build_export_exif(None, None, SanitizePolicy::StripPrivacy, Some((8, 6)))
+            .expect("strip privacy empty")
+            .is_empty(),
         "StripPrivacy with no tags must not synthesize an Orientation-only EXIF chunk"
     );
 
@@ -1009,4 +1031,285 @@ fn strip_all_emits_zero_exif_bytes_for_jpeg_png_and_webp() {
         assert!(stripped_bundle.exif.is_empty());
         assert!(stripped_bundle.editable.is_empty());
     }
+}
+
+#[test]
+fn truncated_or_unparseable_exif_passes_through_without_edits_and_refuses_destructive_edit() {
+    // Construct a PNG containing an EXIF block with 515 IFD0 entries (> MAX_IFD_ENTRIES = 512).
+    let mut over_512 = Vec::new();
+    over_512.extend_from_slice(b"II*\0");
+    over_512.extend_from_slice(&8u32.to_le_bytes());
+    let entry_count = 515u16;
+    over_512.extend_from_slice(&entry_count.to_le_bytes());
+    for extra in 0..entry_count {
+        push_ifd_entry(&mut over_512, 0xD000 + extra, 3, 1, [1, 0, 0, 0]);
+    }
+    over_512.extend_from_slice(&0u32.to_le_bytes());
+
+    let png = encode_sample(Format::Png);
+    let with_over_512 = insert_png_chunk_before_iend(&png, &make_png_chunk(*b"eXIf", &over_512));
+
+    // Lossless rewrite with edits=None preserves the raw >512-entry TIFF block verbatim.
+    let passthrough = rewrite_container_metadata(
+        &with_over_512,
+        Format::Png,
+        None,
+        SanitizePolicy::PreserveWithEdits,
+    )
+    .expect("passthrough preserves oversized EXIF verbatim");
+    let passthrough_bundle = inspect_bytes(&passthrough, Format::Png, None).expect("inspect");
+    assert_eq!(
+        passthrough_bundle.raw_exif.as_deref(),
+        Some(over_512.as_slice())
+    );
+
+    // Editing metadata on an image with >512 EXIF entries must refuse destructive overwrite.
+    assert!(
+        rewrite_container_metadata(
+            &with_over_512,
+            Format::Png,
+            Some(&EditableFields {
+                title: Some("Refuse Me".to_owned()),
+                ..Default::default()
+            }),
+            SanitizePolicy::PreserveWithEdits,
+        )
+        .is_err(),
+        "editing >512-entry EXIF must fail instead of dropping entries 513+"
+    );
+
+    // Pixel export with explicit edits must also refuse incomplete IFD0.
+    assert!(
+        build_export_exif(
+            Some(&over_512),
+            Some(&EditableFields {
+                title: Some("Refuse Me".to_owned()),
+                ..Default::default()
+            }),
+            SanitizePolicy::KeepSafeOnPixelExport,
+            Some((8, 6)),
+        )
+        .is_err()
+    );
+
+    // Malformed non-empty TIFF header: passthrough preserves raw bytes, edit refuses overwrite,
+    // StripPrivacy succeeds and clears safely.
+    let malformed_exif = b"NOT_A_VALID_TIFF_HEADER";
+    let with_malformed =
+        insert_png_chunk_before_iend(&png, &make_png_chunk(*b"eXIf", malformed_exif));
+    let raw_kept = rewrite_container_metadata(
+        &with_malformed,
+        Format::Png,
+        None,
+        SanitizePolicy::PreserveWithEdits,
+    )
+    .expect("passthrough malformed EXIF");
+    assert!(
+        raw_kept
+            .windows(malformed_exif.len())
+            .any(|w| w == malformed_exif)
+    );
+    assert!(
+        rewrite_container_metadata(
+            &with_malformed,
+            Format::Png,
+            Some(&sample_edits()),
+            SanitizePolicy::PreserveWithEdits,
+        )
+        .is_err()
+    );
+    assert!(
+        rewrite_container_metadata(
+            &with_malformed,
+            Format::Png,
+            None,
+            SanitizePolicy::StripPrivacy,
+        )
+        .is_ok()
+    );
+}
+
+fn synthesize_tiff_with_gps_subtags() -> Vec<u8> {
+    // IFD0: Make="Sony\0", GPSIFDPointer
+    // GPSIFD: GPSVersionID, GPSLatitudeRef="N\0", GPSLatitude, GPSLongitudeRef="E\0", GPSLongitude,
+    //         GPSAltitudeRef=0, GPSAltitude=1234/10, GPSDateStamp="2026:11:15\0"
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"II*\0");
+    buf.extend_from_slice(&8u32.to_le_bytes());
+
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    let make_off = (8 + 2 + 2 * 12 + 4) as u32;
+    let make_str = b"Sony\0\0"; // 6 bytes
+    let gps_off = make_off + make_str.len() as u32;
+    push_ifd_entry(&mut buf, 0x010F, 2, 5, make_off.to_le_bytes());
+    push_ifd_entry(&mut buf, 0x8825, 4, 1, gps_off.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(make_str);
+
+    assert_eq!(buf.len() as u32, gps_off);
+    let gps_count = 8u16;
+    buf.extend_from_slice(&gps_count.to_le_bytes());
+    let lat_off = gps_off + 2 + u32::from(gps_count) * 12 + 4;
+    let lon_off = lat_off + 24;
+    let alt_off = lon_off + 24;
+    let date_off = alt_off + 8;
+    let date_str = b"2026:11:15\0\0"; // 12 bytes (count = 11)
+
+    push_ifd_entry(&mut buf, 0x0000, 1, 4, [2, 3, 0, 0]); // GPSVersionID
+    push_ifd_entry(&mut buf, 0x0001, 2, 2, [b'N', 0, 0, 0]); // GPSLatitudeRef
+    push_ifd_entry(&mut buf, 0x0002, 5, 3, lat_off.to_le_bytes()); // GPSLatitude
+    push_ifd_entry(&mut buf, 0x0003, 2, 2, [b'E', 0, 0, 0]); // GPSLongitudeRef
+    push_ifd_entry(&mut buf, 0x0004, 5, 3, lon_off.to_le_bytes()); // GPSLongitude
+    push_ifd_entry(&mut buf, 0x0005, 1, 1, [0, 0, 0, 0]); // GPSAltitudeRef
+    push_ifd_entry(&mut buf, 0x0006, 5, 1, alt_off.to_le_bytes()); // GPSAltitude
+    push_ifd_entry(&mut buf, 0x001D, 2, 11, date_off.to_le_bytes()); // GPSDateStamp
+    buf.extend_from_slice(&0u32.to_le_bytes());
+
+    assert_eq!(buf.len() as u32, lat_off);
+    for (n, d) in [(31u32, 1u32), (13, 1), (494_400, 10_000)] {
+        buf.extend_from_slice(&n.to_le_bytes());
+        buf.extend_from_slice(&d.to_le_bytes());
+    }
+    assert_eq!(buf.len() as u32, lon_off);
+    for (n, d) in [(121u32, 1u32), (28, 1), (253_200, 10_000)] {
+        buf.extend_from_slice(&n.to_le_bytes());
+        buf.extend_from_slice(&d.to_le_bytes());
+    }
+    assert_eq!(buf.len() as u32, alt_off);
+    buf.extend_from_slice(&1234u32.to_le_bytes());
+    buf.extend_from_slice(&10u32.to_le_bytes());
+    assert_eq!(buf.len() as u32, date_off);
+    buf.extend_from_slice(date_str);
+    buf
+}
+
+#[test]
+fn editing_or_clearing_gps_coords_preserves_non_coordinate_gps_subtags() {
+    let raw = synthesize_tiff_with_gps_subtags();
+    let initial = exif_ifd::parse_exif(&raw);
+    assert!(initial.editable.gps.is_some());
+
+    // 1. Update lat/lon coordinates: GPSAltitude (1234/10) and GPSDateStamp ("2026:11:15") stay.
+    let updated_coords = EditableFields {
+        title: Some("Summit".to_owned()),
+        gps: Some(GpsCoords {
+            latitude: -33.8688,
+            longitude: 151.2093,
+        }),
+        ..Default::default()
+    };
+    let after_coord_edit = build_export_exif(
+        Some(&raw),
+        Some(&updated_coords),
+        SanitizePolicy::PreserveWithEdits,
+        None,
+    )
+    .expect("edit gps coords");
+    assert!(
+        after_coord_edit.windows(10).any(|w| w == b"2026:11:15"),
+        "GPSDateStamp must survive coordinate edit"
+    );
+    assert!(
+        after_coord_edit
+            .windows(8)
+            .any(|w| w[..4] == 1234u32.to_le_bytes() && w[4..8] == 10u32.to_le_bytes()),
+        "GPSAltitude must survive coordinate edit"
+    );
+    let parsed_updated = exif_ifd::parse_exif(&after_coord_edit);
+    let gps = parsed_updated.editable.gps.expect("updated gps");
+    assert!((gps.latitude + 33.8688).abs() < 1e-4);
+    assert!((gps.longitude - 151.2093).abs() < 1e-4);
+
+    // 2. Clear lat/lon coordinates only: non-coordinate GPS tags stay, lat/lon removed.
+    let cleared_coords = EditableFields {
+        title: Some("No Coords".to_owned()),
+        gps: None,
+        ..Default::default()
+    };
+    let after_coord_clear = build_export_exif(
+        Some(&raw),
+        Some(&cleared_coords),
+        SanitizePolicy::PreserveWithEdits,
+        None,
+    )
+    .expect("clear gps coords");
+    assert_eq!(exif_ifd::parse_exif(&after_coord_clear).editable.gps, None);
+    assert!(
+        after_coord_clear.windows(10).any(|w| w == b"2026:11:15"),
+        "GPSDateStamp must survive clearing only lat/lon"
+    );
+
+    // 3. StripPrivacy wipes the entire GPS IFD including GPSDateStamp and GPSAltitude.
+    let privacy_stripped = build_export_exif(Some(&raw), None, SanitizePolicy::StripPrivacy, None)
+        .expect("strip privacy");
+    assert!(
+        !privacy_stripped.windows(10).any(|w| w == b"2026:11:15"),
+        "StripPrivacy must wipe all GPS subtags"
+    );
+}
+
+#[test]
+fn lossless_rewrite_without_edits_preserves_xmp_in_jpeg_png_and_webp() {
+    // JPEG XMP
+    let jpeg = encode_sample(Format::Jpeg);
+    let mut jpeg_xmp = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+    jpeg_xmp.extend_from_slice(b"<x:xmpmeta>KEEP_JPEG_XMP</x:xmpmeta>");
+    let jpeg_with_xmp = inject_jpeg_segment_before_eoi(&jpeg, 0xE1, &jpeg_xmp);
+    let jpeg_kept = rewrite_container_metadata(
+        &jpeg_with_xmp,
+        Format::Jpeg,
+        None,
+        SanitizePolicy::PreserveWithEdits,
+    )
+    .expect("jpeg preserve xmp");
+    assert!(
+        jpeg_kept
+            .windows(b"KEEP_JPEG_XMP".len())
+            .any(|w| w == b"KEEP_JPEG_XMP")
+    );
+
+    // PNG XMP
+    let png = encode_sample(Format::Png);
+    let png_xmp = make_png_chunk(
+        *b"iTXt",
+        b"XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta>KEEP_PNG_XMP</x:xmpmeta>",
+    );
+    let png_with_xmp = insert_png_chunk_before_iend(&png, &png_xmp);
+    let png_kept = rewrite_container_metadata(
+        &png_with_xmp,
+        Format::Png,
+        None,
+        SanitizePolicy::PreserveWithEdits,
+    )
+    .expect("png preserve xmp");
+    assert!(
+        png_kept
+            .windows(b"KEEP_PNG_XMP".len())
+            .any(|w| w == b"KEEP_PNG_XMP")
+    );
+
+    // WebP XMP
+    let webp = encode_sample(Format::WebP);
+    let mut webp_with_xmp = webp;
+    let payload = b"<x:xmpmeta>KEEP_WEBP_XMP</x:xmpmeta>";
+    webp_with_xmp.extend_from_slice(b"XMP ");
+    webp_with_xmp.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    webp_with_xmp.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        webp_with_xmp.push(0);
+    }
+    let riff_len = (webp_with_xmp.len() - 8) as u32;
+    webp_with_xmp[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    let webp_kept = rewrite_container_metadata(
+        &webp_with_xmp,
+        Format::WebP,
+        None,
+        SanitizePolicy::PreserveWithEdits,
+    )
+    .expect("webp preserve xmp");
+    assert!(
+        webp_kept
+            .windows(b"KEEP_WEBP_XMP".len())
+            .any(|w| w == b"KEEP_WEBP_XMP")
+    );
 }

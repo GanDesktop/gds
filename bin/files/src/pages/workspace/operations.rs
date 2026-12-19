@@ -9,6 +9,7 @@ mod local;
 pub(in crate::pages::workspace) mod paste;
 pub(in crate::pages::workspace) mod picker;
 mod remote;
+mod remote_transfer;
 mod tags;
 
 pub(in crate::pages::workspace) use devices::{DeviceOps, PostUnlock};

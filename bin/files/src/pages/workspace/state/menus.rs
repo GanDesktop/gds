@@ -130,6 +130,12 @@ pub(in crate::pages::workspace) enum Surface {
         x: f32,
         y: f32,
     },
+    RemoteDirectory {
+        tab: u64,
+        address: gds::service::remote::Address,
+        x: f32,
+        y: f32,
+    },
     Trash {
         tab: u64,
         x: f32,

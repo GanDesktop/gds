@@ -151,39 +151,96 @@ select-all = Select all files
 deselect-all = Deselect all
 selection-menu = Open selection menu
 move-to-trash = Move to Trash
-trash-selected = Move to Trash ({ $count } items)
+trash-selected = { $count ->
+    [one] Move to Trash ({ $count } item)
+   *[other] Move to Trash ({ $count } items)
+    }
 delete-permanently = Delete permanently
-delete-selected = Delete permanently ({ $count } items)
-delete-confirm-title = Permanently delete { $count } items?
+delete-selected = { $count ->
+    [one] Delete permanently ({ $count } item)
+   *[other] Delete permanently ({ $count } items)
+    }
+delete-confirm-title = { $count ->
+    [one] Permanently delete { $count } item?
+   *[other] Permanently delete { $count } items?
+    }
 delete-confirm-message = These items will not go to Trash. This cannot be undone.
-delete-working = Permanently deleting { $count } items…
-delete-done = Permanently deleted { $count } items
-delete-partial = Deleted { $succeeded } items; { $failed } failed.
+delete-working = { $count ->
+    [one] Permanently deleting { $count } item…
+   *[other] Permanently deleting { $count } items…
+    }
+delete-done = { $count ->
+    [one] Permanently deleted { $count } item
+   *[other] Permanently deleted { $count } items
+    }
+delete-partial = { $succeeded ->
+    [one] Deleted { $succeeded } item; { $failed } failed.
+   *[other] Deleted { $succeeded } items; { $failed } failed.
+    }
 operation-cancel = Cancel
-trash-working = Moving { $count } items to Trash…
-trash-done = Moved { $count } items to Trash
-trash-partial = Moved { $succeeded } items; { $failed } failed.
+trash-working = { $count ->
+    [one] Moving { $count } item to Trash…
+   *[other] Moving { $count } items to Trash…
+    }
+trash-done = { $count ->
+    [one] Moved { $count } item to Trash
+   *[other] Moved { $count } items to Trash
+    }
+trash-partial = { $succeeded ->
+    [one] Moved { $succeeded } item; { $failed } failed.
+   *[other] Moved { $succeeded } items; { $failed } failed.
+    }
 selection-changed = The selection or location changed. Open the menu again.
 copy-files = Copy
 cut-files = Cut
 paste-files = Paste
-copy-selected-files = Copy selected items ({ $count } items)
-cut-selected-files = Cut selected items ({ $count } items)
-copy-prepared = Copied { $count } items
-cut-prepared = Cut { $count } items. Originals are moved only after a successful paste.
+copy-selected-files = { $count ->
+    [one] Copy selected ({ $count } item)
+   *[other] Copy selected items ({ $count } items)
+    }
+cut-selected-files = { $count ->
+    [one] Cut selected ({ $count } item)
+   *[other] Cut selected items ({ $count } items)
+    }
+copy-prepared = { $count ->
+    [one] Copied { $count } item
+   *[other] Copied { $count } items
+    }
+cut-prepared = { $count ->
+    [one] Cut { $count } item. Original is moved only after a successful paste.
+   *[other] Cut { $count } items. Originals are moved only after a successful paste.
+    }
 paste-working = Pasting files…
-copy-done = Copied { $count } items
-move-done = Moved { $count } items
-transfer-partial = Completed { $succeeded } items; { $failed } failed.
+copy-done = { $count ->
+    [one] Copied { $count } item
+   *[other] Copied { $count } items
+    }
+move-done = { $count ->
+    [one] Moved { $count } item
+   *[other] Moved { $count } items
+    }
+transfer-partial = { $succeeded ->
+    [one] Completed { $succeeded } item; { $failed } failed.
+   *[other] Completed { $succeeded } items; { $failed } failed.
+    }
 clipboard-no-files = The clipboard contains no files to paste.
 clipboard-update-failed = File operations finished, but the clipboard could not be updated: { $error }
 clipboard-cancel-failed = Could not cancel cut: { $error }
 portal-file-transfer-failed = Could not retrieve sandboxed files: { $error }
 location-changed = The current location changed. Open the menu again.
 open-directories-only = Only folders can be opened in new tabs.
-copy-selected-paths = Copy selected paths ({ $count } items)
-paths-copied = Copied { $count } paths
-open-directories-new-tabs = Open in { $count } new tabs
+copy-selected-paths = { $count ->
+    [one] Copy selected path ({ $count } item)
+   *[other] Copy selected paths ({ $count } items)
+    }
+paths-copied = { $count ->
+    [one] Copied { $count } path
+   *[other] Copied { $count } paths
+    }
+open-directories-new-tabs = { $count ->
+    [one] Open in { $count } new tab
+   *[other] Open in { $count } new tabs
+    }
 open = Open
 open-with = Open with…
 open-in-new-tab = Open in new tab
@@ -202,9 +259,15 @@ directory-item-count-at-least = { $count ->
     [one] ≥ { $count } item
    *[other] ≥ { $count } items
     }
-filter-count = Showing { $visible } of { $total } items
+filter-count = { $total ->
+    [one] Showing { $visible } of { $total } item
+   *[other] Showing { $visible } of { $total } items
+    }
 selection-count = { $count } selected
-warning-count = { $count } items have incomplete information
+warning-count = { $count ->
+    [one] { $count } item has incomplete information
+   *[other] { $count } items have incomplete information
+    }
 load-failed = Cannot open this location
 load-cancelled = Loading cancelled.
 retry = Retry
@@ -231,8 +294,14 @@ rename-error-invalid = The name contains an invalid character.
 rename-target-exists = An item named “{ $name }” already exists.
 details-toggle = Toggle details panel
 preview-empty = Select an item to see details
-preview-multiple = { $count } items selected
-transfer-working = Transferring { $count } items…
+preview-multiple = { $count ->
+    [one] { $count } item selected
+   *[other] { $count } items selected
+    }
+transfer-working = { $count ->
+    [one] Transferring { $count } item…
+   *[other] Transferring { $count } items…
+    }
 rename-not-text = This name contains non-UTF-8 bytes and cannot be edited as text.
 columns-configure = Configure columns
 columns-title = Columns
@@ -327,6 +396,31 @@ tags-editor-title = Edit tags
 tags-add-placeholder = Add a tag…
 tags-delete = Delete tag
 tags-delete-title = Delete tag?
+
+recursive-search = Search subfolders
+search-placeholder = Search folder and subfolders…
+search-local-only = Recursive search is only available in local folders.
+search-respect-gitignore = Respect .gitignore
+search-exit = Exit search
+search-empty = No matching items in subfolders
+search-scanning = { $matched ->
+    [one] Searching subfolders… scanned { $scanned } · { $matched } match
+   *[other] Searching subfolders… scanned { $scanned } · { $matched } matches
+    }
+search-summary = { $matched ->
+    [one] { $matched } match in subfolders (scanned { $scanned })
+   *[other] { $matched } matches in subfolders (scanned { $scanned })
+    }
+search-truncated = Showing first { $matched } matches (limit reached) — refine your query
+search-failed = Search failed: { $error }
+search-footer-count = { $matched ->
+    [one] { $matched } match
+   *[other] { $matched } matches
+    }
+search-footer-scanning = { $matched ->
+    [one] Searching… { $matched } match
+   *[other] Searching… { $matched } matches
+    }
 tags-delete-message = Remove this tag and its subtags from associated files. The files will be kept. This cannot be undone.
 tags-deleted = Tag deleted.
 tags-delete-cancelled = Tag deletion cancelled after removing { $deleted } { $deleted ->

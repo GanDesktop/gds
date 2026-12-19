@@ -778,3 +778,90 @@ fn atomic_and_cancellable_leases_drive_files_busy_state_and_release_on_drop() {
         },
     );
 }
+
+#[test]
+fn remote_cut_populates_uri_clipboard_footer_status_and_cancels_on_escape() {
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    run_browser_harness(
+        temp.path(),
+        (800.0, 600.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        |harness, browser| {
+            let ctx = browser.context();
+            let remote_addr =
+                Address::parse("sftp://alice@example.com/srv/remote-doc.txt").expect("remote addr");
+            let remote_uri = remote_addr.to_string();
+            let clipboard = ctx.services().clipboard.clone();
+            let uri_for_write = remote_uri.clone();
+            let done = Rc::new(Cell::new(false));
+            let done_flag = Rc::clone(&done);
+            ctx.services().owner.with(|| {
+                drop(zgui::reactive::spawn_local(async move {
+                    clipboard
+                        .write_uris(
+                            crate::shared::lib::clipboard::Mode::Cut,
+                            vec![uri_for_write],
+                        )
+                        .await
+                        .expect("write remote cut uri");
+                    done_flag.set(true);
+                }));
+            });
+            for _ in 0..32 {
+                harness.pump();
+                let _ = zgui::reactive::flush();
+                if done.get() {
+                    break;
+                }
+            }
+            assert!(done.get(), "write_uris local task must complete");
+
+            let snap = ctx
+                .services()
+                .clipboard
+                .uri_snapshot_untracked()
+                .expect("remote cut snapshot");
+            assert_eq!(snap.mode, crate::shared::lib::clipboard::Mode::Cut);
+            assert_eq!(snap.uris, vec![remote_uri.clone()]);
+            assert!(snap.can_cancel());
+
+            let summary = ctx.services().owner.with(|| {
+                zgui::prelude::Signal::derive_local({
+                    let ctx = ctx.clone();
+                    move || {
+                        crate::pages::workspace::panes::status::StatusBar(&ctx)
+                            .status_summary(crate::pages::workspace::panes::status::Kind::Clipboard)
+                    }
+                })
+                .get_untracked()
+            });
+            assert_eq!(summary.icon, gds::ui::IconName::Scissors);
+            assert_eq!(summary.count, 1);
+            assert_eq!(summary.label, "remote-doc.txt");
+
+            assert!(Lifecycle(ctx).cancel_clipboard_cut());
+            for _ in 0..32 {
+                harness.pump();
+                let _ = zgui::reactive::flush();
+                if ctx.services().clipboard.uri_snapshot_untracked().is_none() {
+                    break;
+                }
+            }
+
+            assert!(ctx.services().clipboard.uri_snapshot_untracked().is_none());
+            let cleared = ctx.services().owner.with(|| {
+                zgui::prelude::Signal::derive_local({
+                    let ctx = ctx.clone();
+                    move || {
+                        crate::pages::workspace::panes::status::StatusBar(&ctx)
+                            .status_summary(crate::pages::workspace::panes::status::Kind::Clipboard)
+                    }
+                })
+                .get_untracked()
+            });
+            assert_eq!(cleared.count, 0);
+        },
+    );
+}

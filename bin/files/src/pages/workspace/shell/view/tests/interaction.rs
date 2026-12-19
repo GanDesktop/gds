@@ -1761,3 +1761,160 @@ fn context_menu_copy_path_retains_position_during_exit_animation() {
         })
         .expect("context menu copy path exit animation test harness");
 }
+
+#[test]
+fn recursive_search_streams_nested_hits_respects_gitignore_and_restores_on_escape() {
+    use crate::pages::workspace::navigation::Navigator;
+    use crate::pages::workspace::state::model::SearchStatus;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("workspace");
+    let nested = root.join("src/deep");
+    let ignored = root.join("target/debug");
+    std::fs::create_dir_all(&nested).expect("create nested");
+    std::fs::create_dir_all(&ignored).expect("create ignored");
+    std::fs::write(root.join(".gitignore"), b"target/\n").expect("write .gitignore");
+    std::fs::write(root.join("top.txt"), b"top").expect("write top");
+    std::fs::write(nested.join("needle_report.txt"), b"deep").expect("write nested needle");
+    std::fs::write(ignored.join("needle_build.txt"), b"ignored").expect("write ignored needle");
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let start = root.clone();
+    let nested_file = nested.join("needle_report.txt");
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let slot_for_driver = Rc::clone(&browser_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.settle(16);
+        let browser = slot_for_driver
+            .borrow()
+            .as_ref()
+            .expect("browser mounted")
+            .clone();
+
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "initial folder load",
+            || {
+                browser.read_untracked(|state| {
+                    state.tab().rows.iter().any(|row| row.label() == "top.txt")
+                })
+            },
+        );
+        let initial_rows = browser.read_untracked(|state| state.tab().rows.len());
+
+        // Ctrl+Shift+F enables recursive search mode on the active local directory tab.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::character("F"),
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        harness.settle(8);
+        assert!(browser.inputs().recursive_search.get_untracked());
+
+        // Typing a query streams matching nested files (both src/deep and target/debug by default).
+        Navigator(&browser).filter("needle".to_owned());
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "recursive search completion",
+            || {
+                browser.read_untracked(|state| {
+                    state.tab().search.as_ref().is_some_and(|session| {
+                        session.status == SearchStatus::Done && state.tab().rows.len() == 2
+                    })
+                })
+            },
+        );
+        let rel_parent = browser.read_untracked(|state| {
+            state
+                .tab()
+                .search
+                .as_ref()
+                .and_then(|session| session.relative_parent(&nested_file))
+                .map(str::to_owned)
+        });
+        assert_eq!(rel_parent.as_deref(), Some("src/deep"));
+
+        // Toggling respect .gitignore narrows results immediately to exclude target/.
+        Navigator(&browser).toggle_search_gitignore();
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "gitignore-filtered recursive search completion",
+            || {
+                browser.read_untracked(|state| {
+                    state.tab().search.as_ref().is_some_and(|session| {
+                        session.respect_gitignore
+                            && session.status == SearchStatus::Done
+                            && state.tab().rows.len() == 1
+                    })
+                })
+            },
+        );
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().rows[0].label()),
+            "needle_report.txt"
+        );
+
+        // Pressing Escape exits recursive search, clears query, and instantly restores original rows.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(
+                zgui::vocab::NamedKey::Escape,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::Escape),
+            ),
+            Modifiers::NONE,
+        );
+        harness.settle(8);
+        assert!(!browser.inputs().recursive_search.get_untracked());
+        assert!(browser.inputs().filter.get_untracked().is_empty());
+        assert!(browser.read_untracked(|state| state.tab().search.is_none()));
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().rows.len()),
+            initial_rows
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::English).expect("English catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let browser = Browser::new(
+                Default::default(),
+                LaunchOptions {
+                    places: Ok(Places::default()),
+                    start: start.clone(),
+                    home: start.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("recursive search GUI test harness");
+}

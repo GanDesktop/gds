@@ -82,3 +82,113 @@ fn metadata_state_is_dirty_compares_normalized_draft_against_original() {
     state.tags_dirty = true;
     assert!(state.is_dirty());
 }
+
+#[test]
+fn parse_captured_at_validates_exif_timestamp_format_and_calendar_bounds() {
+    assert_eq!(super::parse_captured_at("   "), Ok(None));
+    assert_eq!(
+        super::parse_captured_at(" 2024:02:29 23:59:59 "),
+        Ok(Some("2024:02:29 23:59:59".to_owned()))
+    );
+    assert_eq!(
+        super::parse_captured_at("2026-01-02 03:04:05"),
+        Err(super::CapturedAtError::InvalidFormat)
+    );
+    assert_eq!(
+        super::parse_captured_at("2025:02:29 12:00:00"),
+        Err(super::CapturedAtError::OutOfRange)
+    );
+    assert_eq!(
+        super::parse_captured_at("2026:13:01 00:00:00"),
+        Err(super::CapturedAtError::OutOfRange)
+    );
+    assert_eq!(
+        super::parse_captured_at("2026:01:01 24:00:00"),
+        Err(super::CapturedAtError::OutOfRange)
+    );
+}
+
+#[test]
+fn parse_gps_pair_and_format_gps_coord_validate_ranges_and_pairs() {
+    assert_eq!(super::parse_gps_pair("", "  "), Ok(None));
+    assert_eq!(
+        super::parse_gps_pair("31.2304", ""),
+        Err(super::GpsParseError::IncompletePair)
+    );
+    assert_eq!(
+        super::parse_gps_pair("", "121.4737"),
+        Err(super::GpsParseError::IncompletePair)
+    );
+    assert_eq!(
+        super::parse_gps_pair("90.1", "10.0"),
+        Err(super::GpsParseError::InvalidLatitude)
+    );
+    assert_eq!(
+        super::parse_gps_pair("10.0", "-180.5"),
+        Err(super::GpsParseError::InvalidLongitude)
+    );
+    assert_eq!(
+        super::parse_gps_pair("31.2304", "121.4737"),
+        Ok(Some(GpsCoords {
+            latitude: 31.2304,
+            longitude: 121.4737,
+        }))
+    );
+    assert_eq!(super::format_gps_coord(31.2304), "31.2304");
+    assert_eq!(super::format_gps_coord(36.0), "36");
+    assert_eq!(super::format_gps_coord(-0.0), "0");
+}
+
+#[test]
+fn parse_tags_input_deduplicates_and_rejects_control_characters() {
+    assert_eq!(super::parse_tags_input("  "), Ok(Vec::new()));
+    assert_eq!(
+        super::parse_tags_input("travel, sunset, travel,  night "),
+        Ok(vec![
+            "travel".to_owned(),
+            "sunset".to_owned(),
+            "night".to_owned()
+        ])
+    );
+    assert!(super::parse_tags_input("bad\ntag").is_err());
+    assert_eq!(
+        super::format_tags_input(&["travel".to_owned(), "sunset".to_owned()]),
+        "travel, sunset"
+    );
+}
+
+#[test]
+fn apply_metadata_draft_disarms_privacy_strip_when_user_sets_privacy_fields() {
+    let mut state =
+        MetadataState::from_bundle(sample_bundle(EditableFields::default()), Vec::new());
+    clear_privacy_in_draft(&mut state);
+    assert!(state.strip_privacy_on_save);
+
+    // Editing only title keeps privacy stripping staged.
+    let changed = super::apply_metadata_draft(
+        &mut state,
+        EditableFields {
+            title: Some("Harbor".to_owned()),
+            ..EditableFields::default()
+        },
+        vec!["coast".to_owned()],
+    );
+    assert!(changed);
+    assert!(state.strip_privacy_on_save);
+    assert!(state.tags_dirty);
+    assert_eq!(state.tags, vec!["coast"]);
+
+    // Explicitly entering an artist disarms staged privacy stripping so the edit survives save.
+    let changed = super::apply_metadata_draft(
+        &mut state,
+        EditableFields {
+            title: Some("Harbor".to_owned()),
+            artist: Some("Alice".to_owned()),
+            ..EditableFields::default()
+        },
+        vec!["coast".to_owned()],
+    );
+    assert!(changed);
+    assert!(!state.strip_privacy_on_save);
+    assert_eq!(state.draft.artist.as_deref(), Some("Alice"));
+}

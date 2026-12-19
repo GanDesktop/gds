@@ -10,7 +10,12 @@ use zgui_ui::SliderProps;
 use zgui_ui_primitives::Binding;
 
 use super::{
-    super::{Page, chrome::button, commands::Command, playback::PlaybackSpeed},
+    super::{
+        Page,
+        chrome::button,
+        commands::Command,
+        playback::{AnimationLoadStatus, AnimationUnavailableReason, PlaybackSpeed},
+    },
     SectionHeadingProps,
 };
 
@@ -19,13 +24,13 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
     let w = page.window();
     let playing = w.playback.playing;
     let frame_index = w.playback.frame_index;
-    let frame_count = w.playback.frame_count;
+    let status = w.playback.status;
     let speed = w.playback.speed;
     let thumbs_version = w.playback.thumbnails_version;
     let version = w.version;
     let busy = w.busy;
     let load_state = w.load_state;
-    let settings = w.settings;
+    let subpage = w.subpage;
 
     let play_icon = Signal::derive_local(move || {
         if playing.get() {
@@ -45,11 +50,11 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
         version.track();
         busy.track();
         load_state.track();
-        settings.track();
+        subpage.track();
         !page.enabled(Command::TogglePlay)
     });
     let counter = move || {
-        let total = frame_count.get();
+        let total = status.get().frame_count();
         if total > 1 {
             format!("{} / {total}", frame_index.get() + 1)
         } else {
@@ -90,7 +95,7 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
         .collect::<Vec<_>>();
 
     let scrubber = move || {
-        let total = frame_count.get();
+        let total = status.get().frame_count();
         if total <= 1 {
             return AnyView::new(());
         }
@@ -116,50 +121,71 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
         })
     };
 
-    let frames_grid = move || {
-        let total = frame_count.get();
-        if total <= 1 {
-            return Either::Left(view! {
-                text(class = "images-style-empty") {{move || text("loading-image")}}
-            });
-        }
-        let items: Vec<AnyView> = (0..total)
-            .map(|idx| {
-                let is_selected = move || frame_index.get() == idx;
-                let number = (idx + 1).to_string();
-                let thumb = move || {
-                    thumbs_version.track();
-                    if let Some(url) = page.frame_thumbnail_url(idx) {
-                        AnyView::new(view! {
-                            image(class = "images-frame-thumb", src = {Some(url)})
-                        })
-                    } else {
-                        AnyView::new(())
-                    }
-                };
-                AnyView::new(view! {
-                    control(
-                        class = "images-frame-card",
-                        class:images-frame-card-selected = is_selected,
-                        tabindex = Focus::Sequential,
-                        a11y:role = Role::Button,
-                        a11y:toggled_on = is_selected,
-                        a11y:label = move || t!("action-select-frame", frame = (idx + 1) as i64),
-                        on:click = move |_| page.seek_frame(idx),
-                    ) {
-                        {thumb}
-                        box(class = "images-frame-badge") {
-                            text { {number} }
-                        }
-                    }
-                })
+    let frames_grid = move || match status.get() {
+        AnimationLoadStatus::Decoding => Either::Left(view! {
+            text(class = "images-style-empty") {{move || text("animation-decoding")}}
+        }),
+        AnimationLoadStatus::Idle => Either::Left(view! {
+            text(class = "images-style-empty") {{move || text("animation-unavailable-fallback")}}
+        }),
+        AnimationLoadStatus::Unavailable(reason) => {
+            let key = match reason {
+                AnimationUnavailableReason::UnsupportedFormat => "animation-unavailable-format",
+                AnimationUnavailableReason::OverBudget => "animation-unavailable-budget",
+                AnimationUnavailableReason::SingleFrame
+                | AnimationUnavailableReason::DecodeFailed => "animation-unavailable-fallback",
+            };
+            Either::Left(view! {
+                text(class = "images-style-empty") {{move || text(key)}}
             })
-            .collect();
-        Either::Right(view! {
-            row(class = "images-frames-grid") {
-                {items}
-            }
-        })
+        }
+        AnimationLoadStatus::Ready {
+            frame_count: total,
+            truncated,
+        } => {
+            let items: Vec<AnyView> = (0..total)
+                .map(|idx| {
+                    let is_selected = move || frame_index.get() == idx;
+                    let number = (idx + 1).to_string();
+                    let thumb = move || {
+                        thumbs_version.track();
+                        if let Some(url) = page.frame_thumbnail_url(idx) {
+                            AnyView::new(view! {
+                                image(class = "images-frame-thumb", src = {Some(url)})
+                            })
+                        } else {
+                            AnyView::new(())
+                        }
+                    };
+                    AnyView::new(view! {
+                        control(
+                            class = "images-frame-card",
+                            class:images-frame-card-selected = is_selected,
+                            tabindex = Focus::Sequential,
+                            a11y:role = Role::Button,
+                            a11y:toggled_on = is_selected,
+                            a11y:label = move || t!("action-select-frame", frame = (idx + 1) as i64),
+                            on:click = move |_| page.seek_frame(idx),
+                        ) {
+                            {thumb}
+                            box(class = "images-frame-badge") {
+                                text { {number} }
+                            }
+                        }
+                    })
+                })
+                .collect();
+            Either::Right(view! {
+                column {
+                    row(class = "images-frames-grid") {
+                        {items}
+                    }
+                    {truncated.then(|| view! {
+                        text(class = "images-style-empty") {{move || text("animation-frames-truncated")}}
+                    })}
+                }
+            })
+        }
     };
 
     view! {

@@ -4,6 +4,9 @@
 mod native;
 mod protocol;
 mod state;
+mod uri;
+
+pub use uri::UriSnapshot;
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +25,7 @@ use gds::{
     app::Gds,
     service::{desktop::file_transfer, task_manager::Scope},
 };
-use native::{DecodedUris, EncodedSnapshot, EncodedUris, NativeClipboard};
+use native::{EncodedSnapshot, NativeClipboard};
 use protocol::Formats;
 use serde::{Deserialize, Serialize};
 use state::{Cache, OfferProbe, ProbedOffer};
@@ -181,11 +184,11 @@ pub enum Error {
 pub(crate) enum Payload {
     Empty,
     Local(Snapshot),
-    Uris { mode: Mode, uris: Vec<String> },
+    Uris(UriSnapshot),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemovalScope {
+pub(super) enum RemovalScope {
     ExplicitUserRemoval,
     CompletedCut,
 }
@@ -219,7 +222,7 @@ impl Drop for RefreshGuard {
     }
 }
 
-fn should_use_local_fallback(error: &ClipboardError) -> bool {
+pub(super) fn should_use_local_fallback(error: &ClipboardError) -> bool {
     matches!(
         error,
         ClipboardError::NotFocused(_)
@@ -275,20 +278,20 @@ impl Clipboard {
         })
     }
 
-    fn changed(&self) {
+    pub(super) fn changed(&self) {
         self.0
             .revision
             .try_update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    fn ensure_open(&self) -> Result<(), Error> {
+    pub(super) fn ensure_open(&self) -> Result<(), Error> {
         if self.0.app.tasks().is_shutting_down() {
             return Err(Error::Closed);
         }
         Ok(())
     }
 
-    fn next_write_seq(&self) -> u64 {
+    pub(super) fn next_write_seq(&self) -> u64 {
         let next = self.0.write_seq.get().wrapping_add(1);
         self.0.write_seq.set(next);
         next
@@ -391,22 +394,23 @@ impl Clipboard {
 
     fn interpret_offer(offer: &ClipboardMimeOffer) -> Result<ProbedOffer, Error> {
         let portal_transfer = NativeClipboard::offers_portal_transfer(offer);
-        let remote_copy = match NativeClipboard::decode_uris(offer) {
-            Ok(Some(DecodedUris { mode, uris })) => {
-                mode == Mode::Copy && Formats::copyable_uris(&uris)
-            }
-            Ok(None) => false,
+        let decoded_uris = match NativeClipboard::decode_uris(offer) {
+            Ok(uris) => uris,
             Err(error) if portal_transfer => {
                 tracing::debug!(
                     %error,
                     "ignoring unreadable URI offer while portal file transfer is available"
                 );
-                false
+                None
             }
             Err(error) => return Err(error),
         };
+        let remote_copy = decoded_uris
+            .as_ref()
+            .is_some_and(|snap| Formats::copyable_uris(&snap.uris));
         match NativeClipboard::decode_snapshot(offer) {
             Ok(snapshot) => Ok(OfferProbe {
+                uri_snapshot: snapshot.is_none().then_some(decoded_uris).flatten(),
                 snapshot,
                 remote_copy,
                 portal_transfer,
@@ -414,6 +418,7 @@ impl Clipboard {
             .into()),
             Err(Error::InvalidUri(_)) => Ok(OfferProbe {
                 snapshot: None,
+                uri_snapshot: decoded_uris.filter(|_| remote_copy),
                 remote_copy,
                 portal_transfer,
             }
@@ -422,6 +427,7 @@ impl Clipboard {
                 tracing::debug!(%error, "ignoring non-local file offer while portal file transfer is available");
                 Ok(OfferProbe {
                     snapshot: None,
+                    uri_snapshot: None,
                     remote_copy,
                     portal_transfer: true,
                 }
@@ -529,10 +535,10 @@ impl Clipboard {
                         }
                         Ok(None) => {}
                         Err(Error::InvalidUri(_)) => match NativeClipboard::decode_uris(&offer) {
-                            Ok(Some(DecodedUris { mode, uris }))
-                                if !offers_portal || Formats::copyable_uris(&uris) =>
+                            Ok(Some(uri_snapshot))
+                                if !offers_portal || Formats::copyable_uris(&uri_snapshot.uris) =>
                             {
-                                return Ok(Payload::Uris { mode, uris });
+                                return Ok(Payload::Uris(uri_snapshot));
                             }
                             Ok(_) => {}
                             Err(error) if offers_portal => {
@@ -589,53 +595,6 @@ impl Clipboard {
             .await;
         self.refresh();
         result
-    }
-
-    /// # Errors
-    /// Reports invalid URI lists or clipboard publication failures.
-    pub async fn write_uris(&self, uris: Vec<String>) -> Result<(), Error> {
-        self.ensure_open()?;
-        let EncodedUris {
-            uris: checked,
-            copyable,
-            entries,
-        } = NativeClipboard::encode_uris(&uris)?;
-        let seq = self.next_write_seq();
-        if let Some(clip) = try_use_clipboard() {
-            match clip
-                .write_mime(ClipboardKind::Standard, entries, None)
-                .await
-            {
-                Ok(()) => {
-                    if self.0.write_seq.get() == seq {
-                        self.0.cache.borrow_mut().record_uri_copy(copyable);
-                        self.changed();
-                    }
-                    return Ok(());
-                }
-                Err(error) if should_use_local_fallback(&error) => {
-                    tracing::warn!(%error, "system clipboard write_mime fell back to in-process cache");
-                    let baseline = NativeClipboard::probe_revision(&clip).await;
-                    if self.0.write_seq.get() == seq {
-                        self.0
-                            .cache
-                            .borrow_mut()
-                            .record_local_uri_copy(copyable, checked, baseline);
-                        self.changed();
-                    }
-                    return Ok(());
-                }
-                Err(error) => return Err(Error::Platform(error)),
-            }
-        }
-        if self.0.write_seq.get() == seq {
-            self.0
-                .cache
-                .borrow_mut()
-                .record_local_uri_copy(copyable, checked, None);
-            self.changed();
-        }
-        Ok(())
     }
 
     /// # Errors

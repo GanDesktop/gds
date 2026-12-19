@@ -84,8 +84,11 @@ commands! {
     Reveal => ("action-reveal", Folder),
     OpenWith => ("action-open-with", ExternalLink),
     Settings => ("action-settings", Settings),
+    Help => ("action-help", BookOpen),
+    Fullscreen => ("action-fullscreen", Maximize2),
     Logs => ("action-logs", List),
     About => ("action-about", Info),
+    EditMetadata => ("inspector-edit-metadata", Pencil),
     Strip => ("inspector-strip-privacy", Shield),
     TogglePlay => ("action-play-pause", Play),
     PrevFrame => ("action-prev-frame", StepBack),
@@ -126,7 +129,10 @@ impl Command {
             Rename => "Ctrl+L",
             Trash => "Ctrl+Delete",
             Settings => "Ctrl+,",
+            Help => "F1",
+            Fullscreen => "F11",
             Logs => "Ctrl+Shift+L",
+            EditMetadata => "Ctrl+I",
             TogglePlay => "Space",
             PrevFrame => ",",
             NextFrame => ".",
@@ -188,14 +194,15 @@ impl Page {
         self.read(|s| {
             let can_edit = s.doc.as_ref().is_some_and(DocumentState::supports_editing);
             match c {
-                Open | OpenFolder | Paste | Settings | About => true,
+                Open | OpenFolder | Paste | Settings | Help | Fullscreen | About => true,
                 Filmstrip => {
-                    w.settings.get_untracked()
-                        || s.doc
-                            .as_ref()
-                            .is_some_and(|d| d.decoded.origin.path().is_some())
+                    w.subpage.get_untracked().is_settings()
+                        || (!w.subpage.get_untracked().is_open()
+                            && s.doc
+                                .as_ref()
+                                .is_some_and(|d| d.decoded.origin.path().is_some()))
                 }
-                Inspector => !w.settings.get_untracked() && s.doc.is_some(),
+                Inspector => !w.subpage.get_untracked().is_open() && s.doc.is_some(),
                 Logs => gds::ui::logs::is_enabled(),
                 Prev => s.catalog.can_step_prev(),
                 Next => s.catalog.can_step_next(),
@@ -215,12 +222,11 @@ impl Page {
                     .as_ref()
                     .is_some_and(|d| d.decoded.origin.path().is_some()),
                 TogglePlay | PrevFrame | NextFrame => {
-                    !w.settings.get_untracked()
+                    !w.subpage.get_untracked().is_open()
                         && s.doc.as_ref().is_some_and(DocumentState::is_animated)
                 }
-                Save | SaveAs | Copy | ZoomIn | ZoomOut | Fit | Actual | Width | Height | Strip => {
-                    true
-                }
+                Save | SaveAs | Copy | ZoomIn | ZoomOut | Fit | Actual | Width | Height
+                | EditMetadata | Strip => true,
             }
         })
     }
@@ -312,7 +318,30 @@ impl Page {
                 self.dismiss_popovers();
                 self.flush_text();
                 self.close_rename();
-                w.settings.update(|v| *v = !*v);
+                w.subpage.update(|v| {
+                    *v = if *v == Subpage::Settings {
+                        Subpage::None
+                    } else {
+                        Subpage::Settings
+                    };
+                });
+            }
+            Help => {
+                self.pause_playback();
+                self.dismiss_popovers();
+                self.flush_text();
+                self.close_rename();
+                w.subpage.update(|v| {
+                    *v = if *v == Subpage::Help {
+                        Subpage::None
+                    } else {
+                        Subpage::Help
+                    };
+                });
+            }
+            Fullscreen => {
+                self.dismiss_popovers();
+                self.toggle_fullscreen();
             }
             Logs => {
                 self.dismiss_popovers();
@@ -360,6 +389,7 @@ impl Page {
             }
             Reveal => self.reveal_in_files(),
             OpenWith => self.open_with_chooser(),
+            EditMetadata => self.open_metadata_dialog(),
             Strip => self.strip(),
             Width => self.apply_zoom_fit(FitMode::FillWidth),
             Height => self.apply_zoom_fit(FitMode::FillHeight),
@@ -471,8 +501,8 @@ impl Page {
             self.dismiss_popovers();
         } else if self.is_renaming() {
             self.close_rename();
-        } else if w.settings.get_untracked() {
-            w.settings.set(false);
+        } else if w.subpage.get_untracked().is_open() {
+            w.subpage.set(Subpage::None);
         } else {
             let (needs_render, changed) = self.change(|s| {
                 let had_pan = s.pan.take().is_some();
@@ -513,6 +543,8 @@ impl Page {
                     self.render();
                 }
                 self.repaint();
+            } else {
+                let _ = self.exit_fullscreen();
             }
         }
         self.focus();
@@ -525,6 +557,7 @@ impl Page {
         if w.confirm.is_open_untracked()
             || w.resize_dialog.is_open_untracked()
             || w.export_dialog.is_open_untracked()
+            || w.metadata_dialog.is_open_untracked()
             || w.about.get_untracked()
             || w.busy.get_untracked()
             || gds::ui::keytips::has_active_modal_scope()
@@ -542,6 +575,14 @@ impl Page {
         };
         if ev.key == Key::Named(K::Escape) && !ctrl && !alt {
             self.escape();
+        } else if ev.key == Key::Named(K::F11) && !ctrl && !shift && !alt {
+            if !self.try_action(Fullscreen) {
+                return;
+            }
+        } else if ev.key == Key::Named(K::F1) && !ctrl && !shift && !alt {
+            if !self.try_action(Help) {
+                return;
+            }
         } else if ctrl && shift && !alt && letter == "l" && !entry && gds::ui::logs::is_enabled() {
             if !self.try_action(Logs) {
                 return;
@@ -552,8 +593,8 @@ impl Page {
             if !self.try_action(Settings) {
                 return;
             }
-        } else if w.settings.get_untracked() {
-            if ctrl && !shift && !alt && letter == "b" {
+        } else if w.subpage.get_untracked().is_open() {
+            if w.subpage.get_untracked().is_settings() && ctrl && !shift && !alt && letter == "b" {
                 if !self.try_action(Filmstrip) {
                     return;
                 }
@@ -594,6 +635,7 @@ impl Page {
             (true, false, "y") => Some(Redo),
             (true, false, "b") => Some(Filmstrip),
             (true, false, "p") => Some(Inspector),
+            (true, false, "i") => Some(EditMetadata),
             (true, false, "l") => Some(Rename),
             (true, false, "d") => Some(Duplicate),
             (true, false, "r") => Some(Cw),

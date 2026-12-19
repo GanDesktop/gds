@@ -86,6 +86,22 @@ impl UiState<'_> {
         }
     }
 
+    pub(in crate::pages::workspace) fn recursive_search_available(&self) -> bool {
+        self.0.pane() == Pane::Files
+            && self.0.read(|state| {
+                let tab = state.tab();
+                matches!(tab.contents, Contents::Directory) && tab.navigation.path().is_some()
+            })
+    }
+
+    pub(in crate::pages::workspace) fn recursive_search_available_untracked(&self) -> bool {
+        self.0.pane_untracked() == Pane::Files
+            && self.0.read_untracked(|state| {
+                let tab = state.tab();
+                matches!(tab.contents, Contents::Directory) && tab.navigation.path().is_some()
+            })
+    }
+
     pub(in crate::pages::workspace) fn filter_available(&self) -> bool {
         let geometry = Geometry(self.0);
         self.0.pane() == Pane::Files

@@ -36,6 +36,7 @@ impl Batch {
     ///
     /// # Errors
     /// Rejects empty selections, relative destinations and sources without an absolute named leaf.
+    #[cfg(test)]
     pub fn new(request: Request) -> Result<Self, Error> {
         Self::named(request, Vec::new())
     }
@@ -52,8 +53,8 @@ impl Batch {
     /// than turning into an implicit overwrite during execution.
     ///
     /// # Errors
-    /// Reports the same request errors as [`Batch::new`], invalid leaf names and
-    /// two sources that would share one target name.
+    /// Rejects empty selections, relative destinations, sources without an absolute named leaf,
+    /// invalid leaf names, and two sources that would share one target name.
     pub fn named(mut request: Request, targets: Vec<NamedTarget>) -> Result<Self, Error> {
         if !request.destination.is_absolute() {
             return Err(Error::InvalidDestination {

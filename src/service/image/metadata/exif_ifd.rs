@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{EditableFields, ExifSummary, GpsCoords, SanitizePolicy};
+use crate::service::image::Error;
 
 const TYPE_BYTE: u16 = 1;
 const TYPE_ASCII: u16 = 2;
@@ -168,6 +169,8 @@ struct ParsedIfd {
     gps_ifd: BTreeMap<u16, TagValue>,
     has_embedded_thumbnail: bool,
     ifd1: Option<(BTreeMap<u16, TagValue>, Vec<u8>)>,
+    incomplete_ifd: bool,
+    incomplete_thumbnail: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -238,21 +241,56 @@ pub(super) fn parse_exif(bytes: &[u8]) -> ParsedExif {
     }
 }
 
-pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions<'_>) -> Vec<u8> {
+pub(super) fn build_exif_tiff(
+    existing: Option<&[u8]>,
+    options: TiffBuildOptions<'_>,
+) -> Result<Vec<u8>, Error> {
     if options.policy == SanitizePolicy::StripAll {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let mut model = existing
+    let existing_tiff = existing
         .map(strip_exif_header)
-        .and_then(parse_tiff)
-        .unwrap_or(ParsedIfd {
-            ifd0: BTreeMap::new(),
-            exif_ifd: BTreeMap::new(),
-            gps_ifd: BTreeMap::new(),
-            has_embedded_thumbnail: false,
-            ifd1: None,
-        });
+        .filter(|raw| !raw.is_empty());
+
+    // Lossless container rewrites without EXIF edits pass original raw TIFF bytes through
+    // verbatim, preserving MakerNotes, sub-IFDs, and >512-entry blocks with zero loss.
+    if options.policy == SanitizePolicy::PreserveWithEdits
+        && options.edits.is_none()
+        && options.preserve_orientation
+        && options.pixel_dims.is_none()
+    {
+        return Ok(existing_tiff.map(ToOwned::to_owned).unwrap_or_default());
+    }
+
+    let parsed = existing_tiff.and_then(parse_tiff);
+    if existing_tiff.is_some() && options.edits.is_some() {
+        let is_incomplete = match (&parsed, options.policy) {
+            (None, SanitizePolicy::PreserveWithEdits | SanitizePolicy::KeepSafeOnPixelExport) => {
+                true
+            }
+            (Some(model), SanitizePolicy::PreserveWithEdits) => {
+                model.incomplete_ifd || model.incomplete_thumbnail
+            }
+            (Some(model), SanitizePolicy::KeepSafeOnPixelExport) => model.incomplete_ifd,
+            (_, SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll) => false,
+        };
+        if is_incomplete {
+            return Err(Error::InvalidMetadata(
+                "cannot safely edit incomplete or oversized EXIF metadata",
+            ));
+        }
+    }
+
+    let mut model = parsed.unwrap_or(ParsedIfd {
+        ifd0: BTreeMap::new(),
+        exif_ifd: BTreeMap::new(),
+        gps_ifd: BTreeMap::new(),
+        has_embedded_thumbnail: false,
+        ifd1: None,
+        incomplete_ifd: false,
+        incomplete_thumbnail: false,
+    });
 
     strip_untracked_offsets(&mut model.ifd0, true);
     strip_untracked_offsets(&mut model.exif_ifd, true);
@@ -274,7 +312,7 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
             strip_thumbnail(&mut model);
             strip_privacy_tags(&mut model);
         }
-        SanitizePolicy::StripAll => return Vec::new(),
+        SanitizePolicy::StripAll => return Ok(Vec::new()),
     }
 
     if model.ifd0.is_empty()
@@ -282,7 +320,7 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
         && model.gps_ifd.is_empty()
         && model.ifd1.is_none()
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     if !options.preserve_orientation || options.policy == SanitizePolicy::KeepSafeOnPixelExport {
@@ -306,7 +344,7 @@ pub(super) fn build_exif_tiff(existing: Option<&[u8]>, options: TiffBuildOptions
         }
     }
 
-    serialize_le_tiff(&model)
+    Ok(serialize_le_tiff(&model))
 }
 
 fn apply_editable_fields(model: &mut ParsedIfd, fields: &EditableFields) {
@@ -348,9 +386,25 @@ fn apply_editable_fields(model: &mut ParsedIfd, fields: &EditableFields) {
         model.ifd0.remove(&TAG_DATE_TIME);
     }
 
-    model.gps_ifd.clear();
-    if let Some(gps) = fields.gps {
-        write_gps_tags(&mut model.gps_ifd, gps);
+    let existing_gps = read_gps(&model.gps_ifd);
+    match (existing_gps, fields.gps) {
+        (Some(orig), Some(next))
+            if (orig.latitude - next.latitude).abs() <= 1e-9
+                && (orig.longitude - next.longitude).abs() <= 1e-9 =>
+        {
+            // Keep existing GPS IFD tags and exact rational precision untouched.
+        }
+        (_, Some(gps)) => {
+            write_gps_tags(&mut model.gps_ifd, gps);
+        }
+        (_, None) => {
+            for tag in [TAG_GPS_LAT_REF, TAG_GPS_LAT, TAG_GPS_LON_REF, TAG_GPS_LON] {
+                model.gps_ifd.remove(&tag);
+            }
+            if model.gps_ifd.keys().all(|&tag| tag == TAG_GPS_VERSION) {
+                model.gps_ifd.clear();
+            }
+        }
     }
 }
 
@@ -417,10 +471,9 @@ fn strip_privacy_tags(model: &mut ParsedIfd) {
 fn write_gps_tags(gps_ifd: &mut BTreeMap<u16, TagValue>, coords: GpsCoords) {
     let lat_ref = if coords.latitude >= 0.0 { "N" } else { "S" };
     let lon_ref = if coords.longitude >= 0.0 { "E" } else { "W" };
-    gps_ifd.insert(
-        TAG_GPS_VERSION,
-        TagValue::bytes(TYPE_BYTE, vec![2, 3, 0, 0]),
-    );
+    gps_ifd
+        .entry(TAG_GPS_VERSION)
+        .or_insert_with(|| TagValue::bytes(TYPE_BYTE, vec![2, 3, 0, 0]));
     gps_ifd.insert(TAG_GPS_LAT_REF, TagValue::ascii(lat_ref));
     gps_ifd.insert(
         TAG_GPS_LAT,
@@ -461,7 +514,7 @@ fn parse_tiff(tiff: &[u8]) -> Option<ParsedIfd> {
     let mut remaining_budget = MAX_PARSED_TAG_BYTES;
 
     let ifd0_offset = endian.read_u32(&tiff[4..8])? as usize;
-    let (ifd0, next_ifd_offset) = read_ifd(
+    let (ifd0, next_ifd_offset, mut incomplete_ifd) = read_ifd(
         tiff,
         ifd0_offset,
         endian,
@@ -469,8 +522,8 @@ fn parse_tiff(tiff: &[u8]) -> Option<ParsedIfd> {
         &mut remaining_budget,
     )?;
 
-    let exif_ifd = read_u16_or_u32_le(&ifd0, TAG_EXIF_IFD_POINTER)
-        .and_then(|off| {
+    let exif_ifd = if ifd0.contains_key(&TAG_EXIF_IFD_POINTER) {
+        match read_u16_or_u32_le(&ifd0, TAG_EXIF_IFD_POINTER).and_then(|off| {
             read_ifd(
                 tiff,
                 off as usize,
@@ -478,12 +531,22 @@ fn parse_tiff(tiff: &[u8]) -> Option<ParsedIfd> {
                 &mut visited,
                 &mut remaining_budget,
             )
-        })
-        .map(|(map, _)| map)
-        .unwrap_or_default();
+        }) {
+            Some((map, _, sub_truncated)) => {
+                incomplete_ifd |= sub_truncated;
+                map
+            }
+            None => {
+                incomplete_ifd = true;
+                BTreeMap::new()
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
 
-    let gps_ifd = read_u16_or_u32_le(&ifd0, TAG_GPS_IFD_POINTER)
-        .and_then(|off| {
+    let gps_ifd = if ifd0.contains_key(&TAG_GPS_IFD_POINTER) {
+        match read_u16_or_u32_le(&ifd0, TAG_GPS_IFD_POINTER).and_then(|off| {
             read_ifd(
                 tiff,
                 off as usize,
@@ -491,24 +554,51 @@ fn parse_tiff(tiff: &[u8]) -> Option<ParsedIfd> {
                 &mut visited,
                 &mut remaining_budget,
             )
-        })
-        .map(|(map, _)| map)
-        .unwrap_or_default();
+        }) {
+            Some((map, _, sub_truncated)) => {
+                incomplete_ifd |= sub_truncated;
+                map
+            }
+            None => {
+                incomplete_ifd = true;
+                BTreeMap::new()
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
 
+    let mut incomplete_thumbnail = false;
     let ifd1 = if next_ifd_offset > 0 {
-        read_ifd(
+        match read_ifd(
             tiff,
             next_ifd_offset as usize,
             endian,
             &mut visited,
             &mut remaining_budget,
-        )
-        .map(|(mut map, _)| {
-            let thumb = extract_thumb_bytes(tiff, &map, &mut remaining_budget).unwrap_or_default();
-            map.remove(&TAG_JPEG_OFFSET);
-            map.remove(&TAG_JPEG_LENGTH);
-            (map, thumb)
-        })
+        ) {
+            Some((mut map, _, sub_truncated)) => {
+                incomplete_thumbnail |= sub_truncated;
+                let has_thumb_ptrs =
+                    map.contains_key(&TAG_JPEG_OFFSET) || map.contains_key(&TAG_JPEG_LENGTH);
+                let thumb = match extract_thumb_bytes(tiff, &map, &mut remaining_budget) {
+                    Some(bytes) => bytes,
+                    None => {
+                        if has_thumb_ptrs {
+                            incomplete_thumbnail = true;
+                        }
+                        Vec::new()
+                    }
+                };
+                map.remove(&TAG_JPEG_OFFSET);
+                map.remove(&TAG_JPEG_LENGTH);
+                Some((map, thumb))
+            }
+            None => {
+                incomplete_thumbnail = true;
+                None
+            }
+        }
     } else {
         None
     };
@@ -523,6 +613,8 @@ fn parse_tiff(tiff: &[u8]) -> Option<ParsedIfd> {
         gps_ifd,
         has_embedded_thumbnail,
         ifd1,
+        incomplete_ifd,
+        incomplete_thumbnail,
     })
 }
 
@@ -547,7 +639,7 @@ fn read_ifd(
     endian: Endian,
     visited: &mut Vec<usize>,
     remaining_budget: &mut usize,
-) -> Option<(BTreeMap<u16, TagValue>, u32)> {
+) -> Option<(BTreeMap<u16, TagValue>, u32, bool)> {
     if offset < 8 || visited.contains(&offset) {
         return None;
     }
@@ -561,6 +653,7 @@ fn read_ifd(
     let clamped_entries_end = entries_start.checked_add(count * 12)?;
     let _ = tiff.get(..clamped_entries_end)?;
 
+    let mut truncated = raw_count > MAX_IFD_ENTRIES;
     let mut map = BTreeMap::new();
     for idx in 0..count {
         let entry = &tiff[entries_start + idx * 12..entries_start + (idx + 1) * 12];
@@ -568,12 +661,15 @@ fn read_ifd(
         let field_type = endian.read_u16(&entry[2..4])?;
         let val_count = endian.read_u32(&entry[4..8])?;
         let Some(unit_size) = type_unit_size(field_type) else {
+            truncated = true;
             continue;
         };
         let Some(byte_len) = (val_count as usize).checked_mul(unit_size) else {
+            truncated = true;
             continue;
         };
         if byte_len > *remaining_budget {
+            truncated = true;
             continue;
         }
         let raw_slice = if byte_len <= 4 {
@@ -581,9 +677,11 @@ fn read_ifd(
         } else {
             let data_offset = endian.read_u32(&entry[8..12])? as usize;
             let Some(end) = data_offset.checked_add(byte_len) else {
+                truncated = true;
                 continue;
             };
             let Some(slice) = tiff.get(data_offset..end) else {
+                truncated = true;
                 continue;
             };
             slice
@@ -600,11 +698,18 @@ fn read_ifd(
         );
     }
 
-    let next_ifd = tiff
-        .get(actual_entries_end..actual_entries_end.checked_add(4)?)
+    let next_ifd = match actual_entries_end
+        .checked_add(4)
+        .and_then(|end| tiff.get(actual_entries_end..end))
         .and_then(|slice| endian.read_u32(slice))
-        .unwrap_or(0);
-    Some((map, next_ifd))
+    {
+        Some(offset) => offset,
+        None => {
+            truncated = true;
+            0
+        }
+    };
+    Some((map, next_ifd, truncated))
 }
 
 fn type_unit_size(field_type: u16) -> Option<usize> {

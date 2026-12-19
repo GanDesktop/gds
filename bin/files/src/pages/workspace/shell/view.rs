@@ -902,6 +902,9 @@ impl WorkspaceView<'_> {
         }) {
             return Some(self.streaming_notice(&location));
         }
+        if let Some(notice) = Chrome(self.0).search_notice() {
+            return Some(notice);
+        }
         Collections(self.0).collection_notice()
     }
 
@@ -942,12 +945,28 @@ impl WorkspaceView<'_> {
         }
         self.0.read(|state| {
             let tab = state.tab();
+            let active_search = tab
+                .search
+                .as_ref()
+                .filter(|session| session.has_active_query());
             if tab.rows.is_empty() {
-                FileBody::Empty(if filter_empty {
-                    "empty-directory"
+                if let Some(search) = active_search {
+                    if search.status == super::super::state::model::SearchStatus::Searching {
+                        if tab.mode == ViewMode::Grid {
+                            FileBody::Grid
+                        } else {
+                            FileBody::List
+                        }
+                    } else {
+                        FileBody::Empty("search-empty")
+                    }
                 } else {
-                    "empty-filter"
-                })
+                    FileBody::Empty(if filter_empty {
+                        "empty-directory"
+                    } else {
+                        "empty-filter"
+                    })
+                }
             } else if tab.mode == ViewMode::Grid {
                 FileBody::Grid
             } else {
@@ -1154,6 +1173,18 @@ impl WorkspaceView<'_> {
                     visible_volumes
                 };
                 return i18n::count("volume-count", count);
+            }
+            if let Some(search) = tab
+                .search
+                .as_ref()
+                .filter(|session| session.has_active_query())
+            {
+                let matched = tab.rows.len() as i64;
+                return if search.status == super::super::state::model::SearchStatus::Searching {
+                    gds::t!("search-footer-scanning", matched = matched)
+                } else {
+                    gds::t!("search-footer-count", matched = matched)
+                };
             }
             if !filter.is_empty() {
                 let total = match &tab.contents {

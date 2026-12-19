@@ -111,6 +111,54 @@ impl Address {
         url.to_string()
     }
 
+    /// Returns the SMB share name (first path segment) for `smb://` addresses, or `None` for SFTP
+    /// addresses and SMB server roots (`smb://host/`).
+    #[must_use]
+    pub fn smb_share(&self) -> Option<String> {
+        if self.protocol() != Protocol::Smb {
+            return None;
+        }
+        self.path()
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Returns whether two remote addresses share the same server-side atomic rename domain
+    /// (same connection, and for SMB the same share).
+    #[must_use]
+    pub fn same_rename_scope(&self, other: &Self) -> bool {
+        if self.connection_key() != other.connection_key() {
+            return false;
+        }
+        match self.protocol() {
+            Protocol::Sftp => true,
+            Protocol::Smb => self.smb_share().is_some() && self.smb_share() == other.smb_share(),
+        }
+    }
+
+    /// Returns whether `self` equals `ancestor` or resides strictly beneath `ancestor` on the same
+    /// remote connection.
+    #[must_use]
+    pub fn is_same_or_descendant_of(&self, ancestor: &Self) -> bool {
+        if self.connection_key() != ancestor.connection_key() {
+            return false;
+        }
+        let self_path = self.path();
+        let ancestor_path = ancestor.path();
+        let self_norm = self_path.trim_end_matches('/');
+        let ancestor_norm = ancestor_path.trim_end_matches('/');
+        if ancestor_norm.is_empty() {
+            return true;
+        }
+        self_norm == ancestor_norm
+            || self_norm
+                .strip_prefix(ancestor_norm)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
     /// # Errors
     /// Rejects invalid names or names containing path separators.
     pub fn child(&self, name: &str) -> Result<Self, Error> {

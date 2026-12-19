@@ -105,6 +105,14 @@ fn install_menu_validity_effect(ctx: &Context) {
         let valid = match origin.services().menus.surface.get() {
             Surface::Selection { target, .. } => origin.read(|state| target.matches_state(state)),
             Surface::Directory { target, .. } => origin.read(|state| target.matches_state(state)),
+            Surface::RemoteDirectory { tab, address, .. } => origin.read(|state| {
+                state.tab().id == tab
+                    && matches!(
+                        &state.tab().contents,
+                        crate::pages::workspace::state::model::Contents::Remote { listing, .. }
+                            if listing.address == address
+                    )
+            }),
             Surface::Trash { tab, .. } => origin.read(|state| {
                 state.tab().id == tab
                     && matches!(state.tab().navigation.location(), Location::Trash)
@@ -178,6 +186,7 @@ fn columns_modal_dialog(ctx: &Context) -> AnyView {
 enum ContextPopupKey {
     Selection(SelectionTarget),
     Directory(DirectoryTarget),
+    RemoteDirectory(u64, gds::service::remote::Address),
     Trash(u64),
     Tab(u64),
     Volume(String),
@@ -202,6 +211,11 @@ impl ContextPopupDescriptor {
             Surface::Directory { target, x, y } => {
                 (ContextPopupKey::Directory(target.clone()), *x, *y)
             }
+            Surface::RemoteDirectory { tab, address, x, y } => (
+                ContextPopupKey::RemoteDirectory(*tab, address.clone()),
+                *x,
+                *y,
+            ),
             Surface::Trash { tab, x, y } => (ContextPopupKey::Trash(*tab), *x, *y),
             Surface::Tab { id, x, y } => ctx
                 .read_untracked(|state| state.tabs.iter().any(|tab| tab.id == *id))
@@ -552,6 +566,26 @@ pub(super) fn show_context_menu(ctx: &Context) {
                 y: port.y + 11.0,
             },
         );
+    } else if let Some((tab, address)) = ctx.read_untracked(|state| {
+        let tab = state.tab();
+        match &tab.contents {
+            crate::pages::workspace::state::model::Contents::Remote { listing, .. }
+                if !tab.navigation.is_loading() =>
+            {
+                Some((tab.id, listing.address.clone()))
+            }
+            _ => None,
+        }
+    }) {
+        open_context_surface(
+            ctx,
+            Surface::RemoteDirectory {
+                tab,
+                address,
+                x: port.x + 11.0,
+                y: port.y + 11.0,
+            },
+        );
     }
 }
 
@@ -647,6 +681,18 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
             open_context_surface(&open, Surface::Trash { tab, x, y });
         } else if let Some(target) = open.read_untracked(DirectoryTarget::from_state) {
             open_context_surface(&open, Surface::Directory { target, x, y });
+        } else if let Some((tab, address)) = open.read_untracked(|state| {
+            let tab = state.tab();
+            match &tab.contents {
+                crate::pages::workspace::state::model::Contents::Remote { listing, .. }
+                    if !tab.navigation.is_loading() =>
+                {
+                    Some((tab.id, listing.address.clone()))
+                }
+                _ => None,
+            }
+        }) {
+            open_context_surface(&open, Surface::RemoteDirectory { tab, address, x, y });
         }
     };
     let trigger_menu = trigger.clone();

@@ -81,10 +81,41 @@ impl PlaybackSpeed {
     }
 }
 
+/// Why animated frame playback could not be enabled for a multi-frame document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AnimationUnavailableReason {
+    UnsupportedFormat,
+    OverBudget,
+    SingleFrame,
+    DecodeFailed,
+}
+
+/// Lifecycle of asynchronous multi-frame animation decoding for the active document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AnimationLoadStatus {
+    #[default]
+    Idle,
+    Decoding,
+    Ready {
+        frame_count: usize,
+        truncated: bool,
+    },
+    Unavailable(AnimationUnavailableReason),
+}
+
+impl AnimationLoadStatus {
+    pub(super) const fn frame_count(self) -> usize {
+        match self {
+            Self::Ready { frame_count, .. } => frame_count,
+            Self::Idle | Self::Decoding | Self::Unavailable(_) => 1,
+        }
+    }
+}
+
 pub(super) struct PlaybackState {
     pub(super) playing: RwSignal<bool, LocalStorage>,
     pub(super) frame_index: RwSignal<usize, LocalStorage>,
-    pub(super) frame_count: RwSignal<usize, LocalStorage>,
+    pub(super) status: RwSignal<AnimationLoadStatus, LocalStorage>,
     pub(super) speed: RwSignal<PlaybackSpeed, LocalStorage>,
     pub(super) thumbnails_version: RwSignal<u64, LocalStorage>,
     thumbnails: RefCell<Vec<Option<ImageBytes>>>,
@@ -98,7 +129,7 @@ impl PlaybackState {
         Self {
             playing: RwSignal::new_local(false),
             frame_index: RwSignal::new_local(0),
-            frame_count: RwSignal::new_local(1),
+            status: RwSignal::new_local(AnimationLoadStatus::Idle),
             speed: RwSignal::new_local(PlaybackSpeed::Normal),
             thumbnails_version: RwSignal::new_local(0),
             thumbnails: RefCell::new(Vec::new()),
@@ -171,10 +202,11 @@ impl Page {
         let w = self.window();
         w.busy.get_untracked()
             || self.is_loading_untracked()
-            || w.settings.get_untracked()
+            || w.subpage.get_untracked().is_open()
             || w.confirm.is_open_untracked()
             || w.resize_dialog.is_open_untracked()
             || w.export_dialog.is_open_untracked()
+            || w.metadata_dialog.is_open_untracked()
             || w.about.get_untracked()
     }
 
@@ -198,8 +230,8 @@ impl Page {
         if pb.frame_index.get_untracked() != 0 {
             pb.frame_index.set(0);
         }
-        if pb.frame_count.get_untracked() != 1 {
-            pb.frame_count.set(1);
+        if pb.status.get_untracked() != AnimationLoadStatus::Idle {
+            pb.status.set(AnimationLoadStatus::Idle);
         }
         if pb.speed.get_untracked() != PlaybackSpeed::Normal {
             pb.speed.set(PlaybackSpeed::Normal);
@@ -448,8 +480,12 @@ impl Page {
         }
         let count = animation.frame_count();
         if count <= 1 {
+            w.playback.status.set(AnimationLoadStatus::Unavailable(
+                AnimationUnavailableReason::SingleFrame,
+            ));
             return;
         }
+        let truncated = animation.truncated;
         let installed = self.change(|s| {
             let doc = s.doc.as_mut()?;
             doc.set_animation(Arc::clone(&animation));
@@ -472,7 +508,10 @@ impl Page {
         };
         w.playback.completed_loops.set(0);
         w.playback.frame_index.set(0);
-        w.playback.frame_count.set(count);
+        w.playback.status.set(AnimationLoadStatus::Ready {
+            frame_count: count,
+            truncated,
+        });
         self.changed();
         self.generate_frame_thumbnails(epoch, animation);
         if !has_edits {
@@ -483,18 +522,49 @@ impl Page {
     pub(super) fn decode_animation_for_current(self, epoch: u64) {
         let w = self.window();
         let cancel = w.cancel.borrow().clone();
-        let Some((bytes, format, metadata)) = self.read(|s| {
-            let doc = s.doc.as_ref()?;
-            doc.decoded.may_be_animated().then(|| {
-                (
-                    Arc::clone(&doc.decoded.source_bytes),
-                    doc.decoded.format,
-                    doc.decoded.metadata.clone(),
-                )
-            })
-        }) else {
-            return;
+        enum AnimPlan {
+            None,
+            Unsupported,
+            Decode {
+                bytes: Arc<[u8]>,
+                format: gds::service::image::source::Format,
+                metadata: gds::service::image::metadata::MetadataBundle,
+            },
+        }
+        let plan = self.read(|s| {
+            let Some(doc) = s.doc.as_ref() else {
+                return AnimPlan::None;
+            };
+            if doc.decoded.may_be_animated() {
+                AnimPlan::Decode {
+                    bytes: Arc::clone(&doc.decoded.source_bytes),
+                    format: doc.decoded.format,
+                    metadata: doc.decoded.metadata.clone(),
+                }
+            } else if doc.is_animated_media() {
+                AnimPlan::Unsupported
+            } else {
+                AnimPlan::None
+            }
+        });
+        let (bytes, format, metadata) = match plan {
+            AnimPlan::None => {
+                w.playback.status.set(AnimationLoadStatus::Idle);
+                return;
+            }
+            AnimPlan::Unsupported => {
+                w.playback.status.set(AnimationLoadStatus::Unavailable(
+                    AnimationUnavailableReason::UnsupportedFormat,
+                ));
+                return;
+            }
+            AnimPlan::Decode {
+                bytes,
+                format,
+                metadata,
+            } => (bytes, format, metadata),
         };
+        w.playback.status.set(AnimationLoadStatus::Decoding);
         self.background(
             "Decode animation frames",
             move || {
@@ -511,15 +581,42 @@ impl Page {
                     return;
                 }
                 match result {
-                    Ok(Some(animation)) => self.attach_animation(epoch, Arc::new(animation)),
-                    Ok(None) => {}
+                    Ok(Some(animation)) if animation.frame_count() > 1 => {
+                        self.attach_animation(epoch, Arc::new(animation));
+                    }
+                    Ok(Some(_) | None) => {
+                        let is_animated_media = self.read(|s| {
+                            s.doc
+                                .as_ref()
+                                .is_some_and(DocumentState::is_animated_media)
+                        });
+                        self.window().playback.status.set(if is_animated_media {
+                            AnimationLoadStatus::Unavailable(
+                                AnimationUnavailableReason::SingleFrame,
+                            )
+                        } else {
+                            AnimationLoadStatus::Idle
+                        });
+                    }
                     Err(err) => {
-                        if !matches!(
+                        if matches!(
                             err.downcast_ref::<gds::service::image::Error>(),
                             Some(gds::service::image::Error::Cancelled)
                         ) {
-                            tracing::warn!(error = %err, "animation frame decoding failed; keeping first frame");
+                            return;
                         }
+                        tracing::warn!(error = %err, "animation frame decoding failed; keeping first frame");
+                        let reason = match err.downcast_ref::<gds::service::image::Error>() {
+                            Some(
+                                gds::service::image::Error::TooLarge { .. }
+                                | gds::service::image::Error::DimensionsTooLarge { .. },
+                            ) => AnimationUnavailableReason::OverBudget,
+                            _ => AnimationUnavailableReason::DecodeFailed,
+                        };
+                        self.window()
+                            .playback
+                            .status
+                            .set(AnimationLoadStatus::Unavailable(reason));
                     }
                 }
             },

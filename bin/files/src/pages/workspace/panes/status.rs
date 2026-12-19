@@ -31,7 +31,7 @@ use super::super::{
     },
 };
 use crate::entities::file::{directory, ui::FileIcon};
-use crate::shared::lib::clipboard::{Mode, Snapshot};
+use crate::shared::lib::clipboard::{Mode, Snapshot, UriSnapshot};
 
 const CONTROL_SIZE: f32 = 24.0;
 const TRIGGER_ICON_SIZE: f32 = 14.0;
@@ -87,6 +87,25 @@ enum Entry {
         path: PathBuf,
         icon: FileIcon,
     },
+    ClipboardUri {
+        expected: Arc<UriSnapshot>,
+        uri: String,
+        icon: FileIcon,
+    },
+}
+
+fn uri_display_label(uri: &str) -> String {
+    if let Ok(address) = gds::service::remote::Address::parse(uri) {
+        let name = address.name();
+        if !name.is_empty() {
+            return name;
+        }
+        return address.to_string();
+    }
+    uri.rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(uri)
+        .to_owned()
 }
 
 impl Entry {
@@ -102,6 +121,7 @@ impl Entry {
                 Row::Volume(volume) => volume.name.clone(),
             },
             Self::Clipboard { path, .. } => path.to_string_lossy().into_owned(),
+            Self::ClipboardUri { uri, .. } => uri.clone(),
         }
     }
 }
@@ -383,26 +403,54 @@ impl StatusBar<'_> {
                 }
             }),
             Kind::Clipboard => {
-                let snapshot = self.0.services().clipboard.snapshot();
-                let count = snapshot.as_ref().map_or(0, |snap| snap.paths.len());
-                let icon = if snapshot.as_ref().is_some_and(|snap| snap.mode == Mode::Cut) {
-                    IconName::Scissors
-                } else {
-                    IconName::Copy
-                };
-                let label = snapshot.as_ref().map_or_else(String::new, |snap| {
-                    if count == 0 {
-                        String::new()
-                    } else if let [path] = snap.paths.as_slice() {
+                if let Some(snapshot) = self
+                    .0
+                    .services()
+                    .clipboard
+                    .snapshot()
+                    .filter(|snap| !snap.paths.is_empty())
+                {
+                    let count = snapshot.paths.len();
+                    let icon = if snapshot.mode == Mode::Cut {
+                        IconName::Scissors
+                    } else {
+                        IconName::Copy
+                    };
+                    let label = if let [path] = snapshot.paths.as_slice() {
                         path.file_name()
                             .unwrap_or(path.as_os_str())
                             .to_string_lossy()
                             .into_owned()
                     } else {
                         i18n::count("item-count", count)
+                    };
+                    Summary { icon, count, label }
+                } else if let Some(uri_snap) = self
+                    .0
+                    .services()
+                    .clipboard
+                    .uri_snapshot()
+                    .filter(|snap| !snap.uris.is_empty())
+                {
+                    let count = uri_snap.uris.len();
+                    let icon = if uri_snap.mode == Mode::Cut {
+                        IconName::Scissors
+                    } else {
+                        IconName::Copy
+                    };
+                    let label = if let [uri] = uri_snap.uris.as_slice() {
+                        uri_display_label(uri)
+                    } else {
+                        i18n::count("item-count", count)
+                    };
+                    Summary { icon, count, label }
+                } else {
+                    Summary {
+                        icon: IconName::Copy,
+                        count: 0,
+                        label: String::new(),
                     }
-                });
-                Summary { icon, count, label }
+                }
             }
         }
     }
@@ -608,28 +656,67 @@ impl StatusBar<'_> {
             }
             Kind::Clipboard => {
                 let icons = clipboard_state.icons.get();
-                self.0
+                if let Some(snapshot) = self
+                    .0
                     .services()
                     .clipboard
                     .snapshot()
-                    .map_or_else(Vec::new, |snapshot| {
-                        snapshot
-                            .paths
+                    .filter(|snap| !snap.paths.is_empty())
+                {
+                    snapshot
+                        .paths
+                        .iter()
+                        .cloned()
+                        .map(|path| {
+                            let icon = icons
+                                .get(&path)
+                                .map(|icon| icon.resolve(&path))
+                                .unwrap_or_else(|| FileIcon::plain(IconName::File));
+                            Entry::Clipboard {
+                                expected: Arc::clone(&snapshot),
+                                path,
+                                icon,
+                            }
+                        })
+                        .collect()
+                } else if let Some(uri_snap) = self
+                    .0
+                    .services()
+                    .clipboard
+                    .uri_snapshot()
+                    .filter(|snap| !snap.uris.is_empty())
+                {
+                    let tab_remote_icons: HashMap<String, IconName> = self.0.read_untracked(|ws| {
+                        ws.tab()
+                            .rows
                             .iter()
-                            .cloned()
-                            .map(|path| {
-                                let icon = icons
-                                    .get(&path)
-                                    .map(|icon| icon.resolve(&path))
-                                    .unwrap_or_else(|| FileIcon::plain(IconName::File));
-                                Entry::Clipboard {
-                                    expected: Arc::clone(&snapshot),
-                                    path,
-                                    icon,
-                                }
+                            .filter_map(|row| match row {
+                                Row::Remote(entry) => Some((entry.address.to_string(), row.icon())),
+                                _ => None,
                             })
                             .collect()
-                    })
+                    });
+                    uri_snap
+                        .uris
+                        .iter()
+                        .cloned()
+                        .map(|uri| {
+                            let icon = FileIcon::plain(
+                                tab_remote_icons
+                                    .get(&uri)
+                                    .copied()
+                                    .unwrap_or(IconName::Globe),
+                            );
+                            Entry::ClipboardUri {
+                                expected: Arc::clone(&uri_snap),
+                                uri,
+                                icon,
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
             }
         };
         if rows.is_empty() {
@@ -776,6 +863,51 @@ impl StatusBar<'_> {
                                     drop(spawn_local(async move {
                                         let outcome =
                                             clipboard.remove(expected, vec![path]).await;
+                                        let _ = clipboard_removing.try_set(false);
+                                        if let Err(error) = outcome
+                                            && let Some(notice) = notice.upgrade()
+                                        {
+                                            notice.report_notice(error.to_string());
+                                        }
+                                    }));
+                                });
+                            }
+                        )
+                    }),
+                )
+            }
+            Entry::ClipboardUri {
+                expected,
+                uri,
+                icon,
+            } => {
+                let uri = uri.clone();
+                let label = uri_display_label(&uri);
+                let expected = Arc::clone(expected);
+                let ctx = self.0.clone();
+                self.status_row(
+                    *icon,
+                    label,
+                    title,
+                    AnyView::new(view! {
+                        IconButton(
+                            icon = IconName::X,
+                            label = Signal::derive_local(|| i18n::text("clipboard-remove-item")),
+                            size = ButtonSize::IconXs,
+                            disabled = Signal::from(clipboard_removing.read_only()),
+                            on:click = move |_| {
+                                if clipboard_removing.get_untracked() {
+                                    return;
+                                }
+                                clipboard_removing.set(true);
+                                let notice = ctx.downgrade();
+                                let expected = Arc::clone(&expected);
+                                let uri = uri.clone();
+                                let clipboard = ctx.services().clipboard.clone();
+                                ctx.services().owner.with(|| {
+                                    drop(spawn_local(async move {
+                                        let outcome =
+                                            clipboard.remove_uris(expected, vec![uri]).await;
                                         let _ = clipboard_removing.try_set(false);
                                         if let Err(error) = outcome
                                             && let Some(notice) = notice.upgrade()

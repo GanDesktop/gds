@@ -13,14 +13,14 @@ Native file manager and desktop file picker built with `zgui`.
 
 | Area | Current capabilities |
 | --- | --- |
-| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`), live directory watching that preserves selection and scroll position. |
+| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`) and streaming recursive subfolder search (`Ctrl+Shift+F`, `.gitignore`-aware with inline relative paths), live directory watching that preserves selection and scroll position. |
 | **Navigation & tabs** | Vertical tab list, pinned tabs persisted across launches, per-tab back/forward history (`Alt+Left` / `Alt+Right`), editable breadcrumb/address bar (`Ctrl+L`), quick access, favorites, and recent locations. |
 | **File operations** | Copy, cut, paste, undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), non-destructive paste conflict prompts (never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
 | **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |
 | **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, menus, and dialogs, with shortcut hints and `Alt` mnemonics. |
 | **Built-in terminal** | Window-owned bottom terminal dock (``Ctrl+` ``) tracking the active directory, with configurable shell and font. |
 | **Plugins & scripts** | Embedded QuickJS-NG ES-module context-menu plugins (`plugins/`) with async probes, dynamic submenus, and native workspace/UI APIs, plus zero-config drop-in `scripts/` with live hot-reload. |
-| **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing and file copy, optional `user.xdg.tags` / Baloo tags. |
+| **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing, copying, and moving (atomic same-share rename and verified cross-end move with interactive conflict prompts), optional `user.xdg.tags` / Baloo tags. |
 | **Desktop integration** | `org.freedesktop.FileManager1` ("Show in Folder"), Wayland drag-and-drop and multi-MIME clipboard, native CLI picker (`--pick-file` / `--pick-directory`), and system file dialogs via **GDS Portal**. |
 
 ## Workflows in Action
@@ -102,8 +102,8 @@ Confirming writes JSON to stdout and exits; canceling outputs no selection. Run 
 | Area | Current status |
 | --- | --- |
 | **Archives** | `.zip`, `.7z`, `.tar`, and `.tar.gz` open in external archive managers; inline archive browsing and extraction are not built in yet. |
-| **Search & batch rename** | `Ctrl+F` filters the current folder only; recursive directory search and multi-file batch rename are not built in yet (`F2` renames one item at a time). |
-| **Remote SFTP / SMB** | Browsing and copying work; remote cut/move, drag-and-drop transfers, SMB server-root share listing, and `~/.ssh/config` `ProxyJump` are not implemented yet. |
+| **Batch rename** | Multi-file batch rename is not built in yet (`F2` renames one item at a time). |
+| **Remote SFTP / SMB** | Browsing, copying, and moving work; remote drag-and-drop transfers, SMB server-root share listing, and `~/.ssh/config` `ProxyJump` are not implemented yet. |
 | **Removable volumes** | Requires UDisks2 and a polkit agent running in the session. |
 
 ## Related Documentation

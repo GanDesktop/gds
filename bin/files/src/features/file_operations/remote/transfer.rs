@@ -1,8 +1,9 @@
 use super::{Error, Resource, resource::WriteStream};
-use crate::features::file_operations::transfer::TransferOutcome;
-use gds::service::remote::{Address, EntryKind, Session};
+use crate::features::file_operations::transfer::{CollisionPolicy, PlannedEntry, TransferOutcome};
+use gds::service::remote::{Address, EntryKind};
 use std::{
     collections::hash_map::RandomState,
+    ffi::OsString,
     future::Future,
     hash::{BuildHasher, Hasher},
     path::{Path, PathBuf},
@@ -47,12 +48,12 @@ pub(crate) struct Report {
     pub cancelled: bool,
 }
 
-struct Work {
-    tasks: gds::service::task_manager::Scope,
-    cancel: CancellationToken,
-    updates: watch::Sender<Progress>,
-    progress: Progress,
-    buffer: Vec<u8>,
+pub(super) struct Work {
+    pub(super) tasks: gds::service::task_manager::Scope,
+    pub(super) cancel: CancellationToken,
+    pub(super) updates: watch::Sender<Progress>,
+    pub(super) progress: Progress,
+    pub(super) buffer: Vec<u8>,
 }
 
 enum Reservation {
@@ -62,9 +63,9 @@ enum Reservation {
 }
 
 #[derive(Debug)]
-struct RootCommit {
-    undo: Vec<super::super::history::Step>,
-    post_error: Option<Error>,
+pub(super) struct RootCommit {
+    pub(super) undo: Vec<super::super::history::Step>,
+    pub(super) post_error: Option<Error>,
 }
 
 /// Copy each root to an exclusive staging entry and publish without replacing targets.
@@ -192,21 +193,28 @@ impl Work {
         }
     }
 
-    /// Commit a staged local payload into `directory` and explicitly close `staging_dir`.
+    /// Commit a staged local payload into `directory` under `target_name` with `policy` and
+    /// explicitly close `staging_dir`.
     ///
     /// # Errors
     /// Reports transfer, commit worker scheduling, or staging cleanup failures.
-    async fn commit_local_staging(
+    pub(super) async fn commit_local_staging(
         &self,
         staging_dir: tempfile::TempDir,
         staged_path: PathBuf,
         directory: &Path,
+        target_name: &str,
+        policy: CollisionPolicy,
     ) -> Result<RootCommit, Error> {
-        let batch = match super::super::transfer::Batch::new(super::super::transfer::Request {
-            paths: vec![staged_path],
-            destination: directory.to_path_buf(),
-            mode: super::super::transfer::Mode::Move,
-        }) {
+        let batch = match super::super::transfer::Batch::planned(
+            super::super::transfer::Mode::Move,
+            vec![PlannedEntry {
+                source: staged_path,
+                destination_dir: directory.to_path_buf(),
+                target_name: OsString::from(target_name),
+                policy,
+            }],
+        ) {
             Ok(batch) => batch,
             Err(error) => {
                 return Err(self
@@ -291,27 +299,54 @@ impl Work {
         destination: &Resource,
     ) -> Result<RootCommit, Error> {
         let name = source.name()?;
+        self.copy_entry(source, destination, &name, CollisionPolicy::Fail, false)
+            .await
+    }
+
+    /// Copy one source entry into `destination` under `target_name`, using `local_policy` for local
+    /// commits and `remote_replace` for user-approved remote file replacements.
+    ///
+    /// # Errors
+    /// Rejects self-nested copies and reports local or remote transfer failures.
+    pub(super) async fn copy_entry(
+        &mut self,
+        source: &Resource,
+        destination: &Resource,
+        target_name: &str,
+        local_policy: CollisionPolicy,
+        remote_replace: bool,
+    ) -> Result<RootCommit, Error> {
         match destination {
             Resource::Local(directory) => {
-                Address::validate_name(&name, gds::service::remote::Protocol::Sftp)?;
-                self.download_to_local(source, directory, &name).await
+                Address::validate_name(target_name, gds::service::remote::Protocol::Sftp)?;
+                self.download_to_local(source, directory, target_name, local_policy)
+                    .await
             }
-            Resource::Remote { address, session } => {
-                let target = address.child(&name)?;
-                if let Resource::Remote {
-                    address: source_address,
-                    ..
-                } = source
-                    && source_address.connection_key() == target.connection_key()
-                    && (source_address.path() == target.path()
-                        || target.path().starts_with(&format!(
-                            "{}/",
-                            source_address.path().trim_end_matches('/')
-                        )))
+            Resource::Remote { .. } => {
+                let target = destination.child(target_name)?;
+                if let (Some(source_address), Some(target_address)) =
+                    (source.remote_address(), target.remote_address())
+                    && target_address.is_same_or_descendant_of(source_address)
                 {
                     return Err(Error::Unsupported("copying a directory into itself"));
                 }
-                self.upload_to_remote(source, &target, address, session)
+                self.upload_to_remote(source, &target, destination, remote_replace)
+                    .await
+                    .map(|()| RootCommit {
+                        undo: Vec::new(),
+                        post_error: None,
+                    })
+            }
+            #[cfg(test)]
+            Resource::MockRemote { .. } => {
+                let target = destination.child(target_name)?;
+                if let (Some(source_address), Some(target_address)) =
+                    (source.remote_address(), target.remote_address())
+                    && target_address.is_same_or_descendant_of(source_address)
+                {
+                    return Err(Error::Unsupported("copying a directory into itself"));
+                }
+                self.upload_to_remote(source, &target, destination, remote_replace)
                     .await
                     .map(|()| RootCommit {
                         undo: Vec::new(),
@@ -323,11 +358,12 @@ impl Work {
 
     /// # Errors
     /// Reports staging creation, download, atomic commit or cleanup failures.
-    async fn download_to_local(
+    pub(super) async fn download_to_local(
         &mut self,
         source: &Resource,
         directory: &Path,
         name: &str,
+        policy: CollisionPolicy,
     ) -> Result<RootCommit, Error> {
         if let Resource::Local(source) = source {
             // Canonicalize only the source parent so a leaf symlink is not followed
@@ -362,7 +398,7 @@ impl Work {
         if let Err(operation) = copy_result {
             return Err(self.close_local_staging(staging_dir, operation).await);
         }
-        self.commit_local_staging(staging_dir, staged_path, directory)
+        self.commit_local_staging(staging_dir, staged_path, directory, name, policy)
             .await
     }
 
@@ -371,15 +407,15 @@ impl Work {
     async fn upload_to_remote(
         &mut self,
         source: &Resource,
-        target: &Address,
-        address: &Address,
-        session: &Session,
+        target: &Resource,
+        destination_dir: &Resource,
+        replace: bool,
     ) -> Result<(), Error> {
-        let stage = address.child(&Self::staging_name(".gds-upload-"))?;
-        let staged = Resource::Remote {
-            address: stage.clone(),
-            session: session.clone(),
-        };
+        let staged = destination_dir.child(&Self::staging_name(".gds-upload-"))?;
+        let stage = staged
+            .remote_address()
+            .cloned()
+            .ok_or(Error::Unsupported("upload target must be remote"))?;
         let kind = source.kind().await?;
         if !matches!(kind, EntryKind::File | EntryKind::Directory) {
             return Err(Error::Unsupported("symbolic links and special files"));
@@ -393,7 +429,7 @@ impl Work {
         let result = self.copy_tree(source, &staged, reserved).await;
         let result = match result {
             Ok(()) if self.cancel.is_cancelled() => Err(Error::Cancelled),
-            Ok(()) => session.rename(&stage, target).await.map_err(Error::from),
+            Ok(()) => staged.rename_to(target, replace).await,
             Err(error) => Err(error),
         };
         if let Err(operation) = result {

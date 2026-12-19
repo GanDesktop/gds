@@ -466,7 +466,12 @@ pub fn ConfirmDialog(
                             }}}
                             {description.map(|desc| {
                                 view! {
-                                    DialogDescription {{move || desc.get()}}
+                                    DialogDescription {
+                                        text(
+                                            a11y:role = Role::Label,
+                                            a11y:label = move || desc.get(),
+                                        ) {{move || desc.get()}}
+                                    }
                                 }
                                 .into_view()
                             })}

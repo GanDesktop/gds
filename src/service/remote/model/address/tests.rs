@@ -45,3 +45,31 @@ fn untrusted_addresses_cannot_smuggle_secrets_or_invalid_names() {
         assert!(root.child(name).is_err(), "{name}");
     }
 }
+
+#[test]
+fn rename_scope_and_descendant_checks_handle_sftp_and_smb_shares() {
+    let sftp_a = Address::parse("sftp://alice@host/srv/dir").expect("sftp_a");
+    let sftp_child = Address::parse("sftp://alice@host/srv/dir/sub/file.txt").expect("sftp_child");
+    let sftp_sibling = Address::parse("sftp://alice@host/srv/dir2/file.txt").expect("sftp_sibling");
+    let sftp_other_user = Address::parse("sftp://bob@host/srv/dir").expect("sftp_other_user");
+
+    assert_eq!(sftp_a.smb_share(), None);
+    assert!(sftp_a.same_rename_scope(&sftp_sibling));
+    assert!(!sftp_a.same_rename_scope(&sftp_other_user));
+    assert!(sftp_a.is_same_or_descendant_of(&sftp_a));
+    assert!(sftp_child.is_same_or_descendant_of(&sftp_a));
+    assert!(!sftp_sibling.is_same_or_descendant_of(&sftp_a));
+    assert!(!sftp_other_user.is_same_or_descendant_of(&sftp_a));
+
+    let smb_root = Address::parse("smb://nas/").expect("smb_root");
+    let smb_share_a1 = Address::parse("smb://nas/docs/a.txt").expect("smb_share_a1");
+    let smb_share_a2 = Address::parse("smb://nas/docs/sub/b.txt").expect("smb_share_a2");
+    let smb_share_b = Address::parse("smb://nas/media/a.txt").expect("smb_share_b");
+
+    assert_eq!(smb_root.smb_share(), None);
+    assert_eq!(smb_share_a1.smb_share().as_deref(), Some("docs"));
+    assert_eq!(smb_share_b.smb_share().as_deref(), Some("media"));
+    assert!(smb_share_a1.same_rename_scope(&smb_share_a2));
+    assert!(!smb_share_a1.same_rename_scope(&smb_share_b));
+    assert!(!smb_root.same_rename_scope(&smb_share_a1));
+}

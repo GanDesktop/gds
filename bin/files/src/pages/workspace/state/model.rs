@@ -12,6 +12,7 @@ use gds::service::{remote, task_manager::Owner as TaskOwner};
 static NEXT_WATCH_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_PLACE_INSPECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+pub(in crate::pages::workspace) use super::search::{SearchSession, SearchStatus};
 pub(in crate::pages::workspace) use super::tasks_and_prompts::*;
 
 use crate::{
@@ -334,6 +335,7 @@ pub(in crate::pages::workspace) struct Tab {
     pub work: Option<TabWork>,
     pub watch: Option<ActiveWatch>,
     pub enrichment: Option<super::enrichment::Enrichment>,
+    pub search: Option<SearchSession>,
     pub reveal: Vec<PathBuf>,
     pub reveal_hidden: bool,
 }
@@ -371,6 +373,7 @@ impl Tab {
             work: None,
             watch: None,
             enrichment: None,
+            search: None,
             reveal: Vec::new(),
             reveal_hidden: false,
         }
@@ -465,6 +468,7 @@ impl Tab {
 
     pub fn cancel(&mut self) {
         self.enrichment = None;
+        self.search = None;
         self.clear_watch();
         self.cancel_work();
     }

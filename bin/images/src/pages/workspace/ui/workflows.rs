@@ -28,6 +28,22 @@ use crate::{
 
 const PREFETCH_RADIUS: usize = 6;
 
+/// Returns `true` for formats whose preview decode rasterizes directly at the target edge size
+/// without allocating the full oversized pixel buffer (currently SVG/SVGZ).
+fn origin_supports_direct_preview(origin: &Origin) -> bool {
+    match origin {
+        Origin::LocalFile { path, .. } => {
+            engine::source::Format::from_path(path) == Some(engine::source::Format::Svg)
+        }
+        Origin::Memory {
+            bytes, format_hint, ..
+        } => {
+            engine::source::Format::sniff(bytes, None).or(*format_hint)
+                == Some(engine::source::Format::Svg)
+        }
+    }
+}
+
 pub(super) fn inspection_source(path: &Path, meta: &catalog::CatalogEntryMeta) -> Source {
     Source {
         path: path.to_path_buf(),
@@ -132,7 +148,7 @@ impl Page {
                         Err(
                             err @ (engine::Error::TooLarge { .. }
                             | engine::Error::DimensionsTooLarge { .. }),
-                        ) => (
+                        ) if origin_supports_direct_preview(&origin) => (
                             decode_preview(&origin, 2048, DecodeLimits::default(), &cancel)?,
                             Some(err.to_string()),
                         ),
@@ -716,19 +732,7 @@ impl Page {
         let w = self.window();
         let target = self.read(|s| {
             let doc = s.doc.as_ref()?;
-            if doc.decoded.is_preview_downscaled {
-                return None;
-            }
-            let would_flatten_animation = doc.has_unbaked_ops() && doc.is_animated_media();
-            match &doc.decoded.origin {
-                Origin::LocalFile { path, .. }
-                    if doc.format().capabilities().can_encode && !would_flatten_animation =>
-                {
-                    Some(path.clone())
-                }
-                Origin::Memory { .. } => w.workflow.output.clone(),
-                Origin::LocalFile { .. } => None,
-            }
+            export::resolve_direct_save_target(doc, w.workflow.output.as_deref())
         });
         if let Some(path) = target {
             self.save_to(path);
@@ -852,7 +856,7 @@ impl Page {
             Some((
                 export::PixelSource::from_document(doc),
                 doc.decoded.metadata.raw_exif.clone(),
-                meta.draft.normalized(),
+                meta.pending_edits(),
                 meta.strip_privacy_on_save,
                 doc.edit_revision,
                 tags,
@@ -918,7 +922,7 @@ impl Page {
                             &final_rgba,
                             &options,
                             existing_exif.as_deref(),
-                            Some(&edits),
+                            edits.as_ref(),
                             strip_privacy_on_save,
                         )?;
                         (Arc::from(encoded), adopt_into_doc.then_some(final_rgba))

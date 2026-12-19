@@ -771,27 +771,27 @@ impl LocalOps<'_> {
         match target {
             CopyTarget::Empty => {}
             CopyTarget::Remote(uris) => {
-                if cut {
-                    self.0
-                        .report_notice(i18n::text_untracked("remote-cut-unavailable"));
-                    return;
-                }
                 if uris.is_empty() {
                     return;
                 }
                 let count = uris.len();
+                let mode = if cut {
+                    clipboard::Mode::Cut
+                } else {
+                    clipboard::Mode::Copy
+                };
                 let weak = self.0.downgrade();
                 let clipboard = self.0.services().clipboard.clone();
                 self.0.services().owner.with(|| {
                     drop(spawn_local(async move {
-                        let result = clipboard.write_uris(uris).await;
+                        let result = clipboard.write_uris(mode, uris).await;
                         let Some(ctx) = weak.upgrade() else {
                             return;
                         };
                         match result {
-                            Ok(()) => {
+                            Ok(_) => {
                                 ctx.report_success(gds_i18n::count_untracked(
-                                    "copy-prepared",
+                                    if cut { "cut-prepared" } else { "copy-prepared" },
                                     count,
                                 ));
                                 ctx.changed();

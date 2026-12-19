@@ -61,3 +61,18 @@ fn ordinal_tab_shortcuts_cover_one_through_nine_only() {
     assert_eq!(ordinal_shortcut(9), None);
     assert_eq!(Command::Help.shortcut().key, Key::Named(NamedKey::F1));
 }
+
+#[test]
+fn recursive_search_shortcut_is_distinct_from_filter() {
+    assert_eq!(
+        Command::from_key_event(&KeyEvent::character("f"), Modifiers::CONTROL),
+        Some(Command::Filter)
+    );
+    assert_eq!(
+        Command::from_key_event(
+            &KeyEvent::character("F"),
+            Modifiers::CONTROL | Modifiers::SHIFT
+        ),
+        Some(Command::RecursiveSearch)
+    );
+}

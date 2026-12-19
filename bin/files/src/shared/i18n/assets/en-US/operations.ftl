@@ -72,8 +72,14 @@ transfer-conflict-skip-all = Skip all
 transfer-conflict-abort = Abort
 
 paste-cancelled = Paste cancelled. No files were changed.
-paste-cancelled-partial = Paste cancelled. { $completed } items were already completed; the rest are unchanged.
-paste-aborted-partial = The paste stopped after { $completed } items; those files are complete and the rest are unchanged.
+paste-cancelled-partial = { $completed ->
+    [one] Paste cancelled. { $completed } item was already completed; the rest are unchanged.
+   *[other] Paste cancelled. { $completed } items were already completed; the rest are unchanged.
+    }
+paste-aborted-partial = { $completed ->
+    [one] The paste stopped after { $completed } item; that file is complete and the rest are unchanged.
+   *[other] The paste stopped after { $completed } items; those files are complete and the rest are unchanged.
+    }
 paste-skipped = { $count ->
     [one] Skipped { $count } item
    *[other] Skipped { $count } items
@@ -82,8 +88,14 @@ paste-merged = { $count ->
     [one] Merged { $count } folder
    *[other] Merged { $count } folders
     }
-copy-done-skipped = Copied { $succeeded } items; skipped { $skipped }.
-move-done-skipped = Moved { $succeeded } items; skipped { $skipped }.
+copy-done-skipped = { $succeeded ->
+    [one] Copied { $succeeded } item; skipped { $skipped }.
+   *[other] Copied { $succeeded } items; skipped { $skipped }.
+    }
+move-done-skipped = { $succeeded ->
+    [one] Moved { $succeeded } item; skipped { $skipped }.
+   *[other] Moved { $succeeded } items; skipped { $skipped }.
+    }
 transfer-inhibit-reason = File transfer in progress
 transfer-notify-title = File transfer complete
 transfer-notify-failed-title = File transfer finished with errors
@@ -111,7 +123,10 @@ undo-failed = Could not undo all items
 redo-failed = Could not redo all items
 
 tasks-empty = No running tasks
-tasks-count = { $count } tasks
+tasks-count = { $count ->
+    [one] { $count } task
+   *[other] { $count } tasks
+    }
 tasks-cancelling = Cancelling…
 
 tasks-title = Background tasks
@@ -136,7 +151,13 @@ permissions-saved = Permissions saved.
 permissions-symlink = Open the link target to edit its permissions.
 permissions-recursive = Apply to files and folders inside
 permissions-recursive-hint = Child files keep their execute permissions. Symbolic links are skipped.
-permissions-partial = Updated { $succeeded } items; { $failed } errors. See the notification for details.
+permissions-partial = Updated { $succeeded ->
+    [one] { $succeeded } item
+   *[other] { $succeeded } items
+    }; { $failed ->
+    [one] { $failed } error
+   *[other] { $failed } errors
+    }. See the notification for details.
 
 custom-actions-menu = Actions
 custom-scripts-menu = Scripts

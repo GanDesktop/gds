@@ -106,7 +106,7 @@ pub enum SavePlan {
         save_mode: SaveMode,
         format: Format,
         source_bytes: Arc<[u8]>,
-        edits: EditableFields,
+        edits: Option<EditableFields>,
         policy: SanitizePolicy,
         tags: TagSavePlan,
     },
@@ -116,7 +116,7 @@ pub enum SavePlan {
         format: Format,
         pixels: PixelSource,
         existing_exif: Option<Vec<u8>>,
-        edits: EditableFields,
+        edits: Option<EditableFields>,
         jpeg_quality: u8,
         policy: SanitizePolicy,
         tags: TagSavePlan,
@@ -139,6 +139,45 @@ pub struct ClipboardPlan {
     pub existing_exif: Option<Vec<u8>>,
     pub edits: Option<EditableFields>,
     pub strip_privacy: bool,
+}
+
+/// Resolves the direct target path for `Ctrl+S`, prioritizing CLI `--output` over the opened
+/// local file path so `--output <PATH>` never silently overwrites the input image.
+///
+/// Returns `None` when the Save As / Export dialog should be prompted instead (for example,
+/// preview-downscaled documents, non-encodable targets, or edits that would flatten an animated
+/// file in place).
+pub fn resolve_direct_save_target(
+    doc: &DocumentState,
+    workflow_output: Option<&Path>,
+) -> Option<PathBuf> {
+    if doc.decoded.is_preview_downscaled {
+        return None;
+    }
+    let would_flatten_animation = doc.has_unbaked_ops() && doc.is_animated_media();
+    if let Some(output) = workflow_output {
+        if let Some(ext_fmt) = Format::from_path(output)
+            && !ext_fmt.capabilities().can_encode
+        {
+            return None;
+        }
+        let same_as_source = matches!(
+            &doc.decoded.origin,
+            Origin::LocalFile { path, .. } if path == output
+        );
+        if same_as_source && (would_flatten_animation || !doc.format().capabilities().can_encode) {
+            return None;
+        }
+        return Some(output.to_path_buf());
+    }
+    match &doc.decoded.origin {
+        Origin::LocalFile { path, .. }
+            if doc.format().capabilities().can_encode && !would_flatten_animation =>
+        {
+            Some(path.clone())
+        }
+        Origin::Memory { .. } | Origin::LocalFile { .. } => None,
+    }
 }
 
 /// Builds a concrete [`SavePlan`] choosing lossless container rewrite over pixel re-encoding
@@ -171,7 +210,7 @@ pub fn build_save_plan(
         edited_tags: meta.tags.clone(),
     };
 
-    let edits = meta.draft.normalized();
+    let edits = meta.pending_edits();
     if same_file_overwrite
         && !doc.has_unbaked_ops()
         && target_format == doc.format()
@@ -223,7 +262,7 @@ pub fn build_clipboard_plan(
         pixels: PixelSource::from_document(doc),
         region: None,
         existing_exif: doc.decoded.metadata.raw_exif.clone(),
-        edits: meta.map(|m| m.draft.normalized()),
+        edits: meta.and_then(MetadataState::pending_edits),
         strip_privacy: prefs.strip_privacy_on_copy || meta.is_some_and(|m| m.strip_privacy_on_save),
     }
 }
@@ -239,7 +278,7 @@ pub fn build_clipboard_region_plan(
         pixels: PixelSource::from_document(doc),
         region: Some(region),
         existing_exif: doc.decoded.metadata.raw_exif.clone(),
-        edits: meta.map(|m| m.draft.normalized()),
+        edits: meta.and_then(MetadataState::pending_edits),
         strip_privacy: prefs.strip_privacy_on_copy || meta.is_some_and(|m| m.strip_privacy_on_save),
     }
 }
@@ -260,7 +299,7 @@ pub fn execute_save_blocking(plan: SavePlan) -> Result<SaveOutcome, Error> {
             policy,
             tags,
         } => {
-            let bytes = rewrite_container_metadata(&source_bytes, format, Some(&edits), policy)?;
+            let bytes = rewrite_container_metadata(&source_bytes, format, edits.as_ref(), policy)?;
             let effective_mode = match save_mode {
                 SaveMode::Overwrite { expected } => SaveMode::Overwrite {
                     expected: expected.or(expected_stamp),
@@ -294,7 +333,7 @@ pub fn execute_save_blocking(plan: SavePlan) -> Result<SaveOutcome, Error> {
                 jpeg_quality,
                 png_fast: false,
                 existing_exif: existing_exif.as_deref(),
-                metadata_edits: Some(&edits),
+                metadata_edits: edits.as_ref(),
                 sanitize_policy: policy,
                 jpeg_matte: [255, 255, 255],
             };

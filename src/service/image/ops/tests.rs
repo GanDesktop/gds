@@ -993,3 +993,294 @@ fn measure_text_bounds_tightly_contains_rendered_glyph_pixels() {
         }
     }
 }
+
+fn poison_rect(image: &mut RgbaImage, rect: PixelRect, color: [u8; 4]) {
+    let Some(clamped) = rect.clamp_to(image.width(), image.height()) else {
+        return;
+    };
+    for y in clamped.y..clamped.bottom() {
+        for x in clamped.x..clamped.right() {
+            image.put_pixel(x, y, Rgba(color));
+        }
+    }
+}
+
+fn restore_rect(dst: &mut RgbaImage, src: &RgbaImage, rect: PixelRect) {
+    let Some(clamped) = rect.clamp_to(dst.width().min(src.width()), dst.height().min(src.height()))
+    else {
+        return;
+    };
+    let dst_stride = dst.width() as usize * 4;
+    let src_stride = src.width() as usize * 4;
+    let x_byte = clamped.x as usize * 4;
+    let row_bytes = clamped.width as usize * 4;
+    let dst_raw: &mut [u8] = dst.as_mut();
+    let src_raw = src.as_raw();
+    for row in clamped.y as usize..clamped.bottom() as usize {
+        let dst_off = row * dst_stride + x_byte;
+        let src_off = row * src_stride + x_byte;
+        dst_raw[dst_off..dst_off + row_bytes]
+            .copy_from_slice(&src_raw[src_off..src_off + row_bytes]);
+    }
+}
+
+fn assert_clip_list_parity(
+    base: &RgbaImage,
+    prefix: &RgbaImage,
+    full: &RgbaImage,
+    suffix_ops: &[RasterOp],
+    clips: &[(&str, PixelRect)],
+) {
+    let (w, h) = base.dimensions();
+    assert_eq!(prefix.dimensions(), (w, h));
+    assert_eq!(full.dimensions(), (w, h));
+
+    let mut errors = Vec::new();
+    for &(label, clip) in clips {
+        let mut work = prefix.clone();
+        poison_rect(&mut work, clip, [255, 0, 255, 255]);
+        restore_rect(&mut work, prefix, clip);
+        composite_ops_clipped(&mut work, suffix_ops, Some(clip))
+            .expect("clipped composite should succeed");
+
+        let clamped = clip.clamp_to(w, h);
+        let mut inside_mismatches = 0usize;
+        let mut outside_mismatches = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let actual = work.get_pixel(x, y).0;
+                if clamped.is_some_and(|c| point_in_rect(x, y, c)) {
+                    if actual != full.get_pixel(x, y).0 {
+                        inside_mismatches += 1;
+                    }
+                } else if actual != prefix.get_pixel(x, y).0 {
+                    outside_mismatches += 1;
+                }
+            }
+        }
+        if inside_mismatches > 0 || outside_mismatches > 0 {
+            errors.push(format!(
+                "[{label}] clip={clip:?} inside={inside_mismatches} outside={outside_mismatches}"
+            ));
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "{} clip(s) differed:\n{}",
+        errors.len(),
+        errors.join("\n")
+    );
+}
+
+fn rich_torture_scene_ops() -> Vec<RasterOp> {
+    vec![
+        RasterOp::Rect {
+            x: 24.0,
+            y: 20.0,
+            width: 220.0,
+            height: 150.0,
+            color: [230, 60, 40, 255],
+            stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+            fill: Some([40, 170, 110, 180]),
+        },
+        RasterOp::Arrow {
+            start: [30.0, 108.0],
+            end: [395.0, 175.0],
+            color: [255, 40, 40, 255],
+            stroke_width: 5.0,
+            stroke_style: StrokeStyle::Solid,
+        },
+        RasterOp::GaussianBlur {
+            region: PixelRect::new(100, 70, 110, 80),
+            radius: 4,
+        },
+        RasterOp::Mosaic {
+            region: PixelRect::new(237, 113, 103, 87),
+            block_size: 11,
+        },
+        RasterOp::SolidFill {
+            region: PixelRect::new(52, 185, 115, 75),
+            color: [20, 100, 230, 140],
+        },
+        RasterOp::Ellipse {
+            x: 80.0,
+            y: 195.0,
+            width: 150.0,
+            height: 95.0,
+            color: [200, 30, 190, 255],
+            stroke_width: 3.0,
+            stroke_style: StrokeStyle::Solid,
+            fill: Some([250, 200, 40, 90]),
+        },
+        RasterOp::Line {
+            start: [45.0, 275.0],
+            end: [320.0, 315.0],
+            color: [10, 210, 175, 255],
+            stroke_width: 3.5,
+            stroke_style: StrokeStyle::Solid,
+        },
+        RasterOp::Arrow {
+            start: [195.0, 270.0],
+            end: [345.0, 235.0],
+            color: [30, 80, 240, 255],
+            stroke_width: 4.5,
+            stroke_style: StrokeStyle::Solid,
+        },
+        RasterOp::Rect {
+            x: 215.0,
+            y: 325.0,
+            width: -70.0,
+            height: -45.0,
+            color: [10, 150, 40, 255],
+            stroke_width: 2.5,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+            fill: None,
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [260.0, 245.0],
+            content: "iiii vs WWWW\n中文多行标注".to_owned(),
+            font_size: 22.0,
+            color: [18, 22, 28, 255],
+            background: None,
+            outline: None,
+        },
+        RasterOp::Rect {
+            x: 420.0,
+            y: 10.0,
+            width: 40.0,
+            height: 30.0,
+            color: [255, 0, 128, 255],
+            stroke_width: 2.0,
+            stroke_style: StrokeStyle::Solid,
+            corner_radius: 0.0,
+            fill: Some([255, 0, 128, 200]),
+        },
+    ]
+}
+
+#[test]
+fn clipped_vs_full_pixel_parity_torture_across_redactions_and_edges() {
+    let base = textured_canvas(480, 360);
+    let ops = rich_torture_scene_ops();
+
+    let mut full = base.clone();
+    composite_ops(&mut full, &ops).expect("full composite should succeed");
+
+    let mut unclipped_none = base.clone();
+    composite_ops_clipped(&mut unclipped_none, &ops, None).expect("None clip should succeed");
+    assert_eq!(unclipped_none.as_raw(), full.as_raw());
+
+    let mut prefix = base.clone();
+    composite_ops(&mut prefix, &ops[..2]).expect("prefix composite should succeed");
+    let suffix = &ops[2..];
+
+    let clips = [
+        ("mosaic_unaligned_blocks", PixelRect::new(242, 118, 96, 80)),
+        ("mosaic_interior_seam", PixelRect::new(253, 130, 19, 17)),
+        ("blur_top_left_halo", PixelRect::new(94, 65, 30, 40)),
+        ("blur_bottom_right_halo", PixelRect::new(105, 80, 112, 76)),
+        (
+            "vectors_ellipse_arrowhead_and_text",
+            PixelRect::new(68, 188, 355, 145),
+        ),
+        ("ellipse_top_arc_slice", PixelRect::new(72, 220, 165, 65)),
+        ("1px_wide_ellipse_strip", PixelRect::new(112, 190, 1, 110)),
+        ("text_between_lines", PixelRect::new(250, 271, 180, 45)),
+        (
+            "mid_glyph_text_baseline_slice",
+            PixelRect::new(265, 258, 130, 32),
+        ),
+        ("1px_wide_text_strip", PixelRect::new(295, 240, 1, 70)),
+        ("arrowhead_only", PixelRect::new(332, 224, 24, 24)),
+        ("1px_mosaic_cell", PixelRect::new(250, 132, 1, 1)),
+        ("1px_blur_interior", PixelRect::new(150, 100, 1, 1)),
+        ("1px_wide_rect_line_strip", PixelRect::new(190, 270, 1, 60)),
+        ("partially_off_canvas", PixelRect::new(320, 220, 300, 300)),
+        ("completely_off_canvas", PixelRect::new(500, 400, 40, 40)),
+        ("zero_width_clip", PixelRect::new(100, 100, 0, 20)),
+    ];
+    assert_clip_list_parity(&base, &prefix, &full, suffix, &clips);
+}
+
+#[test]
+fn clipped_vs_full_pixel_parity_covers_highlighter_spotlight_and_styled_annotations() {
+    let base = textured_canvas(360, 240);
+    let ops = vec![
+        RasterOp::Polyline {
+            points: vec![[30.0, 40.0], [120.0, 75.0], [230.0, 45.0], [310.0, 95.0]],
+            color: [245, 196, 15, 255],
+            stroke_width: 24.0,
+            opacity: 0.55,
+            blend_mode: BlendMode::Multiply,
+        },
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Rect,
+            x: 85.0,
+            y: 55.0,
+            width: 140.0,
+            height: 95.0,
+            corner_radius: 14.0,
+            dim_color: [0, 0, 0, 140],
+        },
+        RasterOp::Spotlight {
+            shape: SpotlightShape::Ellipse,
+            x: 185.0,
+            y: 85.0,
+            width: 120.0,
+            height: 85.0,
+            corner_radius: 0.0,
+            dim_color: [0, 0, 0, 140],
+        },
+        RasterOp::Rect {
+            x: 40.0,
+            y: 120.0,
+            width: 115.0,
+            height: 75.0,
+            color: [59, 130, 246, 255],
+            stroke_width: 3.5,
+            stroke_style: StrokeStyle::Dashed,
+            corner_radius: 12.0,
+            fill: Some([59, 130, 246, 70]),
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [170.0, 135.0],
+            content: "Pill 标签\nOutline".to_owned(),
+            font_size: 20.0,
+            color: [255, 255, 255, 255],
+            background: Some([239, 68, 68, 255]),
+            outline: None,
+        },
+        RasterOp::Text {
+            family: "sans-serif".into(),
+            position: [60.0, 20.0],
+            content: "Outlined 描边".to_owned(),
+            font_size: 18.0,
+            color: [255, 255, 255, 255],
+            background: None,
+            outline: Some(([17, 24, 39, 255], 3.0)),
+        },
+    ];
+
+    let mut full = base.clone();
+    composite_ops(&mut full, &ops).expect("full styled composite");
+
+    let clips = [
+        (
+            "highlighter_multiply_slice",
+            PixelRect::new(70, 30, 120, 70),
+        ),
+        ("spotlight_cutout_corner", PixelRect::new(75, 45, 45, 45)),
+        ("spotlight_outside_strip", PixelRect::new(0, 0, 60, 240)),
+        ("1px_spotlight_seam", PixelRect::new(85, 40, 1, 130)),
+        (
+            "dashed_rounded_rect_and_pill",
+            PixelRect::new(90, 110, 160, 95),
+        ),
+    ];
+    assert_clip_list_parity(&base, &base, &full, &ops, &clips);
+}

@@ -68,10 +68,17 @@ impl Formats {
 
     /// # Errors
     /// Reports oversized remote URI lists.
-    pub fn from_remote_uris(checked: &[String]) -> Result<Self, Error> {
+    pub fn from_remote_uris(mode: Mode, checked: &[String]) -> Result<Self, Error> {
         let uri_list = (checked.join("\r\n") + "\r\n").into_bytes();
-        let gnome = ("copy\n".to_owned() + &checked.join("\n")).into_bytes();
-        let kde_cut = b"0".to_vec();
+        let prefix = match mode {
+            Mode::Copy => "copy\n",
+            Mode::Cut => "cut\n",
+        };
+        let gnome = (prefix.to_owned() + &checked.join("\n")).into_bytes();
+        let kde_cut = match mode {
+            Mode::Copy => b"0".to_vec(),
+            Mode::Cut => b"1".to_vec(),
+        };
         let plain_text = checked.join("\n").into_bytes();
         if [&uri_list, &gnome, &plain_text]
             .iter()

@@ -83,6 +83,7 @@ impl Keyboard<'_> {
             Command::Parent => Navigator(ctx).parent(),
             Command::Refresh => Navigator(ctx).refresh_mime_and_files(),
             Command::Filter => UiState(ctx).activate_filter(),
+            Command::RecursiveSearch => Navigator(ctx).activate_recursive_search(),
             Command::Hidden => {
                 ctx.edit_preferences(|prefs| {
                     prefs.files.show_hidden = !prefs.files.show_hidden;
@@ -169,6 +170,13 @@ impl Keyboard<'_> {
         // 4. Loading location
         if ctx.read_untracked(|state| state.tab().navigation.is_loading()) {
             Navigator(ctx).cancel_location_load();
+            return;
+        }
+
+        // 4b. Active recursive search
+        if ctx.read_untracked(|state| state.tab().search.is_some()) {
+            Navigator(ctx).exit_recursive_search(true);
+            ctx.focus_content();
             return;
         }
 
@@ -698,6 +706,7 @@ impl Keyboard<'_> {
                         | Command::Sidebar
                         | Command::Terminal
                         | Command::Filter
+                        | Command::RecursiveSearch
                         | Command::FocusQuickAccess
                         | Command::FocusLocations
                         | Command::FocusVolumes
@@ -716,7 +725,13 @@ impl Keyboard<'_> {
 
         match event.key {
             Key::Named(NamedKey::Escape) => {
-                if Geometry(ctx).height_tier_untracked() == gds::ui::window::HeightTier::Micro {
+                if ctx.read_untracked(|state| state.tab().search.is_some()) {
+                    Navigator(ctx).exit_recursive_search(true);
+                    ctx.inputs().footer_filter_open.set(false);
+                    ctx.focus_content();
+                } else if Geometry(ctx).height_tier_untracked()
+                    == gds::ui::window::HeightTier::Micro
+                {
                     if !ctx.inputs().filter.get_untracked().is_empty() {
                         Navigator(ctx).filter(String::new());
                         ctx.focus().filter.set_value("");

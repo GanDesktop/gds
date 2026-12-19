@@ -20,14 +20,13 @@ use super::super::{
     navigation::Navigator,
     state::{
         context::{Context, LaunchOptions},
-        model::{ConfirmOptions, Contents, FILES_TASK_KEY, Row, Tab, remote_task_key},
+        model::{ConfirmOptions, Contents, Row, Tab, remote_task_key},
         name_form::{NameForm, NamePurpose},
     },
 };
 use super::{
     launch::RecentPolicy,
     lifecycle::{Lifecycle, preview_slice},
-    paste::PasteOps,
 };
 use crate::{
     entities::{
@@ -36,13 +35,10 @@ use crate::{
     },
     features::{
         connect_server::Intent,
-        file_operations::{
-            history,
-            remote::{self as remote_transfer, Resource},
-        },
+        file_operations::remote::{self as remote_transfer, Resource},
         pick_files,
     },
-    shared::{i18n, lib::clipboard},
+    shared::i18n,
 };
 
 pub(super) fn server_affected_tab_ids(tabs: &[Tab], connection_key: &str) -> Vec<u64> {
@@ -101,20 +97,6 @@ pub(super) fn renamed_remote_address(
 enum RemoteDownloadTarget {
     ChooseDirectory,
     OpenPreview,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemoteHistoryPolicy {
-    Record,
-    Skip,
-}
-
-struct RemoteCopyRequest {
-    task_key: String,
-    origin_tab: Option<u64>,
-    sources: Vec<Resource>,
-    destination: Resource,
-    history: RemoteHistoryPolicy,
 }
 
 pub(super) fn format_transfer_progress(p: &remote_transfer::Progress) -> Option<String> {
@@ -181,7 +163,9 @@ enum PreviewOutcome {
     Failed(String),
 }
 
-fn remote_connection_keys<'a>(resources: impl IntoIterator<Item = &'a Resource>) -> Vec<String> {
+pub(super) fn remote_connection_keys<'a>(
+    resources: impl IntoIterator<Item = &'a Resource>,
+) -> Vec<String> {
     let mut keys = Vec::new();
     for resource in resources {
         if let Resource::Remote { address, .. } = resource {
@@ -290,12 +274,14 @@ impl RemoteOps<'_> {
                         session: session.clone(),
                     })
                     .collect();
-                RemoteOps(ctx).run_remote_copy(RemoteCopyRequest {
+                RemoteOps(ctx).run_remote_transfer(super::remote_transfer::RemoteTransferRequest {
                     task_key: task_key.clone(),
                     origin_tab: Some(tab_id),
+                    mode: crate::features::file_operations::transfer::Mode::Copy,
                     sources,
                     destination: Resource::Local(dest),
-                    history: RemoteHistoryPolicy::Skip,
+                    origin: super::remote_transfer::RemotePasteOrigin::Copy,
+                    record_local_history: false,
                 });
             },
         );
@@ -485,15 +471,17 @@ impl RemoteOps<'_> {
                     return;
                 }
                 let sources = paths.into_iter().map(Resource::Local).collect();
-                RemoteOps(ctx).run_remote_copy(RemoteCopyRequest {
+                RemoteOps(ctx).run_remote_transfer(super::remote_transfer::RemoteTransferRequest {
                     task_key: task_key.clone(),
                     origin_tab: Some(tab_id),
+                    mode: crate::features::file_operations::transfer::Mode::Copy,
                     sources,
                     destination: Resource::Remote {
                         address: dest_address.clone(),
                         session: session.clone(),
                     },
-                    history: RemoteHistoryPolicy::Skip,
+                    origin: super::remote_transfer::RemotePasteOrigin::Copy,
+                    record_local_history: false,
                 });
             },
         );
@@ -657,50 +645,6 @@ impl RemoteOps<'_> {
         });
     }
 
-    pub(super) fn paste_uri_payload(
-        &self,
-        uris: Vec<String>,
-        destination: PathBuf,
-        mode: clipboard::Mode,
-    ) {
-        if mode == clipboard::Mode::Cut {
-            self.0
-                .report_notice(i18n::text_untracked("remote-cut-unavailable"));
-            return;
-        }
-        let parsed = classify_uri_payload(&uris);
-        // Validate every remote session upfront BEFORE launching any local or remote leg so a
-        // disconnected host fails atomically rather than stranding half the paste.
-        let mut resources = Vec::with_capacity(parsed.remote.len());
-        for address in parsed.remote {
-            let Some(session) = self.0.services().connector.session(&address) else {
-                self.0
-                    .report_notice(i18n::text_untracked("remote-connect-source"));
-                return;
-            };
-            resources.push(Resource::Remote { address, session });
-        }
-
-        match (parsed.local.is_empty(), resources.is_empty()) {
-            (true, true) => {}
-            (false, false) => {
-                PasteOps(self.0).start_mixed_uri_paste(destination, parsed.local, resources);
-            }
-            (false, true) => {
-                PasteOps(self.0).start_copy_paste(destination, parsed.local);
-            }
-            (true, false) => {
-                self.run_remote_copy(RemoteCopyRequest {
-                    task_key: FILES_TASK_KEY.to_owned(),
-                    origin_tab: None,
-                    sources: resources,
-                    destination: Resource::Local(destination),
-                    history: RemoteHistoryPolicy::Record,
-                });
-            }
-        }
-    }
-
     pub(super) fn delete_remote(&self, rows: Vec<Row>) {
         let target_info = self.0.read_untracked(|state| {
             let tab = state.tab();
@@ -833,121 +777,5 @@ impl RemoteOps<'_> {
             }
         });
         (self.0.services().open_picker_window)(title, launch, callback);
-    }
-
-    fn run_remote_copy(&self, request: RemoteCopyRequest) {
-        let RemoteCopyRequest {
-            task_key,
-            origin_tab,
-            sources,
-            destination,
-            history,
-        } = request;
-        let count = sources.len();
-        let label = gds_i18n::count_untracked("transfer-working", count);
-        let Some(mut lease) = self.0.acquire_cancellable_task(task_key.clone(), label) else {
-            self.0
-                .report_notice(i18n::text_untracked("remote-task-running"));
-            return;
-        };
-        lease.bind_remote_connections(remote_connection_keys(
-            sources.iter().chain(std::iter::once(&destination)),
-        ));
-        let scope = self.0.scope();
-        lease.begin_transfer_inhibit(&scope, i18n::text_untracked("transfer-inhibit-reason"));
-        let cancel = lease.token();
-        let (local_dest, remote_dest_loc) = match &destination {
-            Resource::Local(path) => (Some(path.clone()), None),
-            Resource::Remote { address, .. } => (None, Some(Location::Remote(address.clone()))),
-        };
-        let buffer_size = self
-            .0
-            .services()
-            .preferences
-            .snapshot()
-            .files
-            .transfer
-            .remote_buffer_bytes();
-        let spawn_scope = scope.clone();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
-        drop(spawn_scope.spawn_named("Remote file transfer", async move {
-            let report = remote_transfer::copy(
-                scope,
-                sources,
-                destination,
-                remote_transfer::CopyOptions { buffer_size },
-                cancel,
-                updates_tx,
-            )
-            .await;
-            let _ = tx.send(report);
-        }));
-
-        self.0
-            .bind_task_progress(task_key, updates_rx, format_transfer_progress);
-        let weak = self.0.downgrade();
-        self.0.services().owner.with(|| {
-            drop(spawn_local(async move {
-                let report = rx.recv().await;
-                lease.finish();
-                let Some(report) = report else {
-                    return;
-                };
-                let Some(ctx) = weak.upgrade() else {
-                    return;
-                };
-                let lifecycle = Lifecycle(&ctx);
-                if history == RemoteHistoryPolicy::Record && !report.undo.is_empty() {
-                    lifecycle.record_history(history::Entry::new(history::Kind::Copy, report.undo));
-                }
-                let navigator = Navigator(&ctx);
-                if let Some(tab_id) = origin_tab {
-                    let origin_open =
-                        ctx.read_untracked(|state| state.tabs.iter().any(|tab| tab.id == tab_id));
-                    if origin_open {
-                        navigator.refresh_tab(tab_id);
-                    } else if let Some(dest_loc) = &remote_dest_loc {
-                        navigator.refresh_location(dest_loc);
-                    }
-                } else {
-                    navigator.refresh();
-                }
-                if let Some(dest_dir) = local_dest {
-                    lifecycle.refresh_affected(&[dest_dir]);
-                }
-                if report.cancelled {
-                    ctx.report_notice(i18n::text_untracked("remote-cancelled"));
-                } else if !report.failures.is_empty() {
-                    let headline = gds::t_untracked!(
-                        "transfer-partial",
-                        succeeded = report.completed.len() as i64,
-                        failed = report.failures.len() as i64
-                    );
-                    let details: Vec<String> = report
-                        .failures
-                        .into_iter()
-                        .map(|(item, err)| format!("{item}: {err}"))
-                        .collect();
-                    ctx.report_notice(format!("{headline}\n{}", details.join("\n")));
-                    ctx.notify_if_unfocused(
-                        "remote-transfer",
-                        i18n::text_untracked("transfer-notify-failed-title"),
-                        headline,
-                        true,
-                    );
-                } else {
-                    let message = gds_i18n::count_untracked("copy-done", report.completed.len());
-                    ctx.report_success(message.clone());
-                    ctx.notify_if_unfocused(
-                        "remote-transfer",
-                        i18n::text_untracked("transfer-notify-title"),
-                        message,
-                        false,
-                    );
-                }
-                ctx.restore_content_focus_if_idle();
-            }));
-        });
     }
 }

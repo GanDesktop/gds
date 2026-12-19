@@ -17,7 +17,7 @@ use gds::ui::{IconName, IconProps, SpinnerProps, ThemedIconProps};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
-use zgui::view::{current_host, install_stylesheet};
+use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Role, SharedString};
 use zgui::{include_css, view};
 use zgui_ui::{
@@ -34,6 +34,7 @@ use crate::entities::file::{
 };
 use crate::entities::location::{Location, scheme::TagAddress, volumes};
 
+use super::keyboard::Keyboard;
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::{DeviceOps, Dispatch},
@@ -366,15 +367,51 @@ fn collection_artwork(
     })
 }
 
-fn collection_name_label(label: String, selected: Signal<bool, LocalStorage>) -> AnyView {
+struct CollectionNameRow<'a> {
+    ctx: &'a Context,
+    index: usize,
+    selected: Signal<bool, LocalStorage>,
+    is_cut: Signal<bool, LocalStorage>,
+    description: Option<&'a str>,
+}
+
+fn collection_name_label(label: String, row: &CollectionNameRow<'_>) -> AnyView {
     let a11y_value = SharedString::from(label.clone());
+    let selected = row.selected;
+    let is_cut = row.is_cut;
+    let index = row.index;
+    let select_ctx = row.ctx.clone();
+    let open_ctx = row.ctx.clone();
+    let desc_attrs = row.description.map_or_else(Attrs::new, |desc| {
+        Attrs::new()
+            .a11y_from(A11yBinding::unspecified().description(SharedString::from(desc.to_owned())))
+    });
     AnyView::new(view! {
-        text(
-            class = "gds-files-collection-cell__name",
-            a11y:role = Role::Label,
-            a11y:value = a11y_value,
-            a11y:selected = move || selected.get(),
-        ) {{label}}
+        row(class = "gds-files-row-name-group") {
+            text(
+                class = "gds-files-collection-cell__name",
+                a11y:role = Role::Label,
+                a11y:value = a11y_value,
+                a11y:selected = move || selected.get(),
+                {..desc_attrs},
+                on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                    ev.stop_propagation();
+                    Keyboard(&select_ctx).select_row(index, ev.modifiers);
+                    select_ctx.focus_content();
+                },
+                on:double_click = move |ev: &mut EventCx<'_, events::DoubleClick>| {
+                    ev.stop_propagation();
+                    Dispatch(&open_ctx).open_row(index, false);
+                },
+            ) {{label}}
+            Show(when = move || is_cut.get()) {
+                Icon(
+                    name = IconName::Scissors,
+                    size = 12.0,
+                    class = "gds-files-cut-indicator"
+                ) {}
+            }
+        }
     })
 }
 
@@ -382,11 +419,11 @@ fn name_cell_view(
     artwork: AnyView,
     label: String,
     tooltip: Option<String>,
-    selected: Signal<bool, LocalStorage>,
+    row: &CollectionNameRow<'_>,
     col_class: &'static str,
 ) -> AnyView {
     let tip = tooltip.unwrap_or_else(|| wrap_tokens(&label));
-    let name_label = collection_name_label(label, selected);
+    let name_label = collection_name_label(label, row);
 
     let inner = AnyView::new(view! {
         row(
@@ -855,10 +892,24 @@ fn collection_header(ctx: &Context) -> Option<AnyView> {
     }))
 }
 
-fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option<Vec<AnyView>> {
+fn collection_cells(
+    ctx: &Context,
+    row: &Row,
+    index: usize,
+    selected: Binding<bool>,
+    is_cut: Signal<bool, LocalStorage>,
+    description: Option<&str>,
+) -> Option<Vec<AnyView>> {
     install_surfaces_stylesheet();
     let col_count = Collections(ctx).collection_column_ids()?.len();
     let sel_bool = Signal::derive_local(move || selected.get().unwrap_or(false));
+    let name_row = CollectionNameRow {
+        ctx,
+        index,
+        selected: sel_bool,
+        is_cut,
+        description,
+    };
 
     match row {
         Row::File(entry) => {
@@ -875,7 +926,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 entry.label().to_owned(),
                 Some(address.clone()),
-                sel_bool,
+                &name_row,
                 collection_column_class(0),
             );
             Some(vec![
@@ -943,7 +994,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 name,
                 Some(address.clone()),
-                sel_bool,
+                &name_row,
                 collection_column_class(0),
             );
             Some(vec![
@@ -968,7 +1019,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 name.clone(),
                 Some(wrap_tokens(&name)),
-                sel_bool,
+                &name_row,
                 collection_column_class(0),
             );
 
@@ -1006,7 +1057,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 leaf,
                 Some(tip),
-                sel_bool,
+                &name_row,
                 collection_column_class(0),
             );
 
@@ -1039,7 +1090,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 artwork,
                 entry.name.clone(),
                 Some(wrap_tokens(&entry.name)),
-                sel_bool,
+                &name_row,
                 collection_column_class(0),
             );
 
@@ -1068,7 +1119,7 @@ fn collection_cells(ctx: &Context, row: &Row, selected: Binding<bool>) -> Option
                 false,
                 sel_bool,
             );
-            let name_label = collection_name_label(volume.name.clone(), sel_bool);
+            let name_label = collection_name_label(volume.name.clone(), &name_row);
             let busy = DeviceOps(ctx).device_is_busy(&volume.id);
             let busy_spinner = busy.then(|| {
                 view! {
@@ -1171,8 +1222,11 @@ impl Collections<'_> {
     pub(super) fn collection_cells(
         &self,
         row: &Row,
+        index: usize,
         selected: Binding<bool>,
+        is_cut: Signal<bool, LocalStorage>,
+        description: Option<&str>,
     ) -> Option<Vec<AnyView>> {
-        collection_cells(self.0, row, selected)
+        collection_cells(self.0, row, index, selected, is_cut, description)
     }
 }

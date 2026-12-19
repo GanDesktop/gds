@@ -31,18 +31,10 @@ use crate::{
 const SHEET: &str = "gds-calendar-settings";
 const CSS: &str = include_css!("settings.css");
 
-trait SettingsTabExt {
-    const ALL: [SettingsTab; 3];
-    fn index(self) -> usize;
-    fn label_id(self) -> &'static str;
-    fn icon(self) -> IconName;
-    fn adjacent(self, previous: bool) -> SettingsTab;
-}
-
-impl SettingsTabExt for SettingsTab {
+impl SettingsTab {
     const ALL: [Self; 3] = [Self::Appearance, Self::Calendar, Self::Storage];
 
-    fn index(self) -> usize {
+    const fn index(self) -> usize {
         match self {
             Self::Appearance => 0,
             Self::Calendar => 1,
@@ -50,7 +42,7 @@ impl SettingsTabExt for SettingsTab {
         }
     }
 
-    fn label_id(self) -> &'static str {
+    const fn label_id(self) -> &'static str {
         match self {
             Self::Appearance => "cal-settings-appearance",
             Self::Calendar => "cal-settings-calendar",
@@ -58,7 +50,7 @@ impl SettingsTabExt for SettingsTab {
         }
     }
 
-    fn icon(self) -> IconName {
+    const fn icon(self) -> IconName {
         match self {
             Self::Appearance => IconName::Palette,
             Self::Calendar => IconName::Calendar,

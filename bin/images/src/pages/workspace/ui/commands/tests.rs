@@ -44,6 +44,9 @@ fn panel_and_transform_shortcuts_match_suite_bindings() {
     assert_eq!(Command::TogglePlay.shortcut(), Shortcut::parse("Space"));
     assert_eq!(Command::PrevFrame.shortcut(), Shortcut::parse(","));
     assert_eq!(Command::NextFrame.shortcut(), Shortcut::parse("."));
+    assert_eq!(Command::Help.shortcut(), Shortcut::parse("F1"));
+    assert_eq!(Command::Fullscreen.shortcut(), Shortcut::parse("F11"));
+    assert_eq!(Command::EditMetadata.shortcut(), Shortcut::parse("Ctrl+I"));
 }
 
 #[test]

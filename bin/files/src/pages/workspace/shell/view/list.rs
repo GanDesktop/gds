@@ -89,6 +89,8 @@ pub(super) struct PreparedRow {
     pub(super) cursor_sig: Signal<bool, LocalStorage>,
     pub(super) selection_progress: Signal<f32, LocalStorage>,
     pub(super) label: String,
+    pub(super) relative_parent: Option<String>,
+    pub(super) a11y_description: Option<String>,
     pub(super) desc_attrs: Attrs,
     pub(super) is_cut: Signal<bool, LocalStorage>,
     pub(super) ghosted: Signal<bool, LocalStorage>,
@@ -637,13 +639,33 @@ fn visible_list_row(ctx: &Context, index: usize) -> AnyView {
 }
 
 pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
-    let (row, columns, cut) = ctx.read_structure(|state| {
+    let (row, columns, cut_local, cut_remote, relative_parent) = ctx.read_structure(|state| {
         let tab = state.tab();
         let Some(row) = tab.rows.get(index).cloned() else {
-            return (None, tab.columns.clone(), None);
+            return (None, tab.columns.clone(), None, None, None);
         };
-        let cut = row.path().map(|path| path.to_owned());
-        (Some(row), tab.columns.clone(), cut)
+        let cut_local = row.path().map(|path| path.to_owned());
+        let cut_remote = match &row {
+            Row::Remote(entry) => Some(entry.address.uri().to_owned()),
+            _ => None,
+        };
+        let relative_parent = tab
+            .search
+            .as_ref()
+            .filter(|session| session.has_active_query())
+            .and_then(|session| {
+                row.live_local_path()
+                    .and_then(|path| session.relative_parent(path))
+                    .filter(|parent| !parent.is_empty())
+                    .map(str::to_owned)
+            });
+        (
+            Some(row),
+            tab.columns.clone(),
+            cut_local,
+            cut_remote,
+            relative_parent,
+        )
     });
     let row = row?;
     let hidden = match &row {
@@ -682,24 +704,33 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     let selection_progress = use_transition(selection_goal, WORKSPACE_DURATION_MS);
 
     let label = row.label();
-    let a11y_path = row.path().map(|path| path.display().to_string());
+    let a11y_path = row
+        .path()
+        .map(|path| path.display().to_string())
+        .or_else(|| cut_remote.clone());
     let desc_attrs = a11y_path.as_ref().map_or_else(Attrs::new, |path| {
         Attrs::new()
             .a11y_from(A11yBinding::unspecified().description(SharedString::from(path.clone())))
     });
 
-    let cut_for_badge = cut.clone();
+    let cut_local_badge = cut_local.clone();
+    let cut_remote_badge = cut_remote.clone();
     let clipboard = ctx.services().clipboard.clone();
     let is_cut = Signal::derive_local(move || {
-        cut_for_badge
+        cut_local_badge
             .as_ref()
             .is_some_and(|path| clipboard.is_cut(path))
+            || cut_remote_badge
+                .as_ref()
+                .is_some_and(|uri| clipboard.is_cut_uri(uri))
     });
     let drag_ctx = ctx.clone();
     let ghosted = Signal::derive_local(move || {
-        cut.as_ref().is_some_and(|path| {
+        cut_local.as_ref().is_some_and(|path| {
             drag_ctx.services().clipboard.is_cut(path) || drag_ctx.drag().sources.contains(path)
-        })
+        }) || cut_remote
+            .as_ref()
+            .is_some_and(|uri| drag_ctx.services().clipboard.is_cut_uri(uri))
     });
 
     Some(PreparedRow {
@@ -711,6 +742,8 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
         cursor_sig,
         selection_progress,
         label,
+        relative_parent,
+        a11y_description: a11y_path,
         desc_attrs,
         is_cut,
         ghosted,
@@ -726,6 +759,8 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
         cursor_sig,
         selection_progress,
         label,
+        relative_parent,
+        a11y_description,
         desc_attrs,
         is_cut,
         ghosted,
@@ -741,73 +776,87 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
 
     // Table row (`ViewMode::List` and collection tables)
     let selected_binding = Binding::controlled(selected_sig, |_| {});
-    let cells: Vec<AnyView> =
-        if let Some(collection_cells) = Collections(ctx).collection_cells(&row, selected_binding) {
-            collection_cells
-        } else {
-            let label_tooltip = wrap_tokens(&label);
-            let a11y_value = SharedString::from(label.clone());
-            let select_label = ctx.clone();
-            let open_label = ctx.clone();
-            let label_view = AnyView::new(view! {
-                row(class = "gds-files-row-name-group") {
-                    text(
-                        class = "gds-files-row-name-text",
-                        a11y:role = Role::Label,
-                        a11y:value = a11y_value,
-                        a11y:selected = move || selected_sig.get(),
-                        {..desc_attrs},
-                        on:click = move |ev: &mut EventCx<'_, events::Click>| {
-                            ev.stop_propagation();
-                            Keyboard(&select_label).select_row(index, ev.modifiers);
-                            select_label.focus_content();
-                        },
-                        on:double_click = move |ev: &mut EventCx<'_, events::DoubleClick>| {
-                            ev.stop_propagation();
-                            Dispatch(&open_label).open_row(index, false);
-                        }
-                    ) {{label}}
-                    Show(when = move || is_cut.get()) {
-                        Icon(
-                            name = IconName::Scissors,
-                            size = 12.0,
-                            class = "gds-files-cut-icon"
-                        )
-                    }
-                }
-            });
-
-            let row_artwork =
-                Inspection(ctx).row_artwork_with_selection(&row, 18.0, selection_progress);
-            let name_cell_ref = NodeRef::new();
-            #[cfg(test)]
-            super::tests::record_row_cell_node(index, Column::Name, name_cell_ref);
-            let mut name = Some(AnyView::new(view! {
-                HintTooltip(
-                    text = label_tooltip,
-                    trigger_class = column_width_class(Column::Name),
-                ) {
-                    row(
-                        node_ref = name_cell_ref,
-                        class = "gds-files-name-cell gds-files-col-name"
-                    ) {
-                        {row_artwork}
-                        {label_view}
-                    }
-                }
-            }));
-            columns
-                .columns()
-                .iter()
-                .map(|column| {
-                    if *column == Column::Name {
-                        name.take().unwrap_or_else(|| AnyView::new(()))
-                    } else {
-                        cell(index, &row, *column)
-                    }
-                })
-                .collect()
+    let cells: Vec<AnyView> = if let Some(collection_cells) = Collections(ctx).collection_cells(
+        &row,
+        index,
+        selected_binding,
+        is_cut,
+        a11y_description.as_deref(),
+    ) {
+        collection_cells
+    } else {
+        let label_tooltip = match &relative_parent {
+            Some(parent) => wrap_tokens(&format!("{parent}/{label}")),
+            None => wrap_tokens(&label),
         };
+        let a11y_value = SharedString::from(label.clone());
+        let select_label = ctx.clone();
+        let open_label = ctx.clone();
+        let rel_parent_view = relative_parent.map(|parent| {
+            AnyView::new(view! {
+                text(class = "gds-files-search-relpath") {{parent}}
+            })
+        });
+        let label_view = AnyView::new(view! {
+            row(class = "gds-files-row-name-group") {
+                text(
+                    class = "gds-files-row-name-text",
+                    a11y:role = Role::Label,
+                    a11y:value = a11y_value,
+                    a11y:selected = move || selected_sig.get(),
+                    {..desc_attrs},
+                    on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                        ev.stop_propagation();
+                        Keyboard(&select_label).select_row(index, ev.modifiers);
+                        select_label.focus_content();
+                    },
+                    on:double_click = move |ev: &mut EventCx<'_, events::DoubleClick>| {
+                        ev.stop_propagation();
+                        Dispatch(&open_label).open_row(index, false);
+                    }
+                ) {{label}}
+                {rel_parent_view}
+                Show(when = move || is_cut.get()) {
+                    Icon(
+                        name = IconName::Scissors,
+                        size = 12.0,
+                        class = "gds-files-cut-icon"
+                    )
+                }
+            }
+        });
+
+        let row_artwork =
+            Inspection(ctx).row_artwork_with_selection(&row, 18.0, selection_progress);
+        let name_cell_ref = NodeRef::new();
+        #[cfg(test)]
+        super::tests::record_row_cell_node(index, Column::Name, name_cell_ref);
+        let mut name = Some(AnyView::new(view! {
+            HintTooltip(
+                text = label_tooltip,
+                trigger_class = column_width_class(Column::Name),
+            ) {
+                row(
+                    node_ref = name_cell_ref,
+                    class = "gds-files-name-cell gds-files-col-name"
+                ) {
+                    {row_artwork}
+                    {label_view}
+                }
+            }
+        }));
+        columns
+            .columns()
+            .iter()
+            .map(|column| {
+                if *column == Column::Name {
+                    name.take().unwrap_or_else(|| AnyView::new(()))
+                } else {
+                    cell(index, &row, *column)
+                }
+            })
+            .collect()
+    };
 
     let target = AnyView::new(view! {
         row(

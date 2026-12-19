@@ -50,6 +50,7 @@ const SECTIONS: &[(&str, &[Command])] = &[
             Command::Columns,
             Command::Sort,
             Command::Filter,
+            Command::RecursiveSearch,
             Command::Hidden,
         ],
     ),

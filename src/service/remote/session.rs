@@ -100,6 +100,20 @@ impl Session {
         }
     }
 
+    /// Rename `from` to `to`, replacing an existing non-directory destination after explicit user
+    /// approval. Refuses replacing an existing directory.
+    ///
+    /// # Errors
+    /// Reports directory targets, cross-share SMB renames, different connections, or protocol failure.
+    pub async fn rename_replace(&self, from: &Address, to: &Address) -> Result<(), Error> {
+        self.check(from)?;
+        self.check(to)?;
+        match self.backend.as_ref() {
+            Backend::Sftp(client) => client.rename_replace(from, to).await,
+            Backend::Smb(client) => client.rename_replace(from, to).await,
+        }
+    }
+
     /// # Errors
     /// Reports non-empty directories, permissions or protocol failure. Does not follow symlinks.
     pub async fn remove(&self, address: &Address, kind: EntryKind) -> Result<(), Error> {

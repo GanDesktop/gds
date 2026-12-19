@@ -81,6 +81,7 @@ impl SidebarChrome {
 pub(in crate::pages::workspace) struct FilterInputs {
     pub address: RwSignal<String, LocalStorage>,
     pub filter: RwSignal<String, LocalStorage>,
+    pub recursive_search: RwSignal<bool, LocalStorage>,
     pub footer_filter_open: RwSignal<bool, LocalStorage>,
     pub filter_focus_request: RwSignal<Option<FilterFocusMode>, LocalStorage>,
     pub save_name: RwSignal<String, LocalStorage>,
@@ -91,6 +92,7 @@ impl FilterInputs {
         Self {
             address: RwSignal::new_local(address),
             filter: RwSignal::new_local(String::new()),
+            recursive_search: RwSignal::new_local(false),
             footer_filter_open: RwSignal::new_local(false),
             filter_focus_request: RwSignal::new_local(None),
             save_name: RwSignal::new_local(save_name),

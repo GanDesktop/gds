@@ -220,3 +220,25 @@ fn decode_origin_enforces_icc_cms_limits_cancellation_and_local_fd_safety() {
         .expect("decode");
     assert_eq!(dec.width(), 4);
 }
+
+#[test]
+fn oversized_svg_fails_full_decode_but_succeeds_via_direct_preview_rasterization() {
+    let huge_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40000" height="20000"><rect x="0" y="0" width="40000" height="20000" fill="#108040"/></svg>"##;
+    let origin = Origin::Memory {
+        kind: super::super::source::MemoryOrigin::Clipboard,
+        bytes: std::sync::Arc::from(&huge_svg[..]),
+        format_hint: Some(Format::Svg),
+    };
+    let cancel = CancellationToken::new();
+
+    let full_err = decode_origin(&origin, DecodeLimits::default(), &cancel)
+        .expect_err("40000px SVG exceeds full-resolution edge limit");
+    assert!(matches!(full_err, Error::DimensionsTooLarge { .. }));
+
+    let preview = decode_preview(&origin, 2048, DecodeLimits::default(), &cancel)
+        .expect("SVG preview rasterizes directly at bounded target size");
+    assert!(preview.is_preview_downscaled);
+    assert_eq!(preview.rgba.dimensions(), (2048, 1024));
+    assert_eq!(preview.metadata.technical.width, 40_000);
+    assert_eq!(preview.metadata.technical.height, 20_000);
+}

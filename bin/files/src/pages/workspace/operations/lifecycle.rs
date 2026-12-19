@@ -129,17 +129,36 @@ impl Lifecycle<'_> {
 
     pub(in crate::pages::workspace) fn cancel_clipboard_cut(&self) -> bool {
         let clipboard = self.0.services().clipboard.clone();
-        let Some(snapshot) = clipboard
+        if let Some(snapshot) = clipboard
             .snapshot_untracked()
+            .filter(|snap| snap.can_cancel())
+        {
+            let paths = snapshot.paths.clone();
+            let weak = self.0.downgrade();
+            self.0.services().owner.with(|| {
+                drop(spawn_local(async move {
+                    let result = clipboard.remove(snapshot, paths).await;
+                    if let Some(ctx) = weak.upgrade() {
+                        if let Err(error) = result {
+                            ctx.report_notice(error.to_string());
+                        }
+                        ctx.changed();
+                    }
+                }));
+            });
+            return true;
+        }
+        let Some(uri_snapshot) = clipboard
+            .uri_snapshot_untracked()
             .filter(|snap| snap.can_cancel())
         else {
             return false;
         };
-        let paths = snapshot.paths.clone();
+        let uris = uri_snapshot.uris.clone();
         let weak = self.0.downgrade();
         self.0.services().owner.with(|| {
             drop(spawn_local(async move {
-                let result = clipboard.remove(snapshot, paths).await;
+                let result = clipboard.remove_uris(uri_snapshot, uris).await;
                 if let Some(ctx) = weak.upgrade() {
                     if let Err(error) = result {
                         ctx.report_notice(error.to_string());

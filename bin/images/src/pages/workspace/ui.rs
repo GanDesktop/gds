@@ -110,10 +110,29 @@ pub(super) enum Pending {
     Quit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Subpage {
+    #[default]
+    None,
+    Settings,
+    Help,
+}
+
+impl Subpage {
+    pub(super) const fn is_open(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub(super) const fn is_settings(self) -> bool {
+        matches!(self, Self::Settings)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum ConfirmKind {
     #[default]
-    Discard,
+    DiscardSwitch,
+    DiscardQuit,
     Trash(PathBuf),
 }
 
@@ -251,7 +270,7 @@ pub(super) struct CachedExport {
     pub(super) epoch: u64,
     pub(super) edit_revision: u64,
     pub(super) strip_privacy_on_save: bool,
-    pub(super) edits: gds::service::image::metadata::EditableFields,
+    pub(super) edits: Option<gds::service::image::metadata::EditableFields>,
     pub(super) options: crate::features::export::ExportOptions,
     pub(super) bytes: Arc<[u8]>,
     pub(super) rgba: Arc<image::RgbaImage>,
@@ -268,11 +287,13 @@ struct Workspace {
     catalog_version: RwSignal<u64>,
     paint: RwSignal<u64>,
     overlay: RwSignal<u64>,
-    settings: RwSignal<bool, LocalStorage>,
+    subpage: RwSignal<Subpage, LocalStorage>,
+    window_handle: Option<WindowHandle>,
     about: RwSignal<bool, LocalStorage>,
     confirm: ConfirmState,
     resize_dialog: DialogToggleState,
     export_dialog: DialogToggleState,
+    metadata_dialog: DialogToggleState,
     export_attach_on_save: Cell<bool>,
     export_picker_active: Cell<bool>,
     active_popover: RwSignal<ActivePopover, LocalStorage>,
@@ -319,11 +340,13 @@ impl Workspace {
             catalog_version: RwSignal::new(0),
             paint: RwSignal::new(0),
             overlay: RwSignal::new(0),
-            settings: RwSignal::new_local(false),
+            subpage: RwSignal::new_local(Subpage::None),
+            window_handle: try_use_window(),
             about: RwSignal::new_local(false),
             confirm: ConfirmState::new(),
             resize_dialog: DialogToggleState::new(),
             export_dialog: DialogToggleState::new(),
+            metadata_dialog: DialogToggleState::new(),
             export_attach_on_save: Cell::new(false),
             export_picker_active: Cell::new(false),
             active_popover: RwSignal::new_local(ActivePopover::default()),
@@ -623,8 +646,10 @@ impl Page {
         self.flush_text();
         let kind = match &action {
             Pending::Trash(path) => Some(ConfirmKind::Trash(path.clone())),
-            Pending::Open { .. } => self.dirty().then_some(ConfirmKind::Discard),
-            Pending::Quit => self.should_confirm_quit().then_some(ConfirmKind::Discard),
+            Pending::Open { .. } => self.dirty().then_some(ConfirmKind::DiscardSwitch),
+            Pending::Quit => self
+                .should_confirm_quit()
+                .then_some(ConfirmKind::DiscardQuit),
         };
         if let Some(kind) = kind {
             self.open_confirm(ConfirmPrompt { kind, action });
@@ -667,6 +692,30 @@ impl Page {
         }
     }
 
+    pub(super) fn open_metadata_dialog(self) {
+        if self.prepare_modal_dialog(false) {
+            self.pause_playback();
+            self.window().metadata_dialog.show();
+        }
+    }
+
+    pub(super) fn apply_metadata_edit(
+        self,
+        fields: gds::service::image::metadata::EditableFields,
+        tags: Vec<String>,
+    ) {
+        let changed = self.change(|s| {
+            let Some(meta) = s.metadata.as_mut() else {
+                return false;
+            };
+            crate::features::metadata_edit::apply_metadata_draft(meta, fields, tags)
+        });
+        if changed {
+            self.changed();
+            notifications::info(text("toast-metadata-draft-updated"));
+        }
+    }
+
     pub(super) fn apply_resize_dimensions(self, target_w: u32, target_h: u32) {
         self.flush_text();
         self.cancel_gesture();
@@ -684,6 +733,27 @@ impl Page {
             self.changed();
             self.render();
         }
+    }
+
+    pub(super) fn toggle_fullscreen(self) {
+        if let Some(win) = self.window().window_handle.as_ref() {
+            let next = if win.fullscreen().get_untracked().is_some() {
+                None
+            } else {
+                Some(FullscreenMode::Borderless)
+            };
+            win.set_fullscreen(next);
+        }
+    }
+
+    pub(super) fn exit_fullscreen(self) -> bool {
+        if let Some(win) = self.window().window_handle.as_ref()
+            && win.fullscreen().get_untracked().is_some()
+        {
+            win.set_fullscreen(None);
+            return true;
+        }
+        false
     }
 
     fn open_confirm(self, prompt: ConfirmPrompt) {

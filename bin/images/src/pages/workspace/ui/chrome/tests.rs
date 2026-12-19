@@ -998,7 +998,7 @@ fn animated_images_show_playback_controls_and_disable_editing_and_annotations() 
         let page = page_driver.borrow().expect("page constructed");
         wait_until(
             &mut harness,
-            || page.window().playback.frame_count.get_untracked() == 3,
+            || page.window().playback.status.get_untracked().frame_count() == 3,
             "animated GIF decodes all 3 frames",
         );
         harness.settle(16);
@@ -1220,7 +1220,7 @@ fn animated_images_show_playback_controls_and_disable_editing_and_annotations() 
             &mut harness,
             || {
                 page.path().as_ref() == Some(&apng_open)
-                    && page.window().playback.frame_count.get_untracked() == 2
+                    && page.window().playback.status.get_untracked().frame_count() == 2
             },
             "APNG loads and attaches 2 animation frames",
         );
@@ -1238,7 +1238,7 @@ fn animated_images_show_playback_controls_and_disable_editing_and_annotations() 
             &mut harness,
             || {
                 page.path().as_ref() == Some(&static_open)
-                    && page.window().playback.frame_count.get_untracked() == 1
+                    && page.window().playback.status.get_untracked().frame_count() == 1
             },
             "static PNG loads and clears animation state",
         );
@@ -1519,12 +1519,12 @@ fn directory_watch_banner_click_and_cached_export_workflows() {
             let rgba = export::PixelSource::from_document(doc)
                 .materialize_blocking()
                 .expect("materialize");
-            let edits = meta.draft.normalized();
+            let edits = meta.pending_edits();
             let bytes = export::encode_export_bytes_blocking(
                 &rgba,
                 &opts,
                 doc.decoded.metadata.raw_exif.as_deref(),
-                Some(&edits),
+                edits.as_ref(),
                 meta.strip_privacy_on_save,
             )
             .expect("encode");
@@ -1823,4 +1823,231 @@ fn clipboard_discard_on_exit_follows_preference_while_local_files_always_prompt(
             view! { WorkspaceView(page = page) }
         })
         .expect("headless images clipboard quit confirm test ran");
+}
+
+#[test]
+fn metadata_dialog_help_fullscreen_quit_copy_and_animation_fallback_workflows() {
+    use super::super::{
+        ConfirmKind, Pending, Subpage,
+        playback::{AnimationLoadStatus, AnimationUnavailableReason},
+    };
+    use zgui::platform::PlatformCx as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let img1 = dir.path().join("photo1.png");
+    let img2 = dir.path().join("photo2.png");
+    let write_png = |path: &std::path::Path, w: u32, h: u32, rgba: [u8; 4]| {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        img.save(path).expect("save sample png");
+    };
+    write_png(&img1, 48, 32, [40, 120, 200, 255]);
+    write_png(&img2, 32, 48, [200, 80, 40, 255]);
+
+    let supervisor = Supervisor::new(false).expect("supervisor");
+    let tasks = supervisor.scope();
+    let page_slot: Rc<RefCell<Option<Page>>> = Rc::new(RefCell::new(None));
+    let page_driver = Rc::clone(&page_slot);
+    let page_view = Rc::clone(&page_slot);
+    let img1_driver = img1.clone();
+    let img2_driver = img2.clone();
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.redraw_on_configure(true);
+        let surface = harness.platform().offscreens()[0].clone();
+        surface.set_a11y_listener(true);
+        harness.pump();
+
+        let page = (*page_driver.borrow()).expect("page mounted");
+        wait_until(
+            &mut harness,
+            || {
+                !page.is_loading_untracked()
+                    && page.path().as_deref() == Some(img1_driver.as_path())
+            },
+            "initial image loaded",
+        );
+
+        // 1. `F1` opens Help subpage; `Esc` closes back to workspace.
+        page.action(Command::Help);
+        harness.pump();
+        assert_eq!(page.window().subpage.get_untracked(), Subpage::Help);
+        assert!(
+            collect_live_nodes(&surface)
+                .iter()
+                .any(|node| node.label == "Keyboard Shortcuts"),
+            "F1 must mount the shared HelpPage and subpage title"
+        );
+        page.escape();
+        harness.pump();
+        assert_eq!(page.window().subpage.get_untracked(), Subpage::None);
+
+        // 2. `F11` toggles borderless fullscreen on WindowHandle; `Esc` exits fullscreen when idle.
+        let win = page
+            .window()
+            .window_handle
+            .clone()
+            .expect("headless window handle");
+        assert_eq!(win.fullscreen().get_untracked(), None);
+        page.action(Command::Fullscreen);
+        harness
+            .platform()
+            .waker()
+            .wake(zgui::platform::WakeReason::SurfaceStateChanged(
+                surface.id(),
+            ));
+        harness.settle(8);
+        assert_eq!(
+            win.fullscreen().get_untracked(),
+            Some(FullscreenMode::Borderless)
+        );
+        page.escape();
+        harness
+            .platform()
+            .waker()
+            .wake(zgui::platform::WakeReason::SurfaceStateChanged(
+                surface.id(),
+            ));
+        harness.settle(8);
+        assert_eq!(win.fullscreen().get_untracked(), None);
+
+        // 3. `EditMetadata` opens modal, applying edits dirties draft, and `Ctrl+S` writes EXIF losslessly.
+        page.action(Command::EditMetadata);
+        harness.pump();
+        assert!(page.window().metadata_dialog.is_open_untracked());
+        page.window().metadata_dialog.open_signal().set(false);
+        page.apply_metadata_edit(
+            gds::service::image::metadata::EditableFields {
+                title: Some("Harbor Light".to_owned()),
+                artist: Some("QA Tester".to_owned()),
+                rating: Some(5),
+                captured_at: Some("2026:12:15 09:30:00".to_owned()),
+                gps: Some(gds::service::image::metadata::GpsCoords {
+                    latitude: 31.2304,
+                    longitude: 121.4737,
+                }),
+                ..Default::default()
+            },
+            Vec::new(),
+        );
+        harness.pump();
+        assert!(page.dirty());
+
+        // 4. Quit vs Switch confirmation kinds and copy are distinct while document is dirty.
+        page.request(Pending::Quit);
+        harness.pump();
+        assert_eq!(
+            page.window().confirm.kind_signal().get_untracked(),
+            ConfirmKind::DiscardQuit
+        );
+        assert!(
+            collect_live_nodes(&surface)
+                .iter()
+                .any(|node| node.label == "Discard unsaved changes and close?"),
+            "quit confirmation must display close copy"
+        );
+        page.window().confirm.open_signal().set(false);
+        let _ = page.window().confirm.take_pending();
+        harness.pump();
+
+        page.request(Pending::Open {
+            origin: Origin::LocalFile {
+                path: img2_driver.clone(),
+                stamp: None,
+            },
+            catalog: None,
+        });
+        harness.pump();
+        assert_eq!(
+            page.window().confirm.kind_signal().get_untracked(),
+            ConfirmKind::DiscardSwitch
+        );
+        assert!(
+            collect_live_nodes(&surface)
+                .iter()
+                .any(|node| node.label == "Discard unsaved changes and switch image?"),
+            "switch confirmation must display switch-image copy"
+        );
+        page.window().confirm.open_signal().set(false);
+        let _ = page.window().confirm.take_pending();
+        harness.pump();
+
+        // Save metadata edits losslessly and verify EXIF persisted on disk.
+        page.action(Command::Save);
+        wait_until(
+            &mut harness,
+            || !page.window().busy.get_untracked() && !page.dirty(),
+            "metadata lossless save finished",
+        );
+        let saved_bytes = std::fs::read(&img1_driver).expect("read saved png");
+        let saved_meta = gds::service::image::metadata::inspect_bytes(
+            &saved_bytes,
+            gds::service::image::source::Format::Png,
+            Some(saved_bytes.len() as u64),
+        )
+        .expect("inspect saved png");
+        assert_eq!(saved_meta.editable.title.as_deref(), Some("Harbor Light"));
+        assert_eq!(saved_meta.editable.artist.as_deref(), Some("QA Tester"));
+        assert_eq!(saved_meta.editable.rating, Some(5));
+        assert_eq!(
+            saved_meta.editable.captured_at.as_deref(),
+            Some("2026:12:15 09:30:00")
+        );
+        assert!(saved_meta.editable.gps.is_some());
+
+        // 5. Multi-frame media whose format cannot play animation transitions to Unavailable
+        // immediately instead of stalling on Decoding.
+        page.change(|s| {
+            let doc = s.doc.as_mut().expect("doc");
+            doc.decoded.format = gds::service::image::source::Format::Jxl;
+            doc.decoded.metadata.technical.frame_count = Some(4);
+        });
+        page.decode_animation_for_current(page.window().epoch.get());
+        harness.pump();
+        assert_eq!(
+            page.window().playback.status.get_untracked(),
+            AnimationLoadStatus::Unavailable(AnimationUnavailableReason::UnsupportedFormat)
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1200.0, 760.0)
+        .run_on(driver, move || {
+            let app = Gds::install(tasks.clone());
+            app.appearance().motion().set_enabled(false);
+            let _ = app.appearance().install_window_sheet();
+            let catalog = Catalog::new(Language::English, &[i18n::resource_for(Language::English)])
+                .expect("English catalog");
+            app.i18n().install_catalog(catalog);
+            let startup = preferences::read_startup_from(config_path.clone());
+            let prefs = preferences::Service::install(startup, &tasks);
+            let scope = app.tasks().owner_scope("Images v0.0.9 workflows test");
+            let cache = Cache::with_scope(scope.clone(), Default::default());
+            let page = Page(StoredValue::new_local(Rc::new(Workspace::new(
+                Owner::current().expect("window owner"),
+                scope.clone(),
+                cache,
+                CaptureWorkflow {
+                    output: None,
+                    copy_on_save: false,
+                    early_exit: false,
+                },
+                prefs,
+                Size2::new(1200.0, 760.0),
+                Vec::new(),
+            ))));
+            page.load(Origin::LocalFile {
+                path: img1.clone(),
+                stamp: None,
+            });
+            *page_view.borrow_mut() = Some(page);
+            view! { WorkspaceView(page = page) }
+        })
+        .expect("headless images v0.0.9 workflows test ran");
 }

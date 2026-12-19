@@ -7,7 +7,7 @@ use zgui::platform::{ClipboardError, ClipboardMime, ClipboardMimeOffer, LazyMime
 use zgui::prelude::{ClipboardKind, Clipboards};
 
 use super::{
-    Error, Identity, Mode, Snapshot,
+    Error, Identity, Mode, Snapshot, UriSnapshot,
     protocol::{
         CLIPBOARD_ID, Formats, GNOME_FILES, KDE_CUT, MAX_PAYLOAD_BYTES, PORTAL_FILE_TRANSFER,
         TEXT_PLAIN_MIMES, URI_LIST,
@@ -23,14 +23,9 @@ pub(super) struct EncodedSnapshot {
 }
 
 pub(super) struct EncodedUris {
-    pub(super) uris: Vec<String>,
+    pub(super) snapshot: UriSnapshot,
     pub(super) copyable: bool,
     pub(super) entries: Vec<ClipboardMime>,
-}
-
-pub(super) struct DecodedUris {
-    pub(super) mode: Mode,
-    pub(super) uris: Vec<String>,
 }
 
 pub(super) struct NativeClipboard;
@@ -121,17 +116,22 @@ impl NativeClipboard {
         })
     }
 
-    /// Encode remote/mixed URIs into atomic multi-MIME clipboard entries.
+    /// Encode remote/mixed URIs into atomic multi-MIME clipboard entries preserving copy/cut intent
+    /// and CAS identity.
     ///
     /// # Errors
     /// Reports malformed, empty, password-bearing, or oversized URI lists.
-    pub(super) fn encode_uris(uris: &[String]) -> Result<EncodedUris, Error> {
-        let checked = Formats::parse_uri_list(&uris.join("\n"))?;
+    pub(super) fn encode_uris(snapshot: &UriSnapshot) -> Result<EncodedUris, Error> {
+        let checked = Formats::parse_uri_list(&snapshot.uris.join("\n"))?;
         let copyable = Formats::copyable_uris(&checked);
-        let formats = Formats::from_remote_uris(&checked)?;
-        let entries = Self::entries(formats, &Identity(None));
+        let formats = Formats::from_remote_uris(snapshot.mode, &checked)?;
+        let entries = Self::entries(formats, &snapshot.identity);
         Ok(EncodedUris {
-            uris: checked,
+            snapshot: UriSnapshot {
+                mode: snapshot.mode,
+                uris: checked,
+                identity: snapshot.identity.clone(),
+            },
             copyable,
             entries,
         })
@@ -185,23 +185,31 @@ impl NativeClipboard {
     /// Decode local file or remote URI offers, never inferring URIs from plain text.
     ///
     /// # Errors
-    /// Rejects malformed copy/cut markers or invalid URI lists.
-    pub(super) fn decode_uris(offer: &ClipboardMimeOffer) -> Result<Option<DecodedUris>, Error> {
-        if let Some(bytes) = Self::bytes(offer, GNOME_FILES) {
-            let (mode, uris) = Formats::parse_gnome_uris(bytes)?;
-            return Ok(Some(DecodedUris { mode, uris }));
-        }
-        let Some(bytes) = Self::bytes(offer, URI_LIST) else {
-            return Ok(None);
+    /// Rejects malformed copy/cut markers, invalid URI lists, or invalid clipboard identities.
+    pub(super) fn decode_uris(offer: &ClipboardMimeOffer) -> Result<Option<UriSnapshot>, Error> {
+        let (mode, uris) = if let Some(bytes) = Self::bytes(offer, GNOME_FILES) {
+            Formats::parse_gnome_uris(bytes)?
+        } else {
+            let Some(bytes) = Self::bytes(offer, URI_LIST) else {
+                return Ok(None);
+            };
+            let mode = Self::bytes(offer, KDE_CUT)
+                .map(Formats::kde_mode)
+                .transpose()?
+                .unwrap_or(Mode::Copy);
+            let text =
+                std::str::from_utf8(bytes).map_err(|e| Error::InvalidPayload(e.to_string()))?;
+            (mode, Formats::parse_uri_list(text)?)
         };
-        let mode = Self::bytes(offer, KDE_CUT)
-            .map(Formats::kde_mode)
-            .transpose()?
-            .unwrap_or(Mode::Copy);
-        let text = std::str::from_utf8(bytes).map_err(|e| Error::InvalidPayload(e.to_string()))?;
-        Ok(Some(DecodedUris {
+        let identity = if let Some(id_bytes) = Self::bytes(offer, CLIPBOARD_ID) {
+            Identity::decode(id_bytes)?
+        } else {
+            Identity(None)
+        };
+        Ok(Some(UriSnapshot {
             mode,
-            uris: Formats::parse_uri_list(text)?,
+            uris,
+            identity,
         }))
     }
 }

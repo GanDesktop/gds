@@ -2,6 +2,29 @@
 
 All notable changes to officially released GDS packages (**GDS Files**, **GDS Images**, and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- **GDS Files**:
+  - Added streaming **Recursive Subfolder Search** (`Ctrl+Shift+F`, or the subfolder toggle in the filter bar) powered by `ignore` and `nucleo-matcher`, with fuzzy/glob matching, inline relative parent-path context, `.gitignore` filtering toggle, **Show in containing folder** context-menu navigation, and instant `Esc` restoration to the original directory.
+  - Added mainstream **Remote Move** (`Ctrl+X` / `Ctrl+V` and context menu) across SFTP (`sftp://`), SMB (`smb://`), and local folders: same-connection/same-share remote moves execute as server-side atomic renames (including replace-on-conflict without round-tripping file bytes), cross-share/cross-server/cross-end moves stage, flush, commit, and then directly unlink the source (never routing remote items to local Trash and never deleting a committed destination if source removal fails), all remote copy/move/upload/download transfers now reuse the interactive conflict dialog (`Skip`, `Rename` / `Keep both`, `Replace`, `Merge`, `Apply to all`), and cut remote items show dimmed rows with scissors badges in List & Grid views, `Esc` cut cancellation, and remote URI entries in the footer clipboard status popover with strict CAS cleanup.
+- **GDS Images**:
+  - Added an interactive **Edit Metadata…** modal dialog (`Ctrl+I`, also accessible from the Inspector Metadata panel and Application Menu) to edit the 7 supported EXIF/PNG fields (`Title`, `Description`, `Artist`, `Copyright`, `0–5` star `Rating`, EXIF `YYYY:MM:DD HH:MM:SS` `Captured` timestamp, and decimal `GPS` coordinates with one-click coordinate clear) alongside desktop `user.xdg.tags` on local files, with inline validation, draft-staged apply semantics, live Inspector summary updates, and bilingual `en-US`/`zh-CN` UI copy.
+  - Added borderless **Fullscreen** toggle (`F11`, exiting cleanly via `F11` or `Esc`) and a built-in **Keyboard Shortcuts** reference page (`F1`, reusing shared `gds::ui::help` components).
+
+### Fixed
+
+- **GDS Files**:
+  - Fixed English singular/plural grammar across file counts, operation summaries, Trash actions, and task labels (e.g., `"Delete permanently (1 item)"`, `"Copied 1 item"`, `"1 task"` instead of `"1 items"` / `"1 tasks"`).
+- **GDS Images & image engine**:
+  - Refused destructive EXIF metadata edits when existing EXIF payloads are malformed, truncated past the 512-entry IFD limit, or exceed the 4 MiB parse budget, while passing raw EXIF TIFF payloads through verbatim on lossless rewrites without metadata edits.
+  - Preserved non-coordinate GPS IFD subtags (`GPSAltitude`, `GPSDateStamp`, `GPSTimeStamp`, `GPSImgDirection`, etc.) when editing or clearing latitude/longitude, while keeping `Clear Metadata` (`StripPrivacy`) full GPS wiping intact.
+  - Preserved embedded XMP blocks across JPEG, PNG, and WebP during lossless saves when no editable metadata fields were modified.
+  - Fixed CLI `--output <PATH>` routing so pressing `Ctrl+S` on a local input file writes to `--output` instead of silently overwriting the input file.
+  - Fixed animated image playback inspector getting stuck on `"Decoding image..."` when animation decoding falls back to a single frame, exceeds memory budgets, or opens an unsupported multi-frame format; fixed oversized SVG `decode_preview` direct rasterization and removed the redundant raster preview retry.
+  - Distinguished window-close unsaved-changes confirmation copy (*"Discard unsaved changes and close?"*) from image-switching confirmation copy (*"Discard unsaved changes and switch image?"*).
+
 ## [0.0.8] - 2026-12-13
 
 ### Added

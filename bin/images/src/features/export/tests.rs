@@ -774,3 +774,93 @@ fn interactive_export_honors_staged_privacy_clear_and_full_exif_strip() {
     assert!(stripped_bundle.editable.description.is_none());
     assert!(stripped_bundle.exif.camera_make.is_none());
 }
+
+#[test]
+fn direct_save_target_prioritizes_cli_output_over_local_source_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_path = dir.path().join("input.png");
+    let out_path = dir.path().join("output.jpg");
+    let (mut doc, _meta) = local_png_doc(&src_path, Vec::new());
+
+    // Without `--output`, local encodable file saves back to itself.
+    assert_eq!(
+        super::resolve_direct_save_target(&doc, None),
+        Some(src_path.clone())
+    );
+
+    // With `--output`, `Ctrl+S` targets `--output` instead of overwriting the local input file.
+    assert_eq!(
+        super::resolve_direct_save_target(&doc, Some(&out_path)),
+        Some(out_path.clone())
+    );
+
+    // Even when the opened local file is a read-only format (e.g., SVG), `--output out.png`
+    // resolves directly to the encodable output path.
+    doc.decoded.format = Format::Svg;
+    assert_eq!(super::resolve_direct_save_target(&doc, None), None);
+    assert_eq!(
+        super::resolve_direct_save_target(&doc, Some(&out_path)),
+        Some(out_path.clone())
+    );
+
+    // A non-encodable `--output` extension (e.g., `.gif`) falls back to the export dialog.
+    let gif_out = dir.path().join("unsupported.gif");
+    assert_eq!(
+        super::resolve_direct_save_target(&doc, Some(&gif_out)),
+        None
+    );
+
+    // Memory documents also honor `--output`.
+    let mem_doc = doc_with_red_square(8, 8);
+    assert_eq!(super::resolve_direct_save_target(&mem_doc, None), None);
+    assert_eq!(
+        super::resolve_direct_save_target(&mem_doc, Some(&out_path)),
+        Some(out_path)
+    );
+}
+
+#[test]
+fn lossless_save_without_metadata_edits_preserves_png_xmp_chunk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("with_xmp.png");
+    let (mut doc, meta) = local_png_doc(&path, Vec::new());
+
+    // Inject an `XML:com.adobe.xmp` iTXt chunk into `source_bytes` right before IEND.
+    let xmp_data = b"XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta>KEEP_ON_UNEDITED_SAVE</x:xmpmeta>";
+    let mut chunk = Vec::with_capacity(12 + xmp_data.len());
+    chunk.extend_from_slice(&(xmp_data.len() as u32).to_be_bytes());
+    chunk.extend_from_slice(b"iTXt");
+    chunk.extend_from_slice(xmp_data);
+    chunk.extend_from_slice(&crc32fast::hash(&chunk[4..]).to_be_bytes());
+    let src = doc.decoded.source_bytes.as_ref();
+    let iend = src.len() - 12;
+    let mut with_xmp = Vec::with_capacity(src.len() + chunk.len());
+    with_xmp.extend_from_slice(&src[..iend]);
+    with_xmp.extend_from_slice(&chunk);
+    with_xmp.extend_from_slice(&src[iend..]);
+    fs::write(&path, &with_xmp).expect("write png with xmp");
+    doc.decoded.source_bytes = Arc::from(with_xmp);
+    if let Origin::LocalFile { stamp, .. } = &mut doc.decoded.origin {
+        *stamp = FileStamp::capture(&path).ok();
+    }
+
+    let plan = build_save_plan(
+        path.clone(),
+        SaveMode::Overwrite { expected: None },
+        &doc,
+        &meta,
+        &Preferences::default(),
+    );
+    assert!(matches!(
+        plan,
+        SavePlan::LosslessMetadataRewrite { edits: None, .. }
+    ));
+    let outcome = execute_save_blocking(plan).expect("lossless save");
+    assert!(
+        outcome
+            .source_bytes
+            .windows(b"KEEP_ON_UNEDITED_SAVE".len())
+            .any(|w| w == b"KEEP_ON_UNEDITED_SAVE"),
+        "XMP must remain intact when saving without editable metadata changes"
+    );
+}

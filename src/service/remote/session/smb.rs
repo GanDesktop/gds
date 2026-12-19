@@ -330,6 +330,26 @@ impl Client {
     }
 
     pub(super) async fn rename(&self, from: &Address, to: &Address) -> Result<(), Error> {
+        self.rename_with_mode(from, to, false).await
+    }
+
+    pub(super) async fn rename_replace(&self, from: &Address, to: &Address) -> Result<(), Error> {
+        if let Ok(existing) = self.stat(to).await
+            && existing.kind == EntryKind::Directory
+        {
+            return Err(Error::Unsupported(
+                "cannot replace an existing remote directory with a file",
+            ));
+        }
+        self.rename_with_mode(from, to, true).await
+    }
+
+    async fn rename_with_mode(
+        &self,
+        from: &Address,
+        to: &Address,
+        replace_if_exists: bool,
+    ) -> Result<(), Error> {
         let from_target = self.parse_unc(from)?;
         let to_target = self.parse_unc(to)?;
         if from_target.share != to_target.share {
@@ -348,7 +368,7 @@ impl Client {
             .await?;
         let result = Self::handle(&opened.resource)
             .set_info(FileRenameInformation {
-                replace_if_exists: false.into(),
+                replace_if_exists: replace_if_exists.into(),
                 root_directory: 0,
                 file_name: to_target.unc.path().unwrap_or_default().into(),
             })

@@ -1,13 +1,26 @@
 .gds-files-filter-wrap.gds-files-filter-wrap {
     display: flex;
-    width: 200px;
-    min-width: 96px;
+    align-items: center;
+    gap: 4px;
+    width: 236px;
+    min-width: 124px;
     flex-shrink: 1;
 }
 
 .gds-files-filter-field.gds-files-filter-field {
-    width: 100%;
+    flex: 1 1 0px;
     min-width: 0px;
+}
+
+.gds-files-recursive-toggle.gds-files-recursive-toggle {
+    flex: none;
+}
+
+.gds-files-search-notice__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
 }
 
 .gds-files-micro-filter.gds-files-micro-filter {
@@ -31,15 +44,17 @@
 
 .gds-files-micro-filter-input-wrap.gds-files-micro-filter-input-wrap {
     display: flex;
-    width: 184px;
-    min-width: 88px;
-    max-width: 220px;
+    align-items: center;
+    gap: 4px;
+    width: 212px;
+    min-width: 112px;
+    max-width: 256px;
     flex: 0 1 auto;
     transition: width var(--gds-motion-normal, 160ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
 }
 
 .gds-input-field.gds-input-field.gds-files-micro-filter-field {
-    width: 100%;
+    flex: 1 1 0px;
     min-width: 0px;
     height: 24px;
     min-height: 24px;

@@ -10,7 +10,7 @@ use super::super::{
     projection::Rows,
     state::{
         context::Context,
-        model::{Contents, Row, RowKey, TRASH_TASK_KEY},
+        model::{Contents, Row, RowKey, TRASH_TASK_KEY, remote_task_key},
     },
 };
 use super::{
@@ -229,19 +229,44 @@ impl Dispatch<'_> {
     }
 
     pub(in crate::pages::workspace) fn paste(&self) {
+        enum PasteDestination {
+            Local(PathBuf),
+            Remote {
+                tab_id: u64,
+                address: gds::service::remote::Address,
+                session: gds::service::remote::Session,
+            },
+        }
         if self.0.is_files_task_busy_untracked() {
             return;
         }
         let destination = self.0.read_untracked(|state| {
             let tab = state.tab();
-            if !matches!(tab.contents, Contents::Directory) {
-                return None;
+            match &tab.contents {
+                Contents::Directory => tab
+                    .navigation
+                    .path()
+                    .map(|path| PasteDestination::Local(path.to_path_buf())),
+                Contents::Remote { listing, session } => Some(PasteDestination::Remote {
+                    tab_id: tab.id,
+                    address: listing.address.clone(),
+                    session: session.clone(),
+                }),
+                _ => None,
             }
-            tab.navigation.path().map(Path::to_path_buf)
         });
         let Some(destination) = destination else {
             return;
         };
+        if let PasteDestination::Remote { tab_id, .. } = &destination
+            && self
+                .0
+                .is_background_task_busy_untracked(&remote_task_key(*tab_id))
+        {
+            self.0
+                .report_notice(crate::shared::i18n::text_untracked("remote-task-running"));
+            return;
+        }
         let clipboard = self.0.services().clipboard.clone();
         let weak = self.0.downgrade();
         self.0.services().owner.with(|| {
@@ -250,15 +275,37 @@ impl Dispatch<'_> {
                 let Some(ctx) = weak.upgrade() else {
                     return;
                 };
-                match payload {
-                    Ok(Payload::Empty) => {}
-                    Ok(Payload::Uris { mode, uris }) => {
-                        RemoteOps(&ctx).paste_uri_payload(uris, destination, mode);
+                match (destination, payload) {
+                    (_, Ok(Payload::Empty)) => {}
+                    (PasteDestination::Local(dest), Ok(Payload::Uris(uri_snap))) => {
+                        RemoteOps(&ctx).paste_uri_payload_to_local(uri_snap, dest);
                     }
-                    Ok(Payload::Local(snapshot)) => {
-                        PasteOps(&ctx).start_local_paste(destination, snapshot);
+                    (PasteDestination::Local(dest), Ok(Payload::Local(snapshot))) => {
+                        PasteOps(&ctx).start_local_paste(dest, snapshot);
                     }
-                    Err(error) => ctx.report_notice(error.to_string()),
+                    (
+                        PasteDestination::Remote {
+                            tab_id,
+                            address,
+                            session,
+                        },
+                        Ok(Payload::Local(snapshot)),
+                    ) => {
+                        RemoteOps(&ctx)
+                            .paste_local_payload_to_remote(snapshot, tab_id, address, session);
+                    }
+                    (
+                        PasteDestination::Remote {
+                            tab_id,
+                            address,
+                            session,
+                        },
+                        Ok(Payload::Uris(uri_snap)),
+                    ) => {
+                        RemoteOps(&ctx)
+                            .paste_uri_payload_to_remote(uri_snap, tab_id, address, session);
+                    }
+                    (_, Err(error)) => ctx.report_notice(error.to_string()),
                 }
             }));
         });

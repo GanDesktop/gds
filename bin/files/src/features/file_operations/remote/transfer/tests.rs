@@ -90,7 +90,12 @@ fn destination_collision_and_cancellation_leave_no_staging_directories() {
         buffer: vec![0; 4096],
     };
     let err = scope
-        .block_on(work.download_to_local(&Resource::Local(src_file), dst_root.path(), "fresh.txt"))
+        .block_on(work.download_to_local(
+            &Resource::Local(src_file),
+            dst_root.path(),
+            "fresh.txt",
+            CollisionPolicy::Fail,
+        ))
         .expect("drive cancelled download")
         .expect_err("cancelled download must fail");
     assert!(matches!(err, Error::Cancelled));
@@ -125,7 +130,13 @@ fn rejected_commit_worker_drops_tempdir_and_cleans_staged_payload() {
         buffer: vec![0; 4096],
     };
     let err = active_scope
-        .block_on(work.commit_local_staging(staging, staged_path, dst_root.path()))
+        .block_on(work.commit_local_staging(
+            staging,
+            staged_path,
+            dst_root.path(),
+            "payload.bin",
+            CollisionPolicy::Fail,
+        ))
         .expect("drive commit")
         .expect_err("rejected commit worker must report task error");
     assert!(matches!(err, Error::Task(_)));
@@ -191,7 +202,12 @@ fn download_into_self_check_does_not_follow_leaf_symlink() {
         buffer: vec![0; 4096],
     };
     let ancestor_err = scope
-        .block_on(work.download_to_local(&Resource::Local(ancestor_link), &dst, "ancestor-link"))
+        .block_on(work.download_to_local(
+            &Resource::Local(ancestor_link),
+            &dst,
+            "ancestor-link",
+            CollisionPolicy::Fail,
+        ))
         .expect("drive ancestor symlink copy")
         .expect_err("symlink copy must be rejected as unsupported");
     assert!(matches!(
@@ -200,7 +216,12 @@ fn download_into_self_check_does_not_follow_leaf_symlink() {
     ));
 
     let dangling_err = scope
-        .block_on(work.download_to_local(&Resource::Local(dangling_link), &dst, "dangling-link"))
+        .block_on(work.download_to_local(
+            &Resource::Local(dangling_link),
+            &dst,
+            "dangling-link",
+            CollisionPolicy::Fail,
+        ))
         .expect("drive dangling symlink copy")
         .expect_err("dangling symlink copy must be rejected as unsupported");
     assert!(matches!(

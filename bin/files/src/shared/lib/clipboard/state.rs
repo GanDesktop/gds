@@ -6,12 +6,13 @@ use std::{
     sync::Arc,
 };
 
-use super::{Error, Mode, Payload, Snapshot};
+use super::{Error, Mode, Payload, Snapshot, UriSnapshot};
 
 /// Structured capabilities decoded from a platform clipboard MIME offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OfferContents {
     pub(super) snapshot: Option<Arc<Snapshot>>,
+    pub(super) uri_snapshot: Option<Arc<UriSnapshot>>,
     pub(super) remote_copy: bool,
     pub(super) portal_transfer: bool,
 }
@@ -26,6 +27,7 @@ impl OfferContents {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OfferProbe {
     pub(super) snapshot: Option<Snapshot>,
+    pub(super) uri_snapshot: Option<UriSnapshot>,
     pub(super) remote_copy: bool,
     pub(super) portal_transfer: bool,
 }
@@ -41,14 +43,16 @@ impl From<OfferProbe> for ProbedOffer {
     fn from(probe: OfferProbe) -> Self {
         let OfferProbe {
             snapshot,
+            uri_snapshot,
             remote_copy,
             portal_transfer,
         } = probe;
-        if snapshot.is_none() && !remote_copy && !portal_transfer {
+        if snapshot.is_none() && uri_snapshot.is_none() && !remote_copy && !portal_transfer {
             Self::Empty
         } else {
             Self::Available(OfferContents {
                 snapshot: snapshot.map(Arc::new),
+                uri_snapshot: uri_snapshot.map(Arc::new),
                 remote_copy,
                 portal_transfer,
             })
@@ -59,7 +63,10 @@ impl From<OfferProbe> for ProbedOffer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FallbackPayload {
     Local(Arc<Snapshot>),
-    Uris { uris: Vec<String>, copyable: bool },
+    Uris {
+        snapshot: Arc<UriSnapshot>,
+        copyable: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,6 +84,7 @@ enum CacheEntry {
 pub(super) struct Cache {
     entry: CacheEntry,
     cut_paths: HashSet<PathBuf>,
+    cut_uris: HashSet<String>,
     generation: u64,
     refreshing: bool,
 }
@@ -92,6 +100,21 @@ impl Cache {
             CacheEntry::Empty
             | CacheEntry::LocalFallback {
                 payload: FallbackPayload::Uris { .. },
+                ..
+            } => None,
+        }
+    }
+
+    pub(super) fn current_uris(&self) -> Option<Arc<UriSnapshot>> {
+        match &self.entry {
+            CacheEntry::Platform(contents) => contents.uri_snapshot.clone(),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { snapshot, .. },
+                ..
+            } => Some(snapshot.clone()),
+            CacheEntry::Empty
+            | CacheEntry::LocalFallback {
+                payload: FallbackPayload::Local(_),
                 ..
             } => None,
         }
@@ -114,6 +137,10 @@ impl Cache {
 
     pub(super) fn is_cut(&self, path: &Path) -> bool {
         self.cut_paths.contains(path)
+    }
+
+    pub(super) fn is_cut_uri(&self, uri: &str) -> bool {
+        self.cut_uris.contains(uri)
     }
 
     pub(super) fn is_local_fallback(&self) -> bool {
@@ -142,36 +169,36 @@ impl Cache {
     pub(super) fn fallback_payload(&self) -> Payload {
         match &self.entry {
             CacheEntry::Empty => Payload::Empty,
-            CacheEntry::Platform(contents) => match &contents.snapshot {
-                Some(snapshot) => Payload::Local((**snapshot).clone()),
-                None => Payload::Empty,
+            CacheEntry::Platform(contents) => match (&contents.snapshot, &contents.uri_snapshot) {
+                (Some(snapshot), _) => Payload::Local((**snapshot).clone()),
+                (None, Some(uri_snapshot)) => Payload::Uris((**uri_snapshot).clone()),
+                (None, None) => Payload::Empty,
             },
             CacheEntry::LocalFallback {
                 payload: FallbackPayload::Local(snapshot),
                 ..
             } => Payload::Local((**snapshot).clone()),
             CacheEntry::LocalFallback {
-                payload: FallbackPayload::Uris { uris, .. },
+                payload: FallbackPayload::Uris { snapshot, .. },
                 ..
-            } => Payload::Uris {
-                mode: Mode::Copy,
-                uris: uris.clone(),
-            },
+            } => Payload::Uris((**snapshot).clone()),
         }
     }
 
     pub(super) fn record_write(&mut self, written: &Snapshot) {
         self.set_entry(CacheEntry::Platform(OfferContents {
             snapshot: Some(Arc::new(written.clone())),
+            uri_snapshot: None,
             remote_copy: false,
             portal_transfer: false,
         }));
     }
 
-    pub(super) fn record_uri_copy(&mut self, copyable: bool) {
+    pub(super) fn record_uri_write(&mut self, written: &UriSnapshot, copyable: bool) {
         if copyable {
             self.set_entry(CacheEntry::Platform(OfferContents {
                 snapshot: None,
+                uri_snapshot: Some(Arc::new(written.clone())),
                 remote_copy: true,
                 portal_transfer: false,
             }));
@@ -191,14 +218,17 @@ impl Cache {
         });
     }
 
-    pub(super) fn record_local_uri_copy(
+    pub(super) fn record_local_uri_write(
         &mut self,
+        written: &UriSnapshot,
         copyable: bool,
-        uris: Vec<String>,
         baseline_revision: Option<u64>,
     ) {
         self.set_entry(CacheEntry::LocalFallback {
-            payload: FallbackPayload::Uris { uris, copyable },
+            payload: FallbackPayload::Uris {
+                snapshot: Arc::new(written.clone()),
+                copyable,
+            },
             baseline_revision,
         });
     }
@@ -219,6 +249,17 @@ impl Cache {
                 payload: FallbackPayload::Local(snapshot),
                 ..
             } if snapshot.mode == Mode::Cut => snapshot.paths.iter().cloned().collect(),
+            _ => HashSet::new(),
+        };
+        self.cut_uris = match &entry {
+            CacheEntry::Platform(OfferContents {
+                uri_snapshot: Some(snapshot),
+                ..
+            })
+            | CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { snapshot, .. },
+                ..
+            } if snapshot.mode == Mode::Cut => snapshot.uris.iter().cloned().collect(),
             _ => HashSet::new(),
         };
         self.entry = entry;
@@ -249,6 +290,38 @@ impl Cache {
                 self.record_local_write(&remaining, baseline);
             } else {
                 self.record_write(&remaining);
+            }
+        }
+    }
+
+    pub(super) fn note_uris_pasted(&mut self, pasted: &UriSnapshot, succeeded: &[String]) {
+        let (current, copyable, fallback_baseline) = match &self.entry {
+            CacheEntry::Platform(OfferContents {
+                uri_snapshot: Some(current),
+                remote_copy,
+                ..
+            }) => (current.clone(), *remote_copy, None),
+            CacheEntry::LocalFallback {
+                payload: FallbackPayload::Uris { snapshot, copyable },
+                baseline_revision,
+            } => (snapshot.clone(), *copyable, Some(*baseline_revision)),
+            _ => return,
+        };
+        if current.mode != Mode::Cut || current.identity != pasted.identity {
+            return;
+        }
+        let completed: HashSet<&str> = succeeded.iter().map(String::as_str).collect();
+        let mut remaining = current.as_ref().clone();
+        remaining
+            .uris
+            .retain(|uri| !completed.contains(uri.as_str()));
+        if remaining.uris.len() != current.uris.len() {
+            if remaining.uris.is_empty() {
+                self.clear();
+            } else if let Some(baseline) = fallback_baseline {
+                self.record_local_uri_write(&remaining, copyable, baseline);
+            } else {
+                self.record_uri_write(&remaining, copyable);
             }
         }
     }

@@ -443,6 +443,7 @@ impl Fields {
                                 value = safe_text_binding(host_sig),
                                 node_ref = host_node,
                                 placeholder = "server.example.com",
+                                a11y:label = i18n::text("remote-host"),
                                 on:key_down = on_host_key,
                             )
                         }
@@ -451,6 +452,7 @@ impl Fields {
                         FormField(label = i18n::text("remote-port")) {
                             Input(
                                 value = safe_text_binding(port_sig),
+                                a11y:label = i18n::text("remote-port"),
                                 on:key_down = on_port_key,
                             )
                         }
@@ -459,6 +461,7 @@ impl Fields {
                 FormField(label = i18n::text(path_label)) {
                     Input(
                         value = safe_text_binding(path_sig),
+                        a11y:label = i18n::text(path_label),
                         on:key_down = on_path_key,
                     )
                 }
@@ -477,6 +480,7 @@ impl Fields {
                                 FormField(label = i18n::text(user_label)) {
                                     Input(
                                         value = safe_text_binding(user_sig),
+                                        a11y:label = i18n::text(user_label),
                                         on:key_down = on_user_key,
                                     )
                                 }
@@ -491,6 +495,7 @@ impl Fields {
                                     FormField(label = i18n::text(user_label)) {
                                         Input(
                                             value = safe_text_binding(user_sig),
+                                            a11y:label = i18n::text(user_label),
                                             on:key_down = on_user_key,
                                         )
                                     }
@@ -498,6 +503,7 @@ impl Fields {
                                         Input(
                                             value = safe_text_binding(password),
                                             secure = true,
+                                            a11y:label = i18n::text("remote-password"),
                                             on:key_down = on_pw_key,
                                         )
                                     }
@@ -515,6 +521,7 @@ impl Fields {
                                     FormField(label = i18n::text(user_label)) {
                                         Input(
                                             value = safe_text_binding(user_sig),
+                                            a11y:label = i18n::text(user_label),
                                             on:key_down = on_user_key,
                                         )
                                     }
@@ -522,6 +529,7 @@ impl Fields {
                                         Input(
                                             value = safe_text_binding(path),
                                             placeholder = "/home/user/.ssh/id_ed25519",
+                                            a11y:label = i18n::text("remote-auth-key"),
                                             on:key_down = on_path_key,
                                         )
                                     }
@@ -529,6 +537,7 @@ impl Fields {
                                         Input(
                                             value = safe_text_binding(passphrase),
                                             secure = true,
+                                            a11y:label = i18n::text("remote-passphrase"),
                                             on:key_down = on_pass_key,
                                         )
                                     }

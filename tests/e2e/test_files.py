@@ -144,7 +144,7 @@ def test_F09_trash_restore_and_permanent_delete(case):
     case.expect_file('disposable.txt', 'recoverable payload')
     case.key('shift+delete')
     case.expect('Cancel', 'button')
-    case.activate('Delete permanently (1 items)', 'button')
+    case.activate('Delete permanently (1 item)', 'button')
     case.expect_file('disposable.txt', exists=False)
     case.expect('disposable.txt', present=False)
     case.expect_empty_trash()
@@ -379,3 +379,230 @@ def test_F25_js_plugins_and_scripts(case):
     case.expect('Hot Reloaded Action', 'menu item')
     case.activate('Hot Reloaded Action', 'menu item')
     case.expect_file('sample.txt.hot', 'hot-ok')
+
+
+def test_F15_recursive_search_and_show_in_containing_folder(case):
+    case.write('top.txt', 'root file\n')
+    case.write('nested/deep/quarterly_report.txt', 'deep payload\n')
+    case.write('nested/deep/sibling.txt', 'sibling payload\n')
+    case.launch('files', case.work)
+    case.expect('top.txt')
+
+    # Ctrl+Shift+F enters recursive search and finds deeply nested matches.
+    case.key('ctrl+shift+f')
+    case.expect_entry()
+    case.type('quarterly')
+    case.expect('quarterly_report.txt')
+    case.expect('top.txt', present=False)
+
+    # Escape exits recursive search and immediately restores the root folder view.
+    case.key('escape')
+    case.expect('top.txt')
+    case.expect('quarterly_report.txt', present=False)
+
+    # Re-run recursive search and jump to the hit's containing folder via context menu.
+    case.key('ctrl+shift+f')
+    case.expect_entry()
+    case.type('quarterly')
+    case.expect('quarterly_report.txt')
+    case.key('enter')
+    case.key('shift+f10')
+    case.activate('Show in containing folder', 'menu item')
+    case.expect('sibling.txt')
+    case.expect('quarterly_report.txt')
+
+
+def test_F16_remote_sftp_move_and_conflict(case):
+    import shlex
+    from driver import command, eventually
+
+    setup_script = """
+import json, os, pwd, shutil, socket, subprocess, sys
+from pathlib import Path
+
+ssh_dir = Path(sys.argv[1]) / 'ssh'
+ssh_dir.mkdir(parents=True, exist_ok=True)
+os.chmod(ssh_dir, 0o700)
+
+sshd = shutil.which('sshd')
+for candidate in ('/usr/sbin/sshd', '/usr/bin/sshd'):
+    if not sshd and Path(candidate).is_file():
+        sshd = candidate
+if not sshd:
+    raise RuntimeError('sshd not found in guest')
+
+host_key = ssh_dir / 'host_ed25519'
+client_key = ssh_dir / 'client_ed25519'
+subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(host_key)], check=True)
+subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(client_key)], check=True)
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.bind(('127.0.0.1', 0))
+port = sock.getsockname()[1]
+sock.close()
+
+config = ssh_dir / 'sshd_config'
+config.write_text(
+    f'Port {port}\\n'
+    'ListenAddress 127.0.0.1\\n'
+    f'HostKey {host_key}\\n'
+    f'PidFile {ssh_dir / "sshd.pid"}\\n'
+    f'AuthorizedKeysFile {client_key}.pub\\n'
+    'StrictModes no\\n'
+    'PubkeyAuthentication yes\\n'
+    'PasswordAuthentication no\\n'
+    'KbdInteractiveAuthentication no\\n'
+    'UsePAM no\\n'
+    'Subsystem sftp internal-sftp\\n'
+)
+user = pwd.getpwuid(os.getuid()).pw_name
+print(json.dumps({
+    'sshd': sshd,
+    'config': str(config),
+    'port': port,
+    'user': user,
+    'client_key': str(client_key),
+}))
+"""
+    info = json.loads(
+        command([*case.desktop.ssh, shlex.join(['python3', '-c', setup_script, case.root])])
+    )
+    sshd_proc = case.desktop.call(
+        'launch',
+        root=case.root,
+        label='ephemeral-sshd',
+        argv=[info['sshd'], '-D', '-e', '-f', info['config']],
+    )
+    case.processes.append(sshd_proc)
+
+    probe_port = (
+        "import socket, sys\n"
+        "s = socket.socket()\n"
+        "try:\n"
+        "  s.settimeout(1)\n"
+        "  s.connect(('127.0.0.1', int(sys.argv[1])))\n"
+        "  print('ready')\n"
+        "except OSError:\n"
+        "  print('wait')\n"
+        "finally:\n"
+        "  s.close()\n"
+    )
+    eventually(
+        lambda: command([*case.desktop.ssh, shlex.join(['python3', '-c', probe_port, str(info['port'])])]).strip(),
+        lambda status: status == 'ready',
+        'ephemeral loopback sshd listening',
+    )
+
+    case.write('remote_src/alpha.txt', 'alpha-payload\n')
+    case.write('remote_src/conflict.txt', 'new-remote-content\n')
+    case.write('remote_dst/conflict.txt', 'old-remote-content\n')
+    case.mkdir('local_dst')
+
+    sftp_base = f"sftp://{info['user']}@127.0.0.1:{info['port']}"
+    sftp_src = sftp_base + case.path('remote_src')
+    sftp_dst = sftp_base + case.path('remote_dst')
+
+    def navigate_uri(uri):
+        case.key('ctrl+l')
+        case.expect_entry()
+        case.key('ctrl+a')
+        case.type(uri)
+        case.key('enter')
+
+    def select_remote(name):
+        case.activate(name, 'label')
+        case.expect_state(name, 'selected')
+
+    def wait_connect_form():
+        dismissed_keyring = False
+
+        def ready():
+            nonlocal dismissed_keyring
+            tree = case.tree()
+            if any(
+                'showing' in n['states'] and n['role'] == 'button' and n['name'] == 'Private key'
+                for n in tree
+            ):
+                return True
+            if not dismissed_keyring and not any(
+                n['role'] == 'frame' and 'active' in n['states'] for n in tree
+            ):
+                # Auto-logged-in GNOME sessions leave the login keyring locked; pressing Escape
+                # dismisses the system unlock prompt so Files opens its native Connect form.
+                case.key('escape')
+                dismissed_keyring = True
+            return False
+
+        eventually(ready, bool, 'Connect to server form (Private key button)', timeout=20)
+
+    case.launch('files', case.path('local_dst'))
+    try:
+        navigate_uri(sftp_src)
+        wait_connect_form()
+        case.activate('Private key', 'button')
+        case.fill_entry('Private key', info['client_key'])
+        remember = [
+            n for n in case.tree()
+            if 'showing' in n['states']
+            and n['role'] == 'check box'
+            and n['name'] == 'Remember credentials in system keyring'
+            and 'checked' in n['states']
+        ]
+        if remember:
+            case.activate('Remember credentials in system keyring', 'check box')
+        case.activate('Connect', 'button')
+        case.activate('Trust this key', 'button')
+
+        case.expect('alpha.txt')
+        case.expect('conflict.txt')
+
+        # 1. Same-server atomic Remote -> Remote move (Ctrl+X / Ctrl+V).
+        select_remote('alpha.txt')
+        case.key('ctrl+x')
+        navigate_uri(sftp_dst)
+        case.expect('conflict.txt')
+        case.key('ctrl+v')
+        case.expect('alpha.txt')
+        case.expect_file('remote_dst/alpha.txt', 'alpha-payload\n')
+        case.expect_file('remote_src/alpha.txt', exists=False)
+
+        # 2. Remote -> Remote move hitting a FileIntoFile conflict -> interactive Replace.
+        case.key('alt+left')
+        case.expect('conflict.txt')
+        select_remote('conflict.txt')
+        case.key('ctrl+x')
+        case.key('alt+right')
+        case.expect('alpha.txt')
+        case.key('ctrl+v')
+        case.expect(role='dialog')
+        case.activate('Replace', 'button')
+        case.expect(role='dialog', present=False)
+        case.expect_file('remote_dst/conflict.txt', 'new-remote-content\n')
+        case.expect_file('remote_src/conflict.txt', exists=False)
+
+        # 3. Cross-end Remote -> Local move (stage, verify, commit, then directly unlink source).
+        select_remote('alpha.txt')
+        case.key('ctrl+x')
+        case.navigate('local_dst')
+        case.expect('local_dst', 'button')
+        case.key('ctrl+v')
+        case.expect('alpha.txt')
+        case.expect_file('local_dst/alpha.txt', 'alpha-payload\n')
+        case.expect_file('remote_dst/alpha.txt', exists=False)
+
+        # 4. Cross-end Local -> Remote move (upload, verify, then directly unlink local source).
+        case.select('local_dst/alpha.txt')
+        case.key('ctrl+x')
+        case.key('alt+left')
+        case.expect('conflict.txt')
+        case.key('ctrl+v')
+        case.expect('alpha.txt')
+        case.expect_file('remote_dst/alpha.txt', 'alpha-payload\n')
+        case.expect_file('local_dst/alpha.txt', exists=False)
+    finally:
+        # Ensure no system keyring unlock dialog stays open if an assertion failed mid-connect.
+        try:
+            if not any(n['role'] == 'frame' and 'active' in n['states'] for n in case.tree()):
+                case.desktop.key('escape')
+        except Exception:
+            pass

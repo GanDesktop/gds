@@ -128,7 +128,6 @@ fn decode_internal(
         check_cancel(cancel)?;
         let metadata = metadata::inspect_svg_tree(&tree, Some(raw_bytes.len() as u64));
         let (src_w, src_h) = (metadata.technical.width, metadata.technical.height);
-        check_dimension_and_byte_limits(src_w, src_h, limits)?;
 
         let (target_w, target_h, downscaled) = match preview_edge {
             Some(edge) if src_w.max(src_h) > edge => {
@@ -137,6 +136,8 @@ fn decode_internal(
             }
             _ => (src_w.max(1), src_h.max(1), false),
         };
+        // SVG rasterizes directly at target dimensions without allocating a full-size buffer.
+        check_dimension_and_byte_limits(target_w, target_h, limits)?;
         let rgba = render_svg_tree(&tree, target_w, target_h)?;
         return Ok(DecodedImage {
             origin: resolved_origin,

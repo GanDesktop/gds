@@ -150,6 +150,7 @@ fn grid_tile_view(ctx: &Context, index: usize, motion: &GridMotion) -> AnyView {
         cursor_sig,
         selection_progress,
         label,
+        relative_parent,
         desc_attrs,
         is_cut,
         ghosted,
@@ -166,7 +167,10 @@ fn grid_tile_view(ctx: &Context, index: usize, motion: &GridMotion) -> AnyView {
     let geometry = Geometry(ctx).grid_geometry_untracked();
     let artwork = Inspection(ctx).tile_artwork(&row, geometry.icon_size, selection_progress);
     let a11y_label = SharedString::from(label.clone());
-    let tile_tooltip = wrap_tokens(&label);
+    let tile_tooltip = match &relative_parent {
+        Some(parent) => wrap_tokens(&format!("{parent}/{label}")),
+        None => wrap_tokens(&label),
+    };
     let tile_pres = motion.present_tile(key, index);
     let tile_width = tile_pres.width;
     let tile_height = tile_pres.height;

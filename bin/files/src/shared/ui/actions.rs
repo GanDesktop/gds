@@ -22,6 +22,7 @@ pub enum Command {
     Parent,
     Refresh,
     Filter,
+    RecursiveSearch,
     Hidden,
     Favorite,
     Open,
@@ -60,7 +61,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::Menu,
         Self::Settings,
         Self::Help,
@@ -78,6 +79,7 @@ impl Command {
         Self::Parent,
         Self::Refresh,
         Self::Filter,
+        Self::RecursiveSearch,
         Self::Hidden,
         Self::Favorite,
         Self::Open,
@@ -135,6 +137,7 @@ impl Command {
             Self::Parent => "parent",
             Self::Refresh => "refresh",
             Self::Filter => "filter",
+            Self::RecursiveSearch => "recursive-search",
             Self::Hidden => "show-hidden",
             Self::Favorite => "favorite-toggle",
             Self::Open => "open",
@@ -201,6 +204,9 @@ impl Command {
             Self::Parent => Shortcut::new(Key::Named(NamedKey::ArrowUp), Modifiers::ALT),
             Self::Refresh => Shortcut::new(Key::character("r"), Modifiers::CONTROL),
             Self::Filter => Shortcut::new(Key::character("f"), Modifiers::CONTROL),
+            Self::RecursiveSearch => {
+                Shortcut::new(Key::character("f"), Modifiers::CONTROL | Modifiers::SHIFT)
+            }
             Self::Hidden => Shortcut::new(Key::character("h"), Modifiers::CONTROL),
             Self::Favorite => Shortcut::new(Key::character("d"), Modifiers::CONTROL),
             Self::Open => Shortcut::new(Key::Named(NamedKey::Enter), Modifiers::NONE),

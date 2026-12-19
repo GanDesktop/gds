@@ -32,23 +32,24 @@ pub(in crate::pages::workspace::ui) fn button(p: Page, c: Command) -> AnyView {
     let cat = w.catalog_version;
     let busy = w.busy;
     let load_state = w.load_state;
-    let settings = w.settings;
+    let subpage = w.subpage;
     let prefs = w.prefs.state();
     let disabled = Signal::derive_local(move || {
         vs.track();
         cat.track();
         busy.track();
         load_state.track();
-        settings.track();
+        subpage.track();
         !p.enabled(c)
     });
     let toggled = match c {
         Command::Filmstrip => Some(Signal::derive_local(move || {
-            let shown = settings.get() || p.filmstrip_available();
+            let current = subpage.get();
+            let shown = current.is_settings() || (!current.is_open() && p.filmstrip_available());
             shown && prefs.with(|s| s.filmstrip_open)
         })),
         Command::Inspector => Some(Signal::derive_local(move || {
-            let shown = !settings.get() && p.inspector_available();
+            let shown = !subpage.get().is_open() && p.inspector_available();
             shown && prefs.with(|s| s.inspector_open)
         })),
         Command::Save => Some(Signal::derive_local(move || {
@@ -112,7 +113,7 @@ pub(super) fn AppMenu(page: Page) -> impl IntoView {
         for group in [
             &[Open, OpenFolder, Paste][..],
             &[Save, SaveAs, Copy],
-            &[Rename, Reveal, OpenWith, Trash],
+            &[EditMetadata, Rename, Reveal, OpenWith, Trash],
         ] {
             if !m.entries.is_empty() {
                 m.separator();
@@ -122,7 +123,9 @@ pub(super) fn AppMenu(page: Page) -> impl IntoView {
             }
         }
         m.separator();
+        push_item(&mut m, Fullscreen);
         push_item(&mut m, Settings);
+        push_item(&mut m, Help);
         if gds::ui::logs::is_enabled() {
             push_item(&mut m, Logs);
         }
@@ -183,7 +186,7 @@ fn RenameInput(page: Page, value: RwSignal<String, LocalStorage>, node: NodeRef)
 pub(super) fn WorkspaceToolbar(page: Page, micro: Signal<bool, LocalStorage>) -> impl IntoView {
     use Command::*;
     let w = page.window();
-    let settings = w.settings;
+    let subpage = w.subpage;
     let inline_edit = w.inline_edit;
     let prefs = w.prefs.state();
     let version = w.version;
@@ -197,24 +200,34 @@ pub(super) fn WorkspaceToolbar(page: Page, micro: Signal<bool, LocalStorage>) ->
     });
     let is_renaming = Memo::new(move |_| matches!(inline_edit.get(), InlineEdit::Rename { .. }));
     move || {
-        if settings.get() {
-            return zgui::view::Either::Left(view! {
-                row(class = "images-toolbar") {
-                    {move || (!micro.get()).then(|| {
-                        view! {
-                            IconButton(
-                                icon = Filmstrip.icon(),
-                                label = Signal::derive_local(move || Filmstrip.label()),
-                                shortcut = Filmstrip.shortcut(),
-                                toggled = Signal::derive_local(move || prefs.with(|s| s.filmstrip_open)),
-                                on:click = move |_| page.action(Filmstrip),
-                            )
-                        }
-                        .into_view()
-                    })}
-                    SubpageToolbarTitle(label = Signal::derive_local(|| gds::i18n::text("settings-title")))
-                }
-            });
+        match subpage.get() {
+            Subpage::Settings => {
+                return zgui::view::Either::Left(AnyView::new(view! {
+                    row(class = "images-toolbar") {
+                        {move || (!micro.get()).then(|| {
+                            view! {
+                                IconButton(
+                                    icon = Filmstrip.icon(),
+                                    label = Signal::derive_local(move || Filmstrip.label()),
+                                    shortcut = Filmstrip.shortcut(),
+                                    toggled = Signal::derive_local(move || prefs.with(|s| s.filmstrip_open)),
+                                    on:click = move |_| page.action(Filmstrip),
+                                )
+                            }
+                            .into_view()
+                        })}
+                        SubpageToolbarTitle(label = Signal::derive_local(|| gds::i18n::text("settings-title")))
+                    }
+                }));
+            }
+            Subpage::Help => {
+                return zgui::view::Either::Left(AnyView::new(view! {
+                    row(class = "images-toolbar") {
+                        SubpageToolbarTitle(label = Signal::derive_local(|| gds::i18n::text("help-title")))
+                    }
+                }));
+            }
+            Subpage::None => {}
         }
         let title = move || {
             if is_renaming.get()
