@@ -781,14 +781,24 @@ impl Keyboard<'_> {
             }
             Key::Named(NamedKey::Enter) => {
                 ctx.focus_content();
-                let should_select_first = ctx.read_untracked(|state| {
+                let target_index = ctx.read_untracked(|state| {
                     let tab = state.tab();
-                    !tab.rows.is_empty() && tab.navigation.view().selection.is_empty()
+                    if tab.rows.is_empty() || !tab.navigation.view().selection.is_empty() {
+                        return None;
+                    }
+                    let first_match = tab.search.as_ref().and_then(|session| {
+                        (0..tab.rows.len()).find(|idx| {
+                            !session
+                                .tree_row(*idx)
+                                .is_some_and(SearchTreeRowMeta::is_container)
+                        })
+                    });
+                    Some(first_match.unwrap_or(0))
                 });
-                if should_select_first {
-                    self.select_row(0, Modifiers::NONE);
+                if let Some(index) = target_index {
+                    self.select_row(index, Modifiers::NONE);
                     ctx.focus().list_focus_visible.set(true);
-                    Rows(ctx).scroll_row_into_view(0);
+                    Rows(ctx).scroll_row_into_view(index);
                 }
                 true
             }

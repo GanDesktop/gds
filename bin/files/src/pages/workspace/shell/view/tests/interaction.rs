@@ -1870,6 +1870,29 @@ fn recursive_search_projects_compact_tree_supports_folding_safe_select_all_and_s
             assert_eq!(session.relative_parent(&nested_file), Some("src/deep"));
         });
 
+        // Pressing Enter from the search entry selects the first matched item rather than
+        // a pure ancestor container shell.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(
+                zgui::vocab::NamedKey::Enter,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::Enter),
+            ),
+            Modifiers::NONE,
+        );
+        harness.settle(4);
+        assert_eq!(
+            browser.read_untracked(|state| {
+                state
+                    .tab()
+                    .selected()
+                    .into_iter()
+                    .filter_map(|row| row.path().map(ToOwned::to_owned))
+                    .collect::<Vec<_>>()
+            }),
+            vec![nested_file.clone()]
+        );
+
         // Ctrl+A in recursive search selects only matched items and skips pure container shells.
         browser.focus_content();
         harness.settle(4);
