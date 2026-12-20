@@ -3598,7 +3598,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.54.0",
 ]
 
 [[package]]
@@ -4017,7 +4017,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -7098,7 +7098,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
  "heck",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "log",
  "multimap",
  "petgraph",
@@ -7119,7 +7119,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9488,7 +9488,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]
@@ -12253,13 +12253,14 @@ dependencies = [
 [[package]]
 name = "zgui"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "web-time",
  "zgui-atlas",
  "zgui-bits",
  "zgui-canvas",
  "zgui-custom",
+ "zgui-dylib",
  "zgui-elements",
  "zgui-geom",
  "zgui-layout",
@@ -12286,7 +12287,7 @@ dependencies = [
 [[package]]
 name = "zgui-a11y"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "zgui-bits",
@@ -12302,7 +12303,7 @@ dependencies = [
 [[package]]
 name = "zgui-anim"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui-bits",
  "zgui-dom",
@@ -12315,12 +12316,12 @@ dependencies = [
 [[package]]
 name = "zgui-arena"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 
 [[package]]
 name = "zgui-atlas"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "etagere",
  "rustc-hash 2.1.3",
@@ -12332,7 +12333,7 @@ dependencies = [
 [[package]]
 name = "zgui-bits"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "bitflags 2.13.2",
  "zgui-geom",
@@ -12341,7 +12342,7 @@ dependencies = [
 [[package]]
 name = "zgui-canvas"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "kurbo",
  "peniko",
@@ -12354,12 +12355,12 @@ dependencies = [
 [[package]]
 name = "zgui-color"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 
 [[package]]
 name = "zgui-css"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "app_units",
  "cssparser",
@@ -12376,7 +12377,7 @@ dependencies = [
 [[package]]
 name = "zgui-custom"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "zgui-elements",
@@ -12391,7 +12392,7 @@ dependencies = [
 [[package]]
 name = "zgui-dom"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
@@ -12407,6 +12408,7 @@ dependencies = [
  "web_atoms",
  "zgui-arena",
  "zgui-bits",
+ "zgui-css",
  "zgui-geom",
  "zgui-interned",
  "zgui-profile",
@@ -12414,9 +12416,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgui-dylib"
+version = "0.1.0"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
+dependencies = [
+ "zgui-atlas",
+ "zgui-bits",
+ "zgui-canvas",
+ "zgui-custom",
+ "zgui-elements",
+ "zgui-geom",
+ "zgui-layout",
+ "zgui-platform",
+ "zgui-platform-wayland",
+ "zgui-platform-web",
+ "zgui-platform-winit",
+ "zgui-reactive",
+ "zgui-render",
+ "zgui-render-vector-vello",
+ "zgui-render-wgpu",
+ "zgui-runtime",
+ "zgui-scene",
+ "zgui-shader",
+ "zgui-text",
+ "zgui-text-parley",
+ "zgui-tokio",
+ "zgui-view",
+ "zgui-vocab",
+ "zgui-wgpu",
+]
+
+[[package]]
 name = "zgui-edit"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui-dom",
  "zgui-geom",
@@ -12427,7 +12460,7 @@ dependencies = [
 [[package]]
 name = "zgui-elements"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "kurbo",
  "zgui-canvas",
@@ -12441,7 +12474,7 @@ dependencies = [
 [[package]]
 name = "zgui-geom"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "bytemuck",
 ]
@@ -12449,7 +12482,7 @@ dependencies = [
 [[package]]
 name = "zgui-image"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -12459,7 +12492,7 @@ dependencies = [
 [[package]]
 name = "zgui-input"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "smallvec",
@@ -12476,7 +12509,7 @@ dependencies = [
 [[package]]
 name = "zgui-interned"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
 ]
@@ -12484,7 +12517,7 @@ dependencies = [
 [[package]]
 name = "zgui-layout"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "cephal",
  "rayon",
@@ -12507,7 +12540,7 @@ dependencies = [
 [[package]]
 name = "zgui-paint"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "smallvec",
@@ -12535,7 +12568,7 @@ dependencies = [
 [[package]]
 name = "zgui-platform"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "raw-window-handle",
@@ -12548,7 +12581,7 @@ dependencies = [
 [[package]]
 name = "zgui-platform-headless"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "web-time",
@@ -12560,7 +12593,7 @@ dependencies = [
 [[package]]
 name = "zgui-platform-wayland"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -12585,7 +12618,7 @@ dependencies = [
 [[package]]
 name = "zgui-platform-web"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "js-sys",
@@ -12603,7 +12636,7 @@ dependencies = [
 [[package]]
 name = "zgui-platform-winit"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -12633,7 +12666,7 @@ dependencies = [
 [[package]]
 name = "zgui-profile"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "tracing",
  "web-time",
@@ -12642,7 +12675,7 @@ dependencies = [
 [[package]]
 name = "zgui-reactive"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "any_spawner",
  "futures",
@@ -12658,7 +12691,7 @@ dependencies = [
 [[package]]
 name = "zgui-render"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "thiserror 2.0.21",
  "web-time",
@@ -12671,7 +12704,7 @@ dependencies = [
 [[package]]
 name = "zgui-render-vector-coverage"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "bytemuck",
  "kurbo",
@@ -12690,7 +12723,7 @@ dependencies = [
 [[package]]
 name = "zgui-render-vector-vello"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "kurbo",
  "peniko",
@@ -12710,7 +12743,7 @@ dependencies = [
 [[package]]
 name = "zgui-render-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "ash",
  "bincode",
@@ -12736,7 +12769,7 @@ dependencies = [
 [[package]]
 name = "zgui-runtime"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
@@ -12773,7 +12806,7 @@ dependencies = [
 [[package]]
 name = "zgui-scene"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "bytemuck",
  "kurbo",
@@ -12792,7 +12825,7 @@ dependencies = [
 [[package]]
 name = "zgui-scroll"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "smallvec",
@@ -12806,7 +12839,7 @@ dependencies = [
 [[package]]
 name = "zgui-shader"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui-geom",
  "zgui-paint",
@@ -12820,7 +12853,7 @@ dependencies = [
 [[package]]
 name = "zgui-shader-macro"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "bincode",
  "naga",
@@ -12833,7 +12866,7 @@ dependencies = [
 [[package]]
 name = "zgui-style"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
@@ -12862,7 +12895,7 @@ dependencies = [
 [[package]]
 name = "zgui-svg"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "kurbo",
  "peniko",
@@ -12875,7 +12908,7 @@ dependencies = [
 [[package]]
 name = "zgui-text"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "kurbo",
@@ -12892,7 +12925,7 @@ dependencies = [
 [[package]]
 name = "zgui-text-parley"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "fontique 0.11.1",
  "kurbo",
@@ -12913,7 +12946,7 @@ dependencies = [
 [[package]]
 name = "zgui-text-style"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "smallvec",
@@ -12927,7 +12960,7 @@ dependencies = [
 [[package]]
 name = "zgui-tokio"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -12938,7 +12971,7 @@ dependencies = [
 [[package]]
 name = "zgui-ui"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui",
  "zgui-ui-icons",
@@ -12949,7 +12982,7 @@ dependencies = [
 [[package]]
 name = "zgui-ui-icons"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui",
 ]
@@ -12957,7 +12990,7 @@ dependencies = [
 [[package]]
 name = "zgui-ui-primitives"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui",
 ]
@@ -12965,7 +12998,7 @@ dependencies = [
 [[package]]
 name = "zgui-ui-tokens"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui",
 ]
@@ -12973,7 +13006,7 @@ dependencies = [
 [[package]]
 name = "zgui-view"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui-geom",
  "zgui-interned",
@@ -12984,7 +13017,7 @@ dependencies = [
 [[package]]
 name = "zgui-view-dom"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "tracing",
@@ -12997,7 +13030,7 @@ dependencies = [
 [[package]]
 name = "zgui-view-macro"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -13007,7 +13040,7 @@ dependencies = [
 [[package]]
 name = "zgui-vocab"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "accesskit",
  "zgui-geom",
@@ -13017,7 +13050,7 @@ dependencies = [
 [[package]]
 name = "zgui-wgpu"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "rustc-hash 2.1.3",
  "tracing",
@@ -13038,7 +13071,7 @@ dependencies = [
 [[package]]
 name = "zgui-wgsl"
 version = "0.1.0"
-source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#c774dd9e4af17148146a4d68e27ab3ebb2393c67"
+source = "git+https://github.com/GanDesktop/zgui?branch=gds-0.1.0#24378db98efa17dac5abbd97c00973dfbcf72ebc"
 dependencies = [
  "zgui-scene",
 ]
