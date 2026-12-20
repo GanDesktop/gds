@@ -2043,3 +2043,217 @@ fn recursive_search_projects_compact_tree_supports_folding_safe_select_all_and_s
         })
         .expect("recursive search GUI test harness");
 }
+
+#[test]
+fn double_clicking_nested_grid_folder_updates_breadcrumbs_without_brush_slot_mismatch() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let pictures = home.join("Pictures");
+    let sucai = pictures.join("素材");
+    let nested = sucai.join("小雨");
+    std::fs::create_dir_all(&nested).expect("create nested grid folders");
+    for idx in 0..8 {
+        std::fs::write(pictures.join(format!("pic-{idx:02}.png")), b"x").expect("write pic");
+    }
+    for idx in 0..16 {
+        std::fs::write(sucai.join(format!("素材图-{idx:02}.png")), b"x").expect("write sucai");
+    }
+    clear_view_probes();
+
+    fn find_a11y_label_center(
+        surface: &zgui_platform_headless::OffscreenSurface,
+        target: &str,
+    ) -> Option<(f64, f64)> {
+        let mut nodes = HashMap::new();
+        let mut root = None;
+        for update in surface.a11y_log() {
+            if let Some(tree) = update.tree {
+                root = Some(tree.root);
+            }
+            for (id, node) in update.nodes {
+                nodes.insert(id, node);
+            }
+        }
+        let root_id = root?;
+        let mut stack = vec![(root_id, 0.0_f64, 0.0_f64)];
+        let mut seen = HashSet::new();
+        while let Some((id, acc_x, acc_y)) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = nodes.get(&id) else {
+                continue;
+            };
+            let (tx, ty) = node.transform().map_or((0.0, 0.0), |aff| {
+                let coeffs = aff.as_coeffs();
+                (coeffs[4], coeffs[5])
+            });
+            let next_x = acc_x + tx;
+            let next_y = acc_y + ty;
+            if node.label() == Some(target)
+                && let Some(rect) = node.bounds()
+            {
+                return Some((
+                    next_x + (rect.x0 + rect.x1) * 0.5,
+                    next_y + (rect.y0 + rect.y1) * 0.5,
+                ));
+            }
+            for &child in node.children().iter().rev() {
+                stack.push((child, next_x, next_y));
+            }
+        }
+        None
+    }
+
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let bg_scope = supervisor.scope();
+    let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
+    let slot_for_view = Rc::clone(&browser_slot);
+    let home_for_view = home.clone();
+    let pictures_for_view = pictures.clone();
+    let sucai_for_view = sucai.clone();
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        let offscreen = harness
+            .platform()
+            .offscreens()
+            .first()
+            .cloned()
+            .expect("offscreen surface");
+        offscreen.set_a11y_listener(true);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(1280.0),
+            DevicePx(800.0),
+        )));
+        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+
+        let browser = browser_slot.borrow().clone().expect("browser constructed");
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "home rows to load",
+            || {
+                browser.read_untracked(|state| {
+                    !state.tab().navigation.is_loading() && !state.tab().rows.is_empty()
+                })
+            },
+        );
+        harness.run_for(Duration::from_millis(200), Duration::from_millis(16));
+
+        // Open `Pictures` first so its active breadcrumb chip establishes the shared foreground
+        // text brush slot, then double-click `素材` mid-selection transition so `Pictures` becomes
+        // muted while the newly mounted `素材` chip joins that active cascade result in one batch.
+        Navigator(&browser).open(Location::from(pictures.clone()));
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "pictures rows to load",
+            || {
+                browser.read_untracked(|state| {
+                    !state.tab().navigation.is_loading()
+                        && state.tab().navigation.location() == &Location::from(pictures.clone())
+                        && !state.tab().rows.is_empty()
+                })
+            },
+        );
+        harness.run_for(Duration::from_millis(300), Duration::from_millis(16));
+
+        let (cx, cy) = find_a11y_label_center(&offscreen, "素材").expect("素材 a11y center");
+        let pos = Point::new(CssPx(cx as f32), CssPx(cy as f32));
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Moved,
+            event: PointerEvent::mouse(pos),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(500)),
+        });
+        harness.run_for(Duration::from_millis(48), Duration::from_millis(16));
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(550)),
+        });
+        harness.advance(Duration::from_millis(16));
+        harness.pump();
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(566)),
+        });
+        harness.run_for(Duration::from_millis(64), Duration::from_millis(16));
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(630)),
+        });
+        harness.advance(Duration::from_millis(16));
+        harness.pump();
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(pos).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::from_origin(Duration::from_millis(646)),
+        });
+        harness.run_for(Duration::from_millis(300), Duration::from_millis(16));
+
+        wait_until(
+            &mut harness,
+            Duration::from_secs(5),
+            "素材 rows to load",
+            || {
+                browser.read_untracked(|state| {
+                    !state.tab().navigation.is_loading()
+                        && state.tab().navigation.location() == &Location::from(sucai.clone())
+                        && state.tab().rows.len() == 17
+                })
+            },
+        );
+        harness.run_for(Duration::from_millis(300), Duration::from_millis(16));
+
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().navigation.location().clone()),
+            Location::from(sucai),
+            "double-clicking nested grid folder must land in target directory cleanly"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_fonts(Fonts::shipped_only())
+        .with_renderer(Box::new(noop_renderer))
+        .with_size(1280.0, 800.0)
+        .run_on(driver, move || {
+            let scope: Scope = bg_scope.clone();
+            let app = crate::entities::file::directory::MimeCatalog::install_fixture(Gds::install(
+                scope.clone(),
+            ));
+            let _ = app.appearance().install_window_sheet();
+            app.i18n()
+                .install_catalog(files_i18n::prepare(Language::Chinese).expect("Chinese catalog"));
+            let _prefs = preferences::Service::install(preferences::Preferences::default(), &scope)
+                .expect("preferences service");
+            let mut places = Places::default();
+            places.set_view_mode(&home_for_view, crate::entities::file::ViewMode::Grid);
+            places.set_view_mode(&pictures_for_view, crate::entities::file::ViewMode::Grid);
+            places.set_view_mode(&sucai_for_view, crate::entities::file::ViewMode::Grid);
+            let browser = Browser::new(
+                Default::default(),
+                LaunchOptions {
+                    places: Ok(places),
+                    start: home_for_view.clone(),
+                    home: home_for_view.clone(),
+                    picker: None,
+                },
+                volumes::Service::with_snapshot(scope, volumes::Snapshot::default()),
+                Rc::new(|_| {}),
+            );
+            *slot_for_view.borrow_mut() = Some(browser.clone());
+            browser.view()
+        })
+        .expect("nested grid folder navigation harness");
+}
