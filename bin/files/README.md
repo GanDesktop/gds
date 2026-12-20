@@ -13,7 +13,7 @@ Native file manager and desktop file picker built with `zgui`.
 
 | Area | Current capabilities |
 | --- | --- |
-| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`) and streaming recursive subfolder search (`Ctrl+Shift+F`, `.gitignore`-aware with inline relative paths), live directory watching that preserves selection and scroll position. |
+| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`) and streaming recursive subfolder search (`Ctrl+Shift+F`, with continuous scope switching and a path-compressed compact folder tree), live directory watching that preserves selection and scroll position. |
 | **Navigation & tabs** | Vertical tab list, pinned tabs persisted across launches, per-tab back/forward history (`Alt+Left` / `Alt+Right`), editable breadcrumb/address bar (`Ctrl+L`), quick access, favorites, and recent locations. |
 | **File operations** | Copy, cut, paste, undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), non-destructive paste conflict prompts (never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
 | **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |

@@ -2,20 +2,27 @@
 
 All notable changes to officially released GDS packages (**GDS Files**, **GDS Images**, and **GDS Portal**) are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.0.9] - 2026-12-21
 
 ### Added
 
 - **GDS Files**:
-  - Added streaming **Recursive Subfolder Search** (`Ctrl+Shift+F`, or the subfolder toggle in the filter bar) powered by `ignore` and `nucleo-matcher`, with fuzzy/glob matching, inline relative parent-path context, `.gitignore` filtering toggle, **Show in containing folder** context-menu navigation, and instant `Esc` restoration to the original directory.
+  - Added streaming **Recursive Subfolder Search** (`Ctrl+Shift+F`, or switching scope directly in the filter bar) powered by `ignore` and `nucleo-matcher`, featuring a continuous scope bar with `Folder` / `FolderTree` icon-and-count segmented toggles, fuzzy/glob matching, a path-compressed **Compact Folder Tree** with per-folder and expand/collapse-all folding, `Enter` jump to the first matched item, match-only `Ctrl+A` selection, **Show in containing folder** context-menu navigation, and single-`Esc` restoration to the original directory.
   - Added mainstream **Remote Move** (`Ctrl+X` / `Ctrl+V` and context menu) across SFTP (`sftp://`), SMB (`smb://`), and local folders: same-connection/same-share remote moves execute as server-side atomic renames (including replace-on-conflict without round-tripping file bytes), cross-share/cross-server/cross-end moves stage, flush, commit, and then directly unlink the source (never routing remote items to local Trash and never deleting a committed destination if source removal fails), all remote copy/move/upload/download transfers now reuse the interactive conflict dialog (`Skip`, `Rename` / `Keep both`, `Replace`, `Merge`, `Apply to all`), and cut remote items show dimmed rows with scissors badges in List & Grid views, `Esc` cut cancellation, and remote URI entries in the footer clipboard status popover with strict CAS cleanup.
 - **GDS Images**:
   - Added an interactive **Edit Metadata…** modal dialog (`Ctrl+I`, also accessible from the Inspector Metadata panel and Application Menu) to edit the 7 supported EXIF/PNG fields (`Title`, `Description`, `Artist`, `Copyright`, `0–5` star `Rating`, EXIF `YYYY:MM:DD HH:MM:SS` `Captured` timestamp, and decimal `GPS` coordinates with one-click coordinate clear) alongside desktop `user.xdg.tags` on local files, with inline validation, draft-staged apply semantics, live Inspector summary updates, and bilingual `en-US`/`zh-CN` UI copy.
   - Added borderless **Fullscreen** toggle (`F11`, exiting cleanly via `F11` or `Esc`) and a built-in **Keyboard Shortcuts** reference page (`F1`, reusing shared `gds::ui::help` components).
 
+### Changed
+
+- **Watchers & UI runtime**:
+  - Consolidated filesystem watching across **GDS Files**, **GDS Images**, recycle-bin monitoring, and the Calendar demo onto a single process-wide shared `notify` watcher hub to cut duplicate OS watcher usage.
+  - Upgraded `zgui` (`c774dd9e` → `908c79fc`, syncing upstream `6fabe3ba` including COLR v1 colour glyphs, scroll anchoring, selectable text, overlay scrollbars, and style-sharing improvements alongside parallel/lazy wgpu pipeline compilation, hybrid-GPU preference, and native Wayland drag-and-drop).
+
 ### Fixed
 
-- **GDS Files**:
+- **GDS Files & UI runtime**:
+  - Fixed a `zgui` text brush slot race when newly mounted elements adopted a shared cascade result in the same restyle batch that re-coloured the slot's existing owners (preventing wrong text colours and breadcrumb navigation brush-slot assertion failures).
   - Fixed English singular/plural grammar across file counts, operation summaries, Trash actions, and task labels (e.g., `"Delete permanently (1 item)"`, `"Copied 1 item"`, `"1 task"` instead of `"1 items"` / `"1 tasks"`).
 - **GDS Images & image engine**:
   - Refused destructive EXIF metadata edits when existing EXIF payloads are malformed, truncated past the 512-entry IFD limit, or exceed the 4 MiB parse budget, while passing raw EXIF TIFF payloads through verbatim on lossless rewrites without metadata edits.
@@ -197,6 +204,7 @@ All notable changes to officially released GDS packages (**GDS Files**, **GDS Im
   - Shared visual language supporting System (DMS, KDE Plasma, GNOME) and 6 built-in light/dark palettes, configurable surface opacity, rounded corners, interface motion controls, and English / Simplified Chinese localization.
   - Native packaging for Nix / NixOS, Fedora RPM, Debian / Ubuntu DEB, and Arch Linux.
 
+[0.0.9]: https://github.com/GanDesktop/gds/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/GanDesktop/gds/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/GanDesktop/gds/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/GanDesktop/gds/compare/v0.0.5...v0.0.6
