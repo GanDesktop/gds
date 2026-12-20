@@ -1763,25 +1763,26 @@ fn context_menu_copy_path_retains_position_during_exit_animation() {
 }
 
 #[test]
-fn recursive_search_streams_nested_hits_respects_gitignore_and_restores_on_escape() {
+fn recursive_search_projects_compact_tree_supports_folding_safe_select_all_and_scope_switching() {
+    use crate::entities::file::ViewMode;
     use crate::pages::workspace::navigation::Navigator;
     use crate::pages::workspace::state::model::SearchStatus;
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("workspace");
     let nested = root.join("src/deep");
-    let ignored = root.join("target/debug");
+    let other = root.join("target/debug");
     std::fs::create_dir_all(&nested).expect("create nested");
-    std::fs::create_dir_all(&ignored).expect("create ignored");
-    std::fs::write(root.join(".gitignore"), b"target/\n").expect("write .gitignore");
+    std::fs::create_dir_all(&other).expect("create other");
     std::fs::write(root.join("top.txt"), b"top").expect("write top");
     std::fs::write(nested.join("needle_report.txt"), b"deep").expect("write nested needle");
-    std::fs::write(ignored.join("needle_build.txt"), b"ignored").expect("write ignored needle");
+    std::fs::write(other.join("needle_build.txt"), b"other").expect("write other needle");
 
     let supervisor = Supervisor::new(false).expect("tokio supervisor");
     let bg_scope = supervisor.scope();
     let start = root.clone();
     let nested_file = nested.join("needle_report.txt");
+    let other_file = other.join("needle_build.txt");
     let browser_slot: Rc<RefCell<Option<Browser>>> = Rc::new(RefCell::new(None));
     let slot_for_view = Rc::clone(&browser_slot);
     let slot_for_driver = Rc::clone(&browser_slot);
@@ -1811,7 +1812,16 @@ fn recursive_search_streams_nested_hits_respects_gitignore_and_restores_on_escap
         );
         let initial_rows = browser.read_untracked(|state| state.tab().rows.len());
 
-        // Ctrl+Shift+F enables recursive search mode on the active local directory tab.
+        // Set Grid view on the folder before searching to verify recursive search forces tree
+        // presentation without mutating the saved folder view mode.
+        Navigator(&browser).toggle_view();
+        harness.settle(4);
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().mode),
+            ViewMode::Grid
+        );
+
+        // Ctrl+Shift+F enables recursive search mode; empty query stays idle with 0 rows.
         send_key_chord(
             &mut harness,
             KeyEvent::character("F"),
@@ -1819,53 +1829,145 @@ fn recursive_search_streams_nested_hits_respects_gitignore_and_restores_on_escap
         );
         harness.settle(8);
         assert!(browser.inputs().recursive_search.get_untracked());
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 0);
+        // Toggling view mode during recursive search is a no-op so saved Grid mode is untouched.
+        Navigator(&browser).toggle_view();
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().mode),
+            ViewMode::Grid
+        );
 
-        // Typing a query streams matching nested files (both src/deep and target/debug by default).
+        // Typing a query streams nested hits and projects them into a compact folder tree:
+        // [src/deep (container), needle_report.txt, target/debug (container), needle_build.txt]
         Navigator(&browser).filter("needle".to_owned());
         wait_until(
             &mut harness,
             Duration::from_secs(5),
-            "recursive search completion",
+            "recursive search compact tree projection",
             || {
                 browser.read_untracked(|state| {
                     state.tab().search.as_ref().is_some_and(|session| {
-                        session.status == SearchStatus::Done && state.tab().rows.len() == 2
+                        session.status == SearchStatus::Done
+                            && session.matched_count == 2
+                            && state.tab().rows.len() == 4
                     })
                 })
             },
         );
-        let rel_parent = browser.read_untracked(|state| {
+        browser.read_untracked(|state| {
+            let tab = state.tab();
+            let session = tab.search.as_ref().expect("active search");
+            assert_eq!(session.matched_count, 2);
+            assert_eq!(session.tree_rows.len(), 4);
+            assert_eq!(session.tree_rows[0].container_label(), Some("src/deep"));
+            assert_eq!(session.tree_rows[0].depth, 0);
+            assert_eq!(session.tree_rows[0].descendant_hits(), 1);
+            assert_eq!(tab.rows[1].label(), "needle_report.txt");
+            assert_eq!(session.tree_rows[1].depth, 1);
+            assert_eq!(session.tree_rows[1].parent_index, Some(0));
+            assert_eq!(session.tree_rows[2].container_label(), Some("target/debug"));
+            assert_eq!(tab.rows[3].label(), "needle_build.txt");
+            assert_eq!(session.relative_parent(&nested_file), Some("src/deep"));
+        });
+
+        // Ctrl+A in recursive search selects only matched items and skips pure container shells.
+        browser.focus_content();
+        harness.settle(4);
+        send_key_chord(&mut harness, KeyEvent::character("a"), Modifiers::CONTROL);
+        harness.settle(4);
+        let selected_paths = browser.read_untracked(|state| {
             state
                 .tab()
-                .search
-                .as_ref()
-                .and_then(|session| session.relative_parent(&nested_file))
-                .map(str::to_owned)
+                .selected()
+                .into_iter()
+                .filter_map(|row| row.path().map(ToOwned::to_owned))
+                .collect::<Vec<_>>()
         });
-        assert_eq!(rel_parent.as_deref(), Some("src/deep"));
+        assert_eq!(selected_paths, vec![nested_file.clone(), other_file]);
 
-        // Toggling respect .gitignore narrows results immediately to exclude target/.
-        Navigator(&browser).toggle_search_gitignore();
-        wait_until(
+        // Keyboard tree navigation: ArrowLeft from child jumps to parent container;
+        // ArrowLeft on expanded container collapses it; ArrowRight expands it again.
+        crate::pages::workspace::shell::keyboard::Keyboard(&browser).select_row(1, Modifiers::NONE);
+        browser.focus_content();
+        harness.settle(4);
+        send_key_chord(
             &mut harness,
-            Duration::from_secs(5),
-            "gitignore-filtered recursive search completion",
-            || {
-                browser.read_untracked(|state| {
-                    state.tab().search.as_ref().is_some_and(|session| {
-                        session.respect_gitignore
-                            && session.status == SearchStatus::Done
-                            && state.tab().rows.len() == 1
-                    })
-                })
-            },
+            KeyEvent::named(
+                zgui::vocab::NamedKey::ArrowLeft,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::ArrowLeft),
+            ),
+            Modifiers::NONE,
         );
+        harness.settle(4);
         assert_eq!(
-            browser.read_untracked(|state| state.tab().rows[0].label()),
-            "needle_report.txt"
+            browser.read_untracked(|state| state.tab().selected()[0].path().map(ToOwned::to_owned)),
+            Some(nested.clone())
         );
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(
+                zgui::vocab::NamedKey::ArrowLeft,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::ArrowLeft),
+            ),
+            Modifiers::NONE,
+        );
+        harness.settle(4);
+        browser.read_untracked(|state| {
+            let tab = state.tab();
+            let session = tab.search.as_ref().expect("active search");
+            assert_eq!(tab.rows.len(), 3);
+            assert!(session.tree_rows[0].collapsed);
+            assert_eq!(session.matched_count, 2);
+        });
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(
+                zgui::vocab::NamedKey::ArrowRight,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::ArrowRight),
+            ),
+            Modifiers::NONE,
+        );
+        harness.settle(4);
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 4);
 
-        // Pressing Escape exits recursive search, clears query, and instantly restores original rows.
+        // Collapse-all and expand-all operate across every foldable branch.
+        Navigator(&browser).collapse_all_search_tree();
+        harness.settle(4);
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 2);
+        Navigator(&browser).expand_all_search_tree();
+        harness.settle(4);
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 4);
+
+        // Switching scope back via Ctrl+F preserves the filter query, restores current-folder scope
+        // (and Grid view), AND retains the cached subfolder match count for the same query.
+        send_key_chord(&mut harness, KeyEvent::character("f"), Modifiers::CONTROL);
+        harness.settle(6);
+        assert!(!browser.inputs().recursive_search.get_untracked());
+        assert_eq!(browser.inputs().filter.get_untracked(), "needle");
+        browser.read_untracked(|state| {
+            let tab = state.tab();
+            assert!(!tab.is_recursive_search_active());
+            assert_eq!(
+                tab.search
+                    .as_ref()
+                    .and_then(|session| session.count_for(&root, "needle")),
+                Some(2),
+                "cached subfolder hit count must remain available while viewing current-folder scope"
+            );
+            assert_eq!(tab.mode, ViewMode::Grid);
+        });
+
+        // Re-activating recursive search for the same query immediately restores the cached tree.
+        send_key_chord(
+            &mut harness,
+            KeyEvent::character("F"),
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        );
+        harness.settle(6);
+        assert!(browser.inputs().recursive_search.get_untracked());
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 4);
+
+        // A single Escape exits recursive search, clears query, blurs filter, and restores rows.
         send_key_chord(
             &mut harness,
             KeyEvent::named(
@@ -1876,8 +1978,31 @@ fn recursive_search_streams_nested_hits_respects_gitignore_and_restores_on_escap
         );
         harness.settle(8);
         assert!(!browser.inputs().recursive_search.get_untracked());
+        assert!(!browser.inputs().filter_focused.get_untracked());
         assert!(browser.inputs().filter.get_untracked().is_empty());
         assert!(browser.read_untracked(|state| state.tab().search.is_none()));
+        assert_eq!(
+            browser.read_untracked(|state| state.tab().rows.len()),
+            initial_rows
+        );
+
+        // In current-folder filter mode too, a single Escape clears the filter and exits cleanly.
+        send_key_chord(&mut harness, KeyEvent::character("f"), Modifiers::CONTROL);
+        harness.settle(4);
+        Navigator(&browser).filter("top".to_owned());
+        harness.settle(4);
+        assert_eq!(browser.read_untracked(|state| state.tab().rows.len()), 1);
+        send_key_chord(
+            &mut harness,
+            KeyEvent::named(
+                zgui::vocab::NamedKey::Escape,
+                zgui::vocab::PhysicalKey::Code(zgui::vocab::KeyCode::Escape),
+            ),
+            Modifiers::NONE,
+        );
+        harness.settle(6);
+        assert!(browser.inputs().filter.get_untracked().is_empty());
+        assert!(!browser.inputs().filter_focused.get_untracked());
         assert_eq!(
             browser.read_untracked(|state| state.tab().rows.len()),
             initial_rows

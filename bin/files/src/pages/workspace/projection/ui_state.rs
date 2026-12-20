@@ -71,6 +71,7 @@ impl UiState<'_> {
         if !self.filter_available_untracked() {
             return;
         }
+        self.0.inputs().filter_focused.set(true);
         if Geometry(self.0).height_tier_untracked() == HeightTier::Micro {
             self.0.inputs().footer_filter_open.set(true);
         }

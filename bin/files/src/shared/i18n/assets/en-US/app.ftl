@@ -400,13 +400,20 @@ tags-delete-title = Delete tag?
 recursive-search = Search subfolders
 search-placeholder = Search folder and subfolders…
 search-local-only = Recursive search is only available in local folders.
-search-respect-gitignore = Respect .gitignore
+search-scope-group = Search scope
+search-scope-current = This folder only
+search-scope-subfolders = Include subfolders
+search-scanning-compact = Scanning… { $scanned }
+search-stop = Stop
+search-expand-all = Expand all
+search-collapse-all = Collapse all
+search-expand-dir = Expand folder
+search-collapse-dir = Collapse folder
 search-exit = Exit search
+search-idle-prompt = Type to search this folder and subfolders
+search-loading = Searching subfolders…
+search-in-subfolders-action = Search in subfolders
 search-empty = No matching items in subfolders
-search-scanning = { $matched ->
-    [one] Searching subfolders… scanned { $scanned } · { $matched } match
-   *[other] Searching subfolders… scanned { $scanned } · { $matched } matches
-    }
 search-summary = { $matched ->
     [one] { $matched } match in subfolders (scanned { $scanned })
    *[other] { $matched } matches in subfolders (scanned { $scanned })

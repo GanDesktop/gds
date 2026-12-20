@@ -33,7 +33,7 @@ use crate::{
         },
         tags,
     },
-    features::file_operations::recycle,
+    features::{file_operations::recycle, search},
     shared::lib::selection::SelectionBacking,
 };
 
@@ -224,37 +224,51 @@ impl Rows<'_> {
             }
             let rows: Vec<Row> = match &tab.contents {
                 Contents::Directory => {
-                    if let Some(search) = tab
-                        .search
-                        .as_ref()
-                        .filter(|session| session.has_active_query())
+                    if let Some(search) = tab.search.as_mut().filter(|session| session.is_active())
                     {
                         tab.sort_cache = None;
-                        let entries: Vec<directory::Entry> = search
-                            .hits
-                            .iter()
-                            .filter_map(|hit| {
-                                if let Some(projection) = picker_projection.as_ref()
-                                    && !projection.keeps(&hit.entry)
-                                {
-                                    return None;
-                                }
-                                Some(hit.entry.clone())
-                            })
-                            .collect();
-                        if let Some(custom_sort) = search.custom_sort {
-                            let mut indices: Vec<usize> = (0..entries.len()).collect();
-                            custom_sort.sort_indices_with_key(
-                                &entries,
-                                &mut indices,
+                        if search.has_active_query() {
+                            let filtered_hits: Vec<search::SearchHit> = search
+                                .hits
+                                .iter()
+                                .filter(|hit| {
+                                    picker_projection
+                                        .as_ref()
+                                        .is_none_or(|projection| projection.keeps(&hit.entry))
+                                })
+                                .cloned()
+                                .collect();
+                            let effective_sort = search.custom_sort.unwrap_or_default();
+                            let mime = MimeGeneration::current();
+                            let projection = search::build_tree(
+                                &search.root,
+                                &filtered_hits,
+                                &search.collapsed_dirs,
+                                effective_sort,
+                                &mime,
                                 EntryPresentation::detailed_type_sort_key,
                             );
-                            indices
-                                .into_iter()
-                                .map(|idx| Row::File(entries[idx].clone()))
-                                .collect()
+                            let mut rows = Vec::with_capacity(projection.rows.len());
+                            let mut meta = Vec::with_capacity(projection.rows.len());
+                            for tree_row in projection.rows {
+                                meta.push(super::super::state::model::SearchTreeRowMeta {
+                                    path: tree_row.entry.path.clone(),
+                                    depth: tree_row.depth,
+                                    parent_index: tree_row.parent_index,
+                                    kind: tree_row.kind,
+                                    collapsed: tree_row.collapsed,
+                                });
+                                rows.push(Row::File(tree_row.entry));
+                            }
+                            search.apply_tree_projection(
+                                meta,
+                                projection.foldable_dirs,
+                                projection.matched_count,
+                            );
+                            rows
                         } else {
-                            entries.into_iter().map(Row::File).collect()
+                            search.clear_tree_projection();
+                            Vec::new()
                         }
                     } else if let Some(entries) = tab.navigation.directory_entries() {
                         let keep_entry = |entry: &directory::Entry| -> bool {
@@ -512,7 +526,7 @@ impl Rows<'_> {
             (
                 loc.display_address(),
                 tab.navigation.view().filter.clone(),
-                tab.search.is_some(),
+                tab.is_recursive_search_active(),
                 state.places.details_visible(loc),
                 widths,
             )
@@ -619,12 +633,46 @@ impl Rows<'_> {
         true
     }
 
+    /// Count how many direct children of the active local directory match the current filter query,
+    /// independent of whether recursive subfolder search is currently projecting tree rows.
+    pub(in crate::pages::workspace) fn current_folder_filtered_count(&self) -> Option<usize> {
+        self.0.read(|state| {
+            let tab = state.tab();
+            if !matches!(tab.contents, Contents::Directory) {
+                return None;
+            }
+            let entries = tab.navigation.directory_entries()?;
+            let picker_projection = state.picker.as_ref().map(|picker| picker.projection());
+            let filter_lower = tab.navigation.view().filter.trim().to_lowercase();
+            Some(
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        if let Some(projection) = picker_projection.as_ref()
+                            && !projection.keeps(entry)
+                        {
+                            return false;
+                        }
+                        filter_lower.is_empty() || entry.matches_filter(&filter_lower)
+                    })
+                    .count(),
+            )
+        })
+    }
+
     pub(in crate::pages::workspace) fn scroll_row_into_view(&self, index: usize) {
         let geometry = Geometry(self.0);
         let row_h = geometry.row_height_untracked().max(1.0);
         let grid = geometry.grid_geometry_untracked();
         let scale = self.0.focus().list.scale().max(1.0);
-        let mode = self.0.read_untracked(|state| state.tab().mode);
+        let mode = self.0.read_untracked(|state| {
+            let tab = state.tab();
+            if tab.is_recursive_search_active() {
+                ViewMode::List
+            } else {
+                tab.mode
+            }
+        });
         let (item_top, item_bottom) = match mode {
             ViewMode::List => {
                 let top = index as f32 * row_h;
@@ -701,11 +749,10 @@ impl Rows<'_> {
             let tab = state.tab_mut();
             let id = tab.id;
             if let Some(search) = tab
-                .search
-                .as_mut()
+                .active_search_mut()
                 .filter(|session| session.has_active_query())
             {
-                let base = search.custom_sort.unwrap_or(tab.sort);
+                let base = search.custom_sort.unwrap_or_default();
                 search.custom_sort = Some(update_sort(base));
                 return (id, false);
             }
@@ -729,7 +776,9 @@ impl Rows<'_> {
     pub(in crate::pages::workspace) fn configure_columns(&self) {
         if !self.configurable_columns_untracked()
             || self.0.read_untracked(|state| {
-                state.tab().mode == ViewMode::Grid || state.tab().navigation.is_loading()
+                let tab = state.tab();
+                (tab.mode == ViewMode::Grid && !tab.is_recursive_search_active())
+                    || tab.navigation.is_loading()
             })
         {
             return;

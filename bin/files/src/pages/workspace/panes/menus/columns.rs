@@ -195,15 +195,19 @@ fn column_controls(ctx: &Context, sortable: bool, configurable: bool, grid: bool
                     {sort_menu}
                 }
             }))}}
-            {{configurable.then(|| AnyView::new(view! {
-                IconButton(
-                    icon = IconName::Columns3Cog,
-                    label = Signal::derive_local(|| i18n::text("columns-configure")),
-                    disabled = Signal::stored_local(grid),
-                    shortcut = Some(Command::Columns.shortcut()),
-                    on:click = move |_| Rows(&columns_ctx).configure_columns()
-                )
-            }))}}
+            {{configurable.then(|| {
+                let recursive_sig = ctx.inputs().recursive_search;
+                let cols_disabled = Signal::derive_local(move || grid && !recursive_sig.get());
+                AnyView::new(view! {
+                    IconButton(
+                        icon = IconName::Columns3Cog,
+                        label = Signal::derive_local(|| i18n::text("columns-configure")),
+                        disabled = cols_disabled,
+                        shortcut = Some(Command::Columns.shortcut()),
+                        on:click = move |_| Rows(&columns_ctx).configure_columns()
+                    )
+                })
+            })}}
         }
     })
 }
@@ -213,7 +217,13 @@ pub(super) fn sort_entries(ctx: &Context) -> Vec<MenuEntry> {
     if sortable.is_empty() {
         return Vec::new();
     }
-    let current_sort = ctx.read_untracked(|state| state.tab().sort);
+    let current_sort = ctx.read_untracked(|state| {
+        let tab = state.tab();
+        tab.active_search()
+            .filter(|session| session.has_active_query())
+            .map(|session| session.custom_sort.unwrap_or_default())
+            .unwrap_or(tab.sort)
+    });
     let mut entries: Vec<MenuEntry> = sortable
         .into_iter()
         .map(|column| {

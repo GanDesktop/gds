@@ -14,7 +14,9 @@ use std::{
 use gds::app::Gds;
 use gds::appearance::motion::{WORKSPACE_DURATION_MS, ease_out_cubic, use_transition};
 use gds::i18n;
-use gds::ui::button::{ButtonSize, IconButtonProps};
+use gds::ui::button::{
+    ButtonProps as GdsButtonProps, ButtonSize, ButtonVariant as GdsButtonVariant, IconButtonProps,
+};
 use gds::ui::feedback::notifications::{NotificationHostProps, error as notify_error};
 use gds::ui::frame::{FooterProps, FrameProps, ToolbarProps, WorkspaceFrameProps};
 use gds::ui::interaction::{
@@ -171,6 +173,7 @@ fn use_tab_enter_opacity(active_tab_id: Signal<u64, LocalStorage>) -> Signal<f32
 #[derive(Clone, PartialEq)]
 enum FileBody {
     Loading(Location),
+    Searching,
     Empty(&'static str),
     Collection(CollectionBodyState),
     List,
@@ -598,18 +601,25 @@ impl WorkspaceView<'_> {
         action: fn(&Context),
         command: Option<Command>,
         active: Option<Signal<bool, LocalStorage>>,
+        disabled: Option<Signal<bool, LocalStorage>>,
     ) -> AnyView {
         let click_ctx = self.0.clone();
         let shortcut = command.map(Command::shortcut);
         let active_sig = active.unwrap_or_else(|| Signal::stored_local(false));
+        let disabled_sig = disabled.unwrap_or_else(|| Signal::stored_local(false));
 
         AnyView::new(view! {
             IconButton(
                 icon = icon,
                 label = Signal::derive_local(move || i18n::text(label)),
                 active = active_sig,
+                disabled = disabled_sig,
                 shortcut = shortcut,
-                on:click = move |_| action(&click_ctx)
+                on:click = move |_| {
+                    if !disabled_sig.get_untracked() {
+                        action(&click_ctx);
+                    }
+                }
             )
         })
     }
@@ -809,12 +819,14 @@ impl WorkspaceView<'_> {
                             })
                         } else {
                             let hdr_ctx = content_ctx.clone();
+                            let scope_ctx = content_ctx.clone();
                             let notice_ctx = content_ctx.clone();
                             let body_ctx = content_ctx.clone();
                             let height_ctx = content_ctx.clone();
                             let normal_height = Signal::derive_local(move || {
                                 Geometry(&height_ctx).height_tier() == HeightTier::Normal
                             });
+                            let scope_bar = Chrome(&scope_ctx).search_scope_bar();
                             let picker_footer = PickerView(&content_ctx).picker_footer();
                             AnyView::new(view! {
                                 ContentPage {
@@ -838,6 +850,7 @@ impl WorkspaceView<'_> {
                                             }
                                         }}
                                     }
+                                    {scope_bar}
                                     {move || WorkspaceView(&notice_ctx).page_notice()}
                                     PageContent {
                                         {{move || {
@@ -902,7 +915,7 @@ impl WorkspaceView<'_> {
         }) {
             return Some(self.streaming_notice(&location));
         }
-        if let Some(notice) = Chrome(self.0).search_notice() {
+        if let Some(notice) = Chrome(self.0).search_alert_notice() {
             return Some(notice);
         }
         Collections(self.0).collection_notice()
@@ -945,28 +958,24 @@ impl WorkspaceView<'_> {
         }
         self.0.read(|state| {
             let tab = state.tab();
-            let active_search = tab
-                .search
-                .as_ref()
-                .filter(|session| session.has_active_query());
-            if tab.rows.is_empty() {
-                if let Some(search) = active_search {
-                    if search.status == super::super::state::model::SearchStatus::Searching {
-                        if tab.mode == ViewMode::Grid {
-                            FileBody::Grid
-                        } else {
-                            FileBody::List
-                        }
-                    } else {
-                        FileBody::Empty("search-empty")
-                    }
-                } else {
-                    FileBody::Empty(if filter_empty {
-                        "empty-directory"
-                    } else {
-                        "empty-filter"
-                    })
+            if let Some(search) = tab.active_search() {
+                if !search.has_active_query() {
+                    return FileBody::Empty("search-idle-prompt");
                 }
+                if tab.rows.is_empty() {
+                    if search.status == super::super::state::model::SearchStatus::Searching {
+                        return FileBody::Searching;
+                    }
+                    return FileBody::Empty("search-empty");
+                }
+                return FileBody::List;
+            }
+            if tab.rows.is_empty() {
+                FileBody::Empty(if filter_empty {
+                    "empty-directory"
+                } else {
+                    "empty-filter"
+                })
             } else if tab.mode == ViewMode::Grid {
                 FileBody::Grid
             } else {
@@ -979,6 +988,7 @@ impl WorkspaceView<'_> {
         let drag = DragHost(self.0);
         match body {
             FileBody::Loading(location) => self.location_loading(&location),
+            FileBody::Searching => self.search_loading(),
             FileBody::Collection(state) => drag.background_drop_target(state.view(self.0)),
             FileBody::Empty(message) => {
                 let target = self.empty_view(message);
@@ -1020,8 +1030,33 @@ impl WorkspaceView<'_> {
         })
     }
 
+    fn search_loading(&self) -> AnyView {
+        let message = i18n::text("search-loading");
+        AnyView::new(view! {
+            box(class = "gds-files-table-area") {
+                column(class = "gds-files-state-center") {
+                    Spinner(size = 24.0, label = message.clone())
+                    text {{message}}
+                }
+            }
+        })
+    }
+
     fn empty_view(&self, message: &'static str) -> AnyView {
         let focus_visible = self.0.focus().list_focus_visible;
+        let show_recursive_jump =
+            message == "empty-filter" && UiState(self.0).recursive_search_available_untracked();
+        let jump_action = show_recursive_jump.then(|| {
+            let jump_ctx = self.0.clone();
+            AnyView::new(view! {
+                GdsButton(
+                    variant = GdsButtonVariant::Outline,
+                    size = ButtonSize::Sm,
+                    icon = IconName::FolderTree,
+                    on:click = move |_| Navigator(&jump_ctx).activate_recursive_search(),
+                ) {{i18n::text("search-in-subfolders-action")}}
+            })
+        });
         AnyView::new(view! {
             PageTableArea(class = "gds-files-table-area") {
                 column(
@@ -1029,6 +1064,7 @@ impl WorkspaceView<'_> {
                     attr:data-focus-visible = move || focus_visible.get().then(|| "true".to_owned())
                 ) {
                     text {{i18n::text(message)}}
+                    {jump_action}
                 }
             }
         })
@@ -1086,6 +1122,8 @@ impl WorkspaceView<'_> {
                             let hidden =
                                 Signal::derive_local(move || prefs.with(|p| p.files.show_hidden));
                             let details: Signal<bool, LocalStorage> = ctx.chrome().details.into();
+                            let recursive_active: Signal<bool, LocalStorage> =
+                                ctx.inputs().recursive_search.into();
                             let view_host = WorkspaceView(&ctx);
                             let details_button = details_avail.then(|| {
                                 view_host.control(
@@ -1094,6 +1132,7 @@ impl WorkspaceView<'_> {
                                     |c| Inspection(c).toggle_details(),
                                     Some(Command::Details),
                                     Some(details),
+                                    None,
                                 )
                             });
 
@@ -1105,6 +1144,7 @@ impl WorkspaceView<'_> {
                                         |c| Navigator(c).toggle_view(),
                                         Some(Command::ViewMode),
                                         None,
+                                        Some(recursive_active),
                                     )}}
                                     {{view_host.control(
                                         IconName::Star,
@@ -1112,6 +1152,7 @@ impl WorkspaceView<'_> {
                                         |c| Navigator(c).favorite(),
                                         Some(Command::Favorite),
                                         Some(favorite),
+                                        None,
                                     )}}
                                     {{MenuHost(&ctx).column_menu()}}
                                     {{view_host.control(
@@ -1122,6 +1163,7 @@ impl WorkspaceView<'_> {
                                         }),
                                         Some(Command::Hidden),
                                         Some(hidden),
+                                        None,
                                     )}}
                                     {details_button}
                                     {{view_host.control(
@@ -1129,6 +1171,7 @@ impl WorkspaceView<'_> {
                                         "refresh",
                                         |c| Navigator(c).refresh_mime_and_files(),
                                         Some(Command::Refresh),
+                                        None,
                                         None,
                                     )}}
                                 }
@@ -1174,12 +1217,11 @@ impl WorkspaceView<'_> {
                 };
                 return i18n::count("volume-count", count);
             }
-            if let Some(search) = tab
-                .search
-                .as_ref()
-                .filter(|session| session.has_active_query())
-            {
-                let matched = tab.rows.len() as i64;
+            if let Some(search) = tab.active_search() {
+                if !search.has_active_query() {
+                    return i18n::text("recursive-search");
+                }
+                let matched = search.matched_count as i64;
                 return if search.status == super::super::state::model::SearchStatus::Searching {
                     gds::t!("search-footer-scanning", matched = matched)
                 } else {

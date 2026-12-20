@@ -458,10 +458,10 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
                 page_menu_item(
                     ctx,
                     "filter",
-                    IconName::Search,
+                    IconName::ListFilter,
                     Command::Filter,
                     false,
-                    |c| UiState(c).activate_filter(),
+                    |c| Navigator(c).activate_current_folder_filter(),
                 ),
             );
         }
@@ -476,7 +476,12 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         return entries;
     }
 
-    let grid = ctx.read_untracked(|state| state.tab().mode == ViewMode::Grid);
+    let (grid, in_search) = ctx.read_untracked(|state| {
+        (
+            state.tab().mode == ViewMode::Grid,
+            state.tab().is_recursive_search_active(),
+        )
+    });
     let favorite =
         ctx.read_untracked(|state| state.places.is_favorite(state.tab().navigation.location()));
     let columns = Rows(ctx).configurable_columns_untracked();
@@ -489,16 +494,16 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         entries.push(page_menu_item(
             ctx,
             "filter",
-            IconName::Search,
+            IconName::ListFilter,
             Command::Filter,
             false,
-            |c| UiState(c).activate_filter(),
+            |c| Navigator(c).activate_current_folder_filter(),
         ));
         if ui_state.recursive_search_available_untracked() {
             entries.push(page_menu_item(
                 ctx,
                 "recursive-search",
-                IconName::ScanSearch,
+                IconName::FolderTree,
                 Command::RecursiveSearch,
                 false,
                 |c| Navigator(c).activate_recursive_search(),
@@ -514,7 +519,7 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
             IconName::LayoutGrid
         },
         Command::ViewMode,
-        false,
+        in_search,
         |c| Navigator(c).toggle_view(),
     ));
     entries.push(page_menu_item(
@@ -538,7 +543,7 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         "columns-configure",
         IconName::Columns3Cog,
         Command::Columns,
-        grid || !columns,
+        (grid && !in_search) || !columns,
         |c| Rows(c).configure_columns(),
     ));
     let toggle_hidden = {

@@ -200,6 +200,11 @@ impl Geometry<'_> {
             || self.0.chrome().content_width.get() < NARROW_COLLECTION_WIDTH
     }
 
+    pub(in crate::pages::workspace) fn narrow_collection_untracked(&self) -> bool {
+        self.width_tier_untracked() == WidthTier::Micro
+            || self.0.chrome().content_width.get_untracked() < NARROW_COLLECTION_WIDTH
+    }
+
     pub(in crate::pages::workspace) fn details_permitted(&self) -> bool {
         self.width_tier() == WidthTier::Wide
     }

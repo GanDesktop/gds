@@ -12,7 +12,9 @@ use gds::service::{remote, task_manager::Owner as TaskOwner};
 static NEXT_WATCH_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_PLACE_INSPECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-pub(in crate::pages::workspace) use super::search::{SearchSession, SearchStatus};
+pub(in crate::pages::workspace) use super::search::{
+    SearchSession, SearchStatus, SearchTreeRowMeta,
+};
 pub(in crate::pages::workspace) use super::tasks_and_prompts::*;
 
 use crate::{
@@ -471,6 +473,23 @@ impl Tab {
         self.search = None;
         self.clear_watch();
         self.cancel_work();
+    }
+
+    pub(in crate::pages::workspace) fn active_search(&self) -> Option<&SearchSession> {
+        self.search.as_ref().filter(|session| session.is_active())
+    }
+
+    pub(in crate::pages::workspace) fn active_search_mut(&mut self) -> Option<&mut SearchSession> {
+        self.search.as_mut().filter(|session| session.is_active())
+    }
+
+    pub(in crate::pages::workspace) fn is_recursive_search_active(&self) -> bool {
+        self.active_search().is_some()
+    }
+
+    pub(in crate::pages::workspace) fn is_search_tree_active(&self) -> bool {
+        self.active_search()
+            .is_some_and(SearchSession::has_active_query)
     }
 
     pub fn key_at(&self, index: usize) -> Option<RowKey> {

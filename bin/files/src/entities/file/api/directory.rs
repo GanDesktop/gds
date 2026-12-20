@@ -505,6 +505,27 @@ impl Entry {
         )
     }
 
+    /// Construct a lightweight local directory entry without blocking filesystem I/O,
+    /// used for pure ancestor container rows in recursive search trees.
+    pub(crate) fn synthetic_directory(mime: &MimeGeneration, path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| path.as_os_str().to_owned());
+        Self::from_parts(
+            mime,
+            EntryBase {
+                path,
+                name,
+                kind: EntryKind::Directory,
+                size: None,
+                modified: None,
+            },
+            EntryDetails::default(),
+            ProbeState::complete(),
+        )
+    }
+
     /// Whether this entry is a directory, or a symbolic link whose resolved target is a directory.
     #[must_use]
     pub fn is_directory_target(&self) -> bool {

@@ -19,7 +19,7 @@ use crate::{
         projection::{Geometry, Rows, UiState},
         state::{
             context::Context,
-            model::{AddressPresentation, Contents, Pane, Prompt, Row, Tab},
+            model::{AddressPresentation, Contents, Pane, Prompt, Row, SearchTreeRowMeta, Tab},
             ui_flags::{
                 AccordionSelection, CollapsibleSection, FilterFocusMode, SidebarRegion, SidebarRow,
             },
@@ -82,7 +82,7 @@ impl Keyboard<'_> {
             Command::Forward => Navigator(ctx).history(true),
             Command::Parent => Navigator(ctx).parent(),
             Command::Refresh => Navigator(ctx).refresh_mime_and_files(),
-            Command::Filter => UiState(ctx).activate_filter(),
+            Command::Filter => Navigator(ctx).activate_current_folder_filter(),
             Command::RecursiveSearch => Navigator(ctx).activate_recursive_search(),
             Command::Hidden => {
                 ctx.edit_preferences(|prefs| {
@@ -173,10 +173,14 @@ impl Keyboard<'_> {
             return;
         }
 
-        // 4b. Active recursive search
-        if ctx.read_untracked(|state| state.tab().search.is_some()) {
-            Navigator(ctx).exit_recursive_search(true);
-            ctx.focus_content();
+        // 4b. Active recursive search or active folder filter (single Esc matches the × Exit button)
+        let has_active_filter_or_search = ctx.read_untracked(|state| {
+            let tab = state.tab();
+            tab.search.is_some() || !tab.navigation.view().filter.is_empty()
+        }) || ctx.inputs().filter_focused.get_untracked()
+            || ctx.inputs().footer_filter_open.get_untracked();
+        if has_active_filter_or_search {
+            Navigator(ctx).close_filter_and_search();
             return;
         }
 
@@ -509,6 +513,33 @@ impl Keyboard<'_> {
         }
         self.0.update_selection(|state| {
             let tab = state.tab_mut();
+            if let Some(session) = tab
+                .active_search()
+                .filter(|session| session.has_active_query())
+            {
+                let keys: Vec<_> = tab
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| {
+                        !session
+                            .tree_row(*idx)
+                            .is_some_and(SearchTreeRowMeta::is_container)
+                    })
+                    .map(|(_, row)| row.key())
+                    .collect();
+                let first = keys.first().cloned();
+                let last = keys.last().cloned();
+                let view = tab.navigation.view_mut();
+                view.selection.replace(keys);
+                if view.anchor.is_none() {
+                    view.anchor = first;
+                }
+                if last.is_some() {
+                    view.cursor = last;
+                }
+                return;
+            }
             if tab.backing.len() == tab.rows.len() {
                 let backing = Arc::clone(&tab.backing);
                 let first = backing.items().first().cloned();
@@ -725,26 +756,7 @@ impl Keyboard<'_> {
 
         match event.key {
             Key::Named(NamedKey::Escape) => {
-                if ctx.read_untracked(|state| state.tab().search.is_some()) {
-                    Navigator(ctx).exit_recursive_search(true);
-                    ctx.inputs().footer_filter_open.set(false);
-                    ctx.focus_content();
-                } else if Geometry(ctx).height_tier_untracked()
-                    == gds::ui::window::HeightTier::Micro
-                {
-                    if !ctx.inputs().filter.get_untracked().is_empty() {
-                        Navigator(ctx).filter(String::new());
-                        ctx.focus().filter.set_value("");
-                    }
-                    ctx.inputs().footer_filter_open.set(false);
-                    ctx.focus_content();
-                } else if !ctx.inputs().filter.get_untracked().is_empty() {
-                    Navigator(ctx).filter(String::new());
-                    ctx.focus().filter.set_value("");
-                } else {
-                    ctx.inputs().footer_filter_open.set(false);
-                    ctx.focus_content();
-                }
+                Navigator(ctx).close_filter_and_search();
                 true
             }
             Key::Named(NamedKey::ArrowDown) => {
@@ -920,9 +932,15 @@ impl Keyboard<'_> {
         modifiers: Modifiers,
     ) -> bool {
         let ctx = self.0;
-        let (count, mode, current_idx) = ctx.read_untracked(|state| {
+        let (count, mode, current_idx, in_search_tree) = ctx.read_untracked(|state| {
             let tab = state.tab();
-            (tab.rows.len(), tab.mode, current_row_index(tab))
+            let in_tree = tab.is_search_tree_active();
+            let mode = if tab.is_recursive_search_active() {
+                ViewMode::List
+            } else {
+                tab.mode
+            };
+            (tab.rows.len(), mode, current_row_index(tab), in_tree)
         });
 
         if event.key == Key::Named(NamedKey::Enter) {
@@ -983,6 +1001,48 @@ impl Keyboard<'_> {
 
         if count == 0 {
             return false;
+        }
+
+        if in_search_tree
+            && no_command_mods
+            && !modifiers.shift()
+            && matches!(
+                event.key,
+                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
+            )
+            && let Some(idx) = current_idx
+            && let Some((meta, next_is_child)) = ctx.read_untracked(|state| {
+                let session = state.tab().active_search()?;
+                let meta = session.tree_row(idx)?.clone();
+                let next_is_child = session
+                    .tree_row(idx + 1)
+                    .is_some_and(|child| child.parent_index == Some(idx));
+                Some((meta, next_is_child))
+            })
+        {
+            match event.key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    if meta.is_foldable() && !meta.collapsed {
+                        Navigator(ctx).set_search_tree_dir_collapsed(&meta.path, true);
+                    } else if let Some(parent_idx) = meta.parent_index {
+                        self.select_row(parent_idx, Modifiers::NONE);
+                        ctx.focus().list_focus_visible.set(true);
+                        Rows(ctx).scroll_row_into_view(parent_idx);
+                    }
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    if meta.is_foldable() && meta.collapsed {
+                        Navigator(ctx).set_search_tree_dir_collapsed(&meta.path, false);
+                    } else if meta.is_foldable() && next_is_child {
+                        self.select_row(idx + 1, Modifiers::NONE);
+                        ctx.focus().list_focus_visible.set(true);
+                        Rows(ctx).scroll_row_into_view(idx + 1);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
         }
 
         let columns = match mode {

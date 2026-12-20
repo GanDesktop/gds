@@ -1,6 +1,6 @@
-//! Recursive local directory search orchestration, debouncing, streaming updates, and lifecycle.
+//! Recursive local directory search orchestration, debouncing, tree folding, streaming updates, and lifecycle.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use tokio::sync::mpsc;
 use zgui::prelude::*;
@@ -23,63 +23,144 @@ use crate::{
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 impl Navigator<'_> {
-    /// Activate recursive search mode on the current local directory tab and focus the query input.
-    pub(in crate::pages::workspace) fn activate_recursive_search(&self) {
-        let Some((id, root, query, already_active)) = self.0.read_untracked(|state| {
-            let tab = state.tab();
+    /// Enable recursive search mode on the current local directory tab without modifying input focus/selection.
+    pub(in crate::pages::workspace) fn enable_recursive_search(&self) -> bool {
+        enum Action {
+            AlreadyActive,
+            ReuseCached,
+            StartSearch,
+            IdleEmpty,
+        }
+        let Some((id, action)) = self.0.update(|state| {
+            let tab = state.tab_mut();
             if !matches!(tab.contents, Contents::Directory) {
                 return None;
             }
             let root = tab.navigation.path()?.to_path_buf();
             let query = tab.navigation.view().filter.clone();
-            Some((tab.id, root, query, tab.search.is_some()))
+            let id = tab.id;
+            if tab.is_recursive_search_active() {
+                return Some((id, Action::AlreadyActive));
+            }
+            if let Some(session) = tab.search.as_mut()
+                && session.can_reuse_completed(&root, &query)
+            {
+                session.active = true;
+                return Some((id, Action::ReuseCached));
+            }
+            tab.search = Some(SearchSession::new(root, query.clone()));
+            let action = if query.trim().is_empty() {
+                Action::IdleEmpty
+            } else {
+                Action::StartSearch
+            };
+            Some((id, action))
         }) else {
             self.0
                 .report_notice(i18n::text_untracked("search-local-only"));
-            return;
+            return false;
         };
 
-        if !already_active {
-            self.0.update(|state| {
-                if let Some(tab) = state.tab_by_id(id) {
-                    tab.search = Some(SearchSession::new(root, query.clone()));
-                }
-            });
-            self.0.inputs().recursive_search.set(true);
-            if !query.trim().is_empty() {
-                self.schedule_recursive_search(id, false);
+        match action {
+            Action::AlreadyActive => {}
+            Action::ReuseCached | Action::IdleEmpty => {
+                self.0.inputs().recursive_search.set(true);
+                Rows(self.0).reproject(id);
             }
+            Action::StartSearch => {
+                self.0.inputs().recursive_search.set(true);
+                self.schedule_recursive_search(id, false);
+                Rows(self.0).reproject(id);
+            }
+        }
+        true
+    }
+
+    /// Activate current-folder filter mode: exits recursive search (preserving query) and focuses the filter input.
+    pub(in crate::pages::workspace) fn activate_current_folder_filter(&self) {
+        if self
+            .0
+            .read_untracked(|state| state.tab().is_recursive_search_active())
+        {
+            self.exit_recursive_search(false);
         }
         UiState(self.0).activate_filter();
     }
 
-    /// Toggle recursive search mode on the active local directory tab.
-    pub(in crate::pages::workspace) fn toggle_recursive_search(&self) {
-        let active = self.0.read_untracked(|state| state.tab().search.is_some());
-        if active {
-            self.exit_recursive_search(false);
-        } else {
-            self.activate_recursive_search();
+    /// Activate recursive search mode on the current local directory tab and focus the query input.
+    pub(in crate::pages::workspace) fn activate_recursive_search(&self) {
+        if self.enable_recursive_search() {
+            UiState(self.0).activate_filter();
         }
     }
 
-    /// Toggle `.gitignore` filtering on the active recursive search session and re-run immediately.
-    pub(in crate::pages::workspace) fn toggle_search_gitignore(&self) {
-        let rerun = self.0.update(|state| {
+    /// Toggle collapse/expand state for one directory node in the active recursive search tree.
+    pub(in crate::pages::workspace) fn toggle_search_tree_dir(&self, path: &Path) {
+        let changed_id = self.0.update(|state| {
             let tab = state.tab_mut();
-            let session = tab.search.as_mut()?;
-            session.respect_gitignore = !session.respect_gitignore;
-            session.has_active_query().then_some(tab.id)
+            let id = tab.id;
+            tab.active_search_mut()
+                .is_some_and(|session| session.toggle_dir(path))
+                .then_some(id)
         });
-        if let Some(id) = rerun {
-            self.schedule_recursive_search(id, false);
+        if let Some(id) = changed_id {
+            Rows(self.0).reproject(id);
+        }
+    }
+
+    /// Explicitly expand or collapse one directory node in the active recursive search tree.
+    pub(in crate::pages::workspace) fn set_search_tree_dir_collapsed(
+        &self,
+        path: &Path,
+        collapsed: bool,
+    ) -> bool {
+        let changed_id = self.0.update(|state| {
+            let tab = state.tab_mut();
+            let id = tab.id;
+            tab.active_search_mut()
+                .is_some_and(|session| session.set_dir_collapsed(path, collapsed))
+                .then_some(id)
+        });
+        if let Some(id) = changed_id {
+            Rows(self.0).reproject(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Expand every folder branch in the active recursive search tree.
+    pub(in crate::pages::workspace) fn expand_all_search_tree(&self) {
+        let changed_id = self.0.update(|state| {
+            let tab = state.tab_mut();
+            let id = tab.id;
+            tab.active_search_mut()
+                .is_some_and(SearchSession::expand_all)
+                .then_some(id)
+        });
+        if let Some(id) = changed_id {
+            Rows(self.0).reproject(id);
+        }
+    }
+
+    /// Collapse every folder branch in the active recursive search tree.
+    pub(in crate::pages::workspace) fn collapse_all_search_tree(&self) {
+        let changed_id = self.0.update(|state| {
+            let tab = state.tab_mut();
+            let id = tab.id;
+            tab.active_search_mut()
+                .is_some_and(SearchSession::collapse_all)
+                .then_some(id)
+        });
+        if let Some(id) = changed_id {
+            Rows(self.0).reproject(id);
         }
     }
 
     /// Cancel an in-flight recursive search walk while retaining any partial hits already displayed.
     pub(in crate::pages::workspace) fn cancel_recursive_search(&self) {
         let cancelled = self.0.update(|state| {
-            let Some(session) = state.tab_mut().search.as_mut() else {
+            let Some(session) = state.tab_mut().active_search_mut() else {
                 return false;
             };
             session.cancel_run();
@@ -91,15 +172,27 @@ impl Navigator<'_> {
     }
 
     /// Leave recursive search mode on the active tab and immediately restore the ordinary directory view.
+    ///
+    /// When `clear_query` is `false` (switching scope back to the current folder), completed/partial
+    /// hits remain cached on the tab so the subfolder count badge stays visible and toggling back
+    /// restores the tree without re-scanning. When `clear_query` is `true`, the session is dropped.
     pub(in crate::pages::workspace) fn exit_recursive_search(&self, clear_query: bool) {
         let id = {
             let mut state = self.0.0.state.borrow_mut();
             let tab = state.tab_mut();
-            let had_search = tab.search.take().is_some();
-            if clear_query {
+            let changed = if clear_query {
+                let had_search = tab.search.take().is_some();
+                let had_filter = !tab.navigation.view().filter.is_empty();
                 tab.navigation.view_mut().filter.clear();
-            }
-            if !had_search && !clear_query {
+                had_search || had_filter
+            } else if let Some(session) = tab.active_search_mut() {
+                session.active = false;
+                session.cancel_run();
+                true
+            } else {
+                false
+            };
+            if !changed {
                 return;
             }
             tab.id
@@ -113,6 +206,15 @@ impl Navigator<'_> {
         }
         Rows(self.0).reproject(id);
         self.0.changed();
+    }
+
+    /// Unified close action for both current-folder filter and recursive search scopes:
+    /// clears the query, restores the directory view, collapses transient filter chrome, and focuses content.
+    pub(in crate::pages::workspace) fn close_filter_and_search(&self) {
+        self.exit_recursive_search(true);
+        self.0.inputs().filter_focused.set(false);
+        self.0.inputs().footer_filter_open.set(false);
+        self.0.focus_content();
     }
 
     /// Update the active tab's recursive search query when search mode is active.
@@ -132,6 +234,11 @@ impl Navigator<'_> {
             let Some(session) = tab.search.as_mut() else {
                 return false;
             };
+            if !session.is_active() {
+                // Query changed while viewing current-folder scope: drop stale cached recursive results.
+                tab.search = None;
+                return false;
+            }
             session.query = value.to_owned();
             if value.trim().is_empty() {
                 session.reset_idle();
@@ -168,7 +275,7 @@ impl Navigator<'_> {
                 return;
             };
             let include_hidden = pref_show_hidden || tab.reveal_hidden;
-            let Some(session) = tab.search.as_mut() else {
+            let Some(session) = tab.active_search_mut() else {
                 return;
             };
             session.root = root.clone();
@@ -181,7 +288,6 @@ impl Navigator<'_> {
             let cancel = work.token();
             let mut query = SearchQuery::new(root, session.query.clone());
             query.include_hidden = include_hidden;
-            query.respect_gitignore = session.respect_gitignore;
             let generation = session.begin_run(work);
             (scope, cancel, query, generation)
         };
@@ -248,7 +354,7 @@ impl Navigator<'_> {
 
 fn apply_search_update(ctx: &Context, id: u64, generation: u64, update: SearchUpdate) -> bool {
     let mut state = ctx.0.state.borrow_mut();
-    let Some(session) = state.tab_by_id(id).and_then(|tab| tab.search.as_mut()) else {
+    let Some(session) = state.tab_by_id(id).and_then(|tab| tab.active_search_mut()) else {
         return false;
     };
     match update {

@@ -1,10 +1,17 @@
-use std::fs;
+use std::{collections::HashSet, fs};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{SearchQuery, SearchStats, SearchUpdate, coalesce_update, run_search};
-use crate::entities::file::directory::MimeGeneration;
+use super::{
+    SearchQuery, SearchStats, SearchTreeKind, SearchUpdate, build_tree, coalesce_update, run_search,
+};
+use crate::entities::file::{
+    columns::Column,
+    directory::MimeGeneration,
+    sorting::{Direction, Sort},
+    ui::EntryPresentation,
+};
 
 fn collect_done(query: SearchQuery) -> (Vec<super::SearchHit>, SearchStats) {
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -220,4 +227,197 @@ fn coalesce_update_keeps_latest_partial_and_promotes_terminal_done() {
             ..
         }
     ));
+}
+
+#[test]
+fn compact_tree_compresses_single_child_container_chains() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let leaf_dir = root.path().join("a/b/c");
+    fs::create_dir_all(&leaf_dir).expect("create nested");
+    fs::write(leaf_dir.join("leaf.txt"), b"x").expect("write leaf");
+    fs::write(leaf_dir.join("other.txt"), b"y").expect("write other");
+
+    let (hits, _) = collect_done(SearchQuery::new(root.path().to_path_buf(), ".txt"));
+    let mime = MimeGeneration::fixture();
+    let projection = build_tree(
+        root.path(),
+        &hits,
+        &HashSet::new(),
+        Sort::default(),
+        &mime,
+        EntryPresentation::detailed_type_sort_key,
+    );
+
+    assert_eq!(projection.matched_count, 2);
+    assert_eq!(projection.foldable_dirs, vec![leaf_dir.clone()]);
+    assert_eq!(projection.rows.len(), 3);
+    assert_eq!(
+        projection.rows[0].kind,
+        SearchTreeKind::Container {
+            label: "a/b/c".to_owned(),
+            descendant_hits: 2,
+        }
+    );
+    assert_eq!(projection.rows[0].depth, 0);
+    assert_eq!(projection.rows[0].parent_index, None);
+    assert_eq!(projection.rows[0].entry.path, leaf_dir);
+
+    assert_eq!(projection.rows[1].kind, SearchTreeKind::File);
+    assert_eq!(projection.rows[1].depth, 1);
+    assert_eq!(projection.rows[1].parent_index, Some(0));
+    assert_eq!(projection.rows[1].entry.display_name, "leaf.txt");
+
+    assert_eq!(projection.rows[2].kind, SearchTreeKind::File);
+    assert_eq!(projection.rows[2].depth, 1);
+    assert_eq!(projection.rows[2].parent_index, Some(0));
+    assert_eq!(projection.rows[2].entry.display_name, "other.txt");
+}
+
+#[test]
+fn compact_tree_stops_compression_at_branches_and_matched_dirs() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let pages = root.path().join("src/pages");
+    let workspace = pages.join("workspace");
+    let other = root.path().join("src/other");
+    fs::create_dir_all(&workspace).expect("create workspace");
+    fs::create_dir_all(&other).expect("create other");
+    fs::write(workspace.join("pages_view.rs"), b"view").expect("write pages_view");
+    fs::write(other.join("pages_other.rs"), b"other").expect("write pages_other");
+
+    // Matches: directory `src/pages`, file `src/pages/workspace/pages_view.rs`, file `src/other/pages_other.rs`.
+    let (hits, _) = collect_done(SearchQuery::new(root.path().to_path_buf(), "pages"));
+    let mime = MimeGeneration::fixture();
+    let projection = build_tree(
+        root.path(),
+        &hits,
+        &HashSet::new(),
+        Sort::default(),
+        &mime,
+        EntryPresentation::detailed_type_sort_key,
+    );
+
+    assert_eq!(projection.matched_count, 3);
+    assert_eq!(projection.rows.len(), 6);
+
+    // `src` cannot merge because it branches into `other` and `pages`.
+    assert_eq!(
+        projection.rows[0].kind,
+        SearchTreeKind::Container {
+            label: "src".to_owned(),
+            descendant_hits: 3,
+        }
+    );
+    assert_eq!(projection.rows[0].depth, 0);
+
+    // Directories sorted alphabetically: `other`, then `pages`.
+    assert_eq!(
+        projection.rows[1].kind,
+        SearchTreeKind::Container {
+            label: "other".to_owned(),
+            descendant_hits: 1,
+        }
+    );
+    assert_eq!(projection.rows[1].depth, 1);
+    assert_eq!(projection.rows[1].parent_index, Some(0));
+
+    assert_eq!(projection.rows[2].kind, SearchTreeKind::File);
+    assert_eq!(projection.rows[2].entry.display_name, "pages_other.rs");
+    assert_eq!(projection.rows[2].depth, 2);
+    assert_eq!(projection.rows[2].parent_index, Some(1));
+
+    // `pages` is a MatchedDir and stops compression even though it has a single child container `workspace`.
+    assert_eq!(
+        projection.rows[3].kind,
+        SearchTreeKind::MatchedDir {
+            descendant_hits: 1,
+            has_children: true,
+        }
+    );
+    assert_eq!(projection.rows[3].entry.path, pages);
+    assert_eq!(projection.rows[3].depth, 1);
+    assert_eq!(projection.rows[3].parent_index, Some(0));
+
+    assert_eq!(
+        projection.rows[4].kind,
+        SearchTreeKind::Container {
+            label: "workspace".to_owned(),
+            descendant_hits: 1,
+        }
+    );
+    assert_eq!(projection.rows[4].depth, 2);
+    assert_eq!(projection.rows[4].parent_index, Some(3));
+
+    assert_eq!(projection.rows[5].kind, SearchTreeKind::File);
+    assert_eq!(projection.rows[5].entry.display_name, "pages_view.rs");
+    assert_eq!(projection.rows[5].depth, 3);
+    assert_eq!(projection.rows[5].parent_index, Some(4));
+}
+
+#[test]
+fn compact_tree_folding_hides_descendants_while_retaining_counts_and_foldable_dirs() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let left = root.path().join("pkg/alpha");
+    let right = root.path().join("pkg/beta");
+    fs::create_dir_all(&left).expect("create alpha");
+    fs::create_dir_all(&right).expect("create beta");
+    fs::write(left.join("hit_a.txt"), b"a").expect("write a");
+    fs::write(right.join("hit_b.txt"), b"b").expect("write b");
+
+    let (hits, _) = collect_done(SearchQuery::new(root.path().to_path_buf(), "hit_"));
+    let mime = MimeGeneration::fixture();
+    let mut collapsed = HashSet::new();
+    collapsed.insert(root.path().join("pkg"));
+
+    let projection = build_tree(
+        root.path(),
+        &hits,
+        &collapsed,
+        Sort::default(),
+        &mime,
+        EntryPresentation::detailed_type_sort_key,
+    );
+
+    assert_eq!(projection.matched_count, 2);
+    assert_eq!(projection.rows.len(), 1);
+    assert!(projection.rows[0].collapsed);
+    assert_eq!(
+        projection.rows[0].kind,
+        SearchTreeKind::Container {
+            label: "pkg".to_owned(),
+            descendant_hits: 2,
+        }
+    );
+    // All foldable directories (including collapsed descendants) stay tracked for collapse/expand all.
+    assert_eq!(
+        projection.foldable_dirs,
+        vec![root.path().join("pkg"), left, right]
+    );
+}
+
+#[test]
+fn compact_tree_sorts_sibling_files_within_each_folder() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let dir = root.path().join("logs/daily");
+    fs::create_dir_all(&dir).expect("create dir");
+    fs::write(dir.join("small.log"), b"ab").expect("write small");
+    fs::write(dir.join("large.log"), vec![b'x'; 256]).expect("write large");
+
+    let (hits, _) = collect_done(SearchQuery::new(root.path().to_path_buf(), ".log"));
+    let mime = MimeGeneration::fixture();
+    let sort = Sort {
+        key: Column::Size,
+        direction: Direction::Descending,
+    };
+    let projection = build_tree(
+        root.path(),
+        &hits,
+        &HashSet::new(),
+        sort,
+        &mime,
+        EntryPresentation::detailed_type_sort_key,
+    );
+
+    assert_eq!(projection.rows.len(), 3);
+    assert_eq!(projection.rows[1].entry.display_name, "large.log");
+    assert_eq!(projection.rows[2].entry.display_name, "small.log");
 }

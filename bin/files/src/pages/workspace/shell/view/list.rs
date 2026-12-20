@@ -28,13 +28,13 @@ use super::super::{
 use crate::{
     entities::file::{columns::Column, sorting::Direction, ui::EntryPresentation},
     pages::workspace::{
-        navigation::EnrichmentRunner,
+        navigation::{EnrichmentRunner, Navigator},
         operations::{Dispatch, LocalOps},
         panes::{DragHost, Inspection, Marquee, MenuHost, marquee},
         projection::{Geometry, Rows},
         state::{
             context::{Context, local_memo},
-            model::{Row, RowKey},
+            model::{Row, RowKey, SearchTreeRowMeta},
         },
     },
 };
@@ -56,6 +56,7 @@ const MAX_COLUMN_WIDTH: f32 = 900.0;
 
 #[derive(Clone, PartialEq)]
 enum HeaderStructure {
+    Hidden,
     Collection {
         columns: &'static [&'static str],
         sortable: Vec<Column>,
@@ -90,10 +91,21 @@ pub(super) struct PreparedRow {
     pub(super) selection_progress: Signal<f32, LocalStorage>,
     pub(super) label: String,
     pub(super) relative_parent: Option<String>,
+    pub(super) tree_row: Option<SearchTreeRowMeta>,
+    pub(super) tree_tooltip_path: Option<String>,
+    pub(super) narrow_tree: bool,
     pub(super) a11y_description: Option<String>,
     pub(super) desc_attrs: Attrs,
     pub(super) is_cut: Signal<bool, LocalStorage>,
     pub(super) ghosted: Signal<bool, LocalStorage>,
+}
+
+fn in_search_tree(ctx: &Context) -> bool {
+    ctx.read_structure(|state| state.tab().is_search_tree_active())
+}
+
+fn narrow_search_tree(ctx: &Context) -> bool {
+    in_search_tree(ctx) && Geometry(ctx).narrow_collection()
 }
 
 const fn column_width_class(column: Column) -> &'static str {
@@ -198,6 +210,9 @@ pub(super) fn column_width_untracked(ctx: &Context, column: Column) -> f32 {
 }
 
 fn content_columns_width(ctx: &Context) -> f32 {
+    if narrow_search_tree(ctx) {
+        return Geometry(ctx).table_viewport_width();
+    }
     if let Some(columns) = Collections(ctx).collection_columns() {
         return columns.into_iter().map(|(_, width)| width).sum::<f32>();
     }
@@ -232,7 +247,13 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
     let resize_cancel = ctx.clone();
     let resize_end = ctx.clone();
     let sortable = Rows(ctx).sortable_columns_untracked().contains(&column);
-    let sorting = ctx.read_untracked(|state| state.tab().sort);
+    let sorting = ctx.read_untracked(|state| {
+        let tab = state.tab();
+        tab.active_search()
+            .filter(|session| session.has_active_query())
+            .map(|session| session.custom_sort.unwrap_or_default())
+            .unwrap_or(tab.sort)
+    });
     let active = sortable && sorting.key == column;
     let ascending = sorting.direction == Direction::Ascending;
     let align_end = column == Column::Size;
@@ -483,7 +504,7 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
     let row_count =
         Signal::derive_local(move || count_ctx.read_structure(|state| state.tab().rows.len()));
     let header_h_sig = Signal::derive_local(move || {
-        if row_count.get() == 0 {
+        if row_count.get() == 0 || narrow_search_tree(&hdr_h_ctx) {
             0.0
         } else {
             Geometry(&hdr_h_ctx).list_header_height()
@@ -496,6 +517,9 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
     let header_structure = local_memo({
         let ctx = ctx.clone();
         move || {
+            if narrow_search_tree(&ctx) {
+                return HeaderStructure::Hidden;
+            }
             let lang = Gds::try_current().map(|gds| gds.i18n().language());
             let sortable = Rows(&ctx).sortable_columns_untracked();
             if let Some(columns) = Collections(&ctx).collection_column_ids() {
@@ -507,8 +531,15 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
                     lang,
                 }
             } else {
-                let (columns, sort) =
-                    ctx.read_structure(|state| (state.tab().columns.clone(), state.tab().sort));
+                let (columns, sort) = ctx.read_structure(|state| {
+                    let tab = state.tab();
+                    let sort = tab
+                        .active_search()
+                        .filter(|session| session.has_active_query())
+                        .map(|session| session.custom_sort.unwrap_or_default())
+                        .unwrap_or(tab.sort);
+                    (tab.columns.clone(), sort)
+                });
                 HeaderStructure::Directory {
                     columns,
                     sortable,
@@ -558,6 +589,7 @@ fn list_view_scoped(ctx: &Context) -> AnyView {
                             let structure = header_structure.get();
                             let _z = enter_non_reactive_zone();
                             match structure {
+                                HeaderStructure::Hidden => AnyView::new(()),
                                 HeaderStructure::Collection { .. } => {
                                     Collections(&header_ctx)
                                         .collection_header()
@@ -614,10 +646,15 @@ pub(super) fn visible_row_slot(
     let slot_ctx = ctx.clone();
     let row_key = local_memo(move || {
         let revision = slot_ctx.0.revision.get();
-        let state = slot_ctx.0.state.borrow();
-        let tab = state.tab();
-        let entry = tab.rows.get(index).map(Row::key);
-        (tab.id, entry, tab.columns.clone(), revision)
+        let (tab_id, entry, columns, in_search) = {
+            let state = slot_ctx.0.state.borrow();
+            let tab = state.tab();
+            let entry = tab.rows.get(index).map(Row::key);
+            let in_search = tab.is_search_tree_active();
+            (tab.id, entry, tab.columns.clone(), in_search)
+        };
+        let narrow_tree = !is_grid && in_search && Geometry(&slot_ctx).narrow_collection();
+        (tab_id, entry, columns, narrow_tree, revision)
     });
     let render_ctx = ctx.clone();
     AnyView::new(view! {
@@ -639,35 +676,52 @@ fn visible_list_row(ctx: &Context, index: usize) -> AnyView {
 }
 
 pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
-    let (row, columns, cut_local, cut_remote, relative_parent) = ctx.read_structure(|state| {
-        let tab = state.tab();
-        let Some(row) = tab.rows.get(index).cloned() else {
-            return (None, tab.columns.clone(), None, None, None);
-        };
-        let cut_local = row.path().map(|path| path.to_owned());
-        let cut_remote = match &row {
-            Row::Remote(entry) => Some(entry.address.uri().to_owned()),
-            _ => None,
-        };
-        let relative_parent = tab
-            .search
-            .as_ref()
-            .filter(|session| session.has_active_query())
-            .and_then(|session| {
-                row.live_local_path()
-                    .and_then(|path| session.relative_parent(path))
-                    .filter(|parent| !parent.is_empty())
-                    .map(str::to_owned)
-            });
-        (
-            Some(row),
-            tab.columns.clone(),
-            cut_local,
-            cut_remote,
-            relative_parent,
-        )
-    });
+    let (row, columns, cut_local, cut_remote, relative_parent, tree_row, tree_tooltip_path) = ctx
+        .read_structure(|state| {
+            let tab = state.tab();
+            let Some(row) = tab.rows.get(index).cloned() else {
+                return (None, tab.columns.clone(), None, None, None, None, None);
+            };
+            let cut_local = row.path().map(|path| path.to_owned());
+            let cut_remote = match &row {
+                Row::Remote(entry) => Some(entry.address.uri().to_owned()),
+                _ => None,
+            };
+            let (relative_parent, tree_row, tree_tooltip_path) = tab
+                .active_search()
+                .filter(|session| session.has_active_query())
+                .map_or((None, None, None), |session| {
+                    let parent = row
+                        .live_local_path()
+                        .and_then(|path| session.relative_parent(path))
+                        .filter(|parent| !parent.is_empty())
+                        .map(str::to_owned);
+                    let meta = session.tree_row(index).cloned();
+                    let tooltip = row.live_local_path().and_then(|path| {
+                        parent
+                            .as_ref()
+                            .map(|rel| format!("{rel}/{}", row.label()))
+                            .or_else(|| {
+                                path.strip_prefix(&session.root)
+                                    .ok()
+                                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                                    .filter(|rel| !rel.is_empty())
+                            })
+                    });
+                    (parent, meta, tooltip)
+                });
+            (
+                Some(row),
+                tab.columns.clone(),
+                cut_local,
+                cut_remote,
+                relative_parent,
+                tree_row,
+                tree_tooltip_path,
+            )
+        });
     let row = row?;
+    let narrow_tree = tree_row.is_some() && Geometry(ctx).narrow_collection_untracked();
     let hidden = match &row {
         Row::File(entry) => entry.is_hidden,
         Row::Remote(entry) => entry.name.starts_with('.'),
@@ -743,6 +797,9 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
         selection_progress,
         label,
         relative_parent,
+        tree_row,
+        tree_tooltip_path,
+        narrow_tree,
         a11y_description: a11y_path,
         desc_attrs,
         is_cut,
@@ -759,7 +816,9 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
         cursor_sig,
         selection_progress,
         label,
-        relative_parent,
+        tree_row,
+        tree_tooltip_path,
+        narrow_tree,
         a11y_description,
         desc_attrs,
         is_cut,
@@ -773,8 +832,11 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
     let select_ctx = ctx.clone();
     let open_ctx = ctx.clone();
     let context_ctx = ctx.clone();
+    let is_tree_container = tree_row
+        .as_ref()
+        .is_some_and(SearchTreeRowMeta::is_container);
 
-    // Table row (`ViewMode::List` and collection tables)
+    // Table row (`ViewMode::List`, compact search tree, and collection tables)
     let selected_binding = Binding::controlled(selected_sig, |_| {});
     let cells: Vec<AnyView> = if let Some(collection_cells) = Collections(ctx).collection_cells(
         &row,
@@ -785,16 +847,26 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
     ) {
         collection_cells
     } else {
-        let label_tooltip = match &relative_parent {
-            Some(parent) => wrap_tokens(&format!("{parent}/{label}")),
-            None => wrap_tokens(&label),
+        let display_label = tree_row
+            .as_ref()
+            .and_then(SearchTreeRowMeta::container_label)
+            .map(str::to_owned)
+            .unwrap_or_else(|| label.clone());
+        let label_tooltip = match &tree_tooltip_path {
+            Some(path) => wrap_tokens(path),
+            None => wrap_tokens(&display_label),
         };
-        let a11y_value = SharedString::from(label.clone());
+        let a11y_value = SharedString::from(display_label.clone());
         let select_label = ctx.clone();
         let open_label = ctx.clone();
-        let rel_parent_view = relative_parent.map(|parent| {
+        let descendant_hits = tree_row
+            .as_ref()
+            .map_or(0, SearchTreeRowMeta::descendant_hits);
+        let tree_count_view = (descendant_hits > 0).then(|| {
             AnyView::new(view! {
-                text(class = "gds-files-search-relpath") {{parent}}
+                box(class = "gds-files-tree-count") {
+                    text(class = "gds-files-tree-count-text") {{descendant_hits.to_string()}}
+                }
             })
         });
         let label_view = AnyView::new(view! {
@@ -814,8 +886,8 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
                         ev.stop_propagation();
                         Dispatch(&open_label).open_row(index, false);
                     }
-                ) {{label}}
-                {rel_parent_view}
+                ) {{display_label}}
+                {tree_count_view}
                 Show(when = move || is_cut.get()) {
                     Icon(
                         name = IconName::Scissors,
@@ -826,36 +898,119 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
             }
         });
 
+        let tree_prefix = tree_row.as_ref().map(|meta| {
+            let indent_unit = if narrow_tree { 12.0 } else { 16.0 };
+            let clamped_depth = meta.depth.min(if narrow_tree { 4 } else { 6 });
+            let guides: Vec<AnyView> = (0..clamped_depth)
+                .map(|_| {
+                    AnyView::new(view! {
+                        box(
+                            class = "gds-files-tree-guide",
+                            style:width = format!("{indent_unit:.0}px"),
+                            a11y:hidden = true
+                        ) {
+                            box(class = "gds-files-tree-guide-line") {}
+                        }
+                    })
+                })
+                .collect();
+            let toggle: AnyView = if meta.is_foldable() {
+                let toggle_ctx = ctx.clone();
+                let toggle_path = meta.path.clone();
+                let collapsed = meta.collapsed;
+                let toggle_icon = if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                };
+                let toggle_label = i18n::text(if collapsed {
+                    "search-expand-dir"
+                } else {
+                    "search-collapse-dir"
+                });
+                AnyView::new(view! {
+                    control(
+                        class = "gds-files-tree-toggle",
+                        tabindex = Focus::Programmatic,
+                        a11y:role = Role::Button,
+                        a11y:label = SharedString::from(toggle_label),
+                        a11y:expanded = !collapsed,
+                        on:pointer_down = |ev: &mut EventCx<'_, events::PointerDown>| {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                        },
+                        on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                            ev.stop_propagation();
+                            Navigator(&toggle_ctx).toggle_search_tree_dir(&toggle_path);
+                        },
+                        on:double_click = |ev: &mut EventCx<'_, events::DoubleClick>| {
+                            ev.stop_propagation();
+                        }
+                    ) {
+                        Icon(name = toggle_icon, size = 12.0)
+                    }
+                })
+            } else {
+                AnyView::new(view! {
+                    box(class = "gds-files-tree-toggle-spacer", a11y:hidden = true) {}
+                })
+            };
+            AnyView::new(view! {
+                row(class = "gds-files-tree-prefix") {
+                    {guides}
+                    {toggle}
+                }
+            })
+        });
+
         let row_artwork =
             Inspection(ctx).row_artwork_with_selection(&row, 18.0, selection_progress);
+        let artwork_view = AnyView::new(view! {
+            box(class = "gds-files-tree-artwork") {
+                {row_artwork}
+            }
+        });
         let name_cell_ref = NodeRef::new();
         #[cfg(test)]
         super::tests::record_row_cell_node(index, Column::Name, name_cell_ref);
+        let name_col_class = if narrow_tree {
+            "gds-files-name-cell-fill"
+        } else {
+            column_width_class(Column::Name)
+        };
+        let is_tree_row = tree_row.is_some();
         let mut name = Some(AnyView::new(view! {
             HintTooltip(
                 text = label_tooltip,
-                trigger_class = column_width_class(Column::Name),
+                trigger_class = name_col_class,
             ) {
                 row(
                     node_ref = name_cell_ref,
-                    class = "gds-files-name-cell gds-files-col-name"
+                    class = format!("gds-files-name-cell {name_col_class}"),
+                    attr:data-tree-row = is_tree_row.then(|| "true".to_owned()),
+                    attr:data-narrow-tree = narrow_tree.then(|| "true".to_owned()),
                 ) {
-                    {row_artwork}
+                    {tree_prefix}
+                    {artwork_view}
                     {label_view}
                 }
             }
         }));
-        columns
-            .columns()
-            .iter()
-            .map(|column| {
-                if *column == Column::Name {
-                    name.take().unwrap_or_else(|| AnyView::new(()))
-                } else {
-                    cell(index, &row, *column)
-                }
-            })
-            .collect()
+        if narrow_tree {
+            vec![name.take().unwrap_or_else(|| AnyView::new(()))]
+        } else {
+            columns
+                .columns()
+                .iter()
+                .map(|column| {
+                    if *column == Column::Name {
+                        name.take().unwrap_or_else(|| AnyView::new(()))
+                    } else {
+                        cell(index, &row, *column, is_tree_container)
+                    }
+                })
+                .collect()
+        }
     };
 
     let target = AnyView::new(view! {
@@ -865,6 +1020,7 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
             attr:data-cursor = move || cursor_sig.get().then(|| "true".to_owned()),
             attr:data-ghosted = move || ghosted.get().then(|| "true".to_owned()),
             attr:data-hidden-entry = hidden.then(|| "true".to_owned()),
+            attr:data-tree-container = is_tree_container.then(|| "true".to_owned()),
             on:click = move |ev: &mut EventCx<'_, events::Click>| {
                 Keyboard(&select_ctx).select_row(index, ev.modifiers);
                 select_ctx.focus_content();
@@ -884,13 +1040,14 @@ fn list_row_view(ctx: &Context, index: usize) -> AnyView {
     MenuHost(ctx).row_menu(dragged, index)
 }
 
-fn cell(index: usize, row: &Row, column: Column) -> AnyView {
+fn cell(index: usize, row: &Row, column: Column, is_tree_container: bool) -> AnyView {
     #[cfg(not(test))]
     let _ = index;
-    let current_owner = matches!(
-        (row, column),
-        (Row::File(entry), Column::Owner) if EntryPresentation::owner(entry).current
-    );
+    let current_owner = !is_tree_container
+        && matches!(
+            (row, column),
+            (Row::File(entry), Column::Owner) if EntryPresentation::owner(entry).current
+        );
     let align_end = column == Column::Size;
 
     let text_cell = |value: String| {
@@ -902,37 +1059,43 @@ fn cell(index: usize, row: &Row, column: Column) -> AnyView {
         })
     };
 
-    let content = match (row, column) {
-        (Row::File(entry), Column::Modified) => AnyView::new(view! {
-            TimestampView(value = Signal::stored_local(entry.modified))
-        }),
-        (Row::File(entry), Column::Accessed) => AnyView::new(view! {
-            TimestampView(value = Signal::stored_local(entry.details.accessed))
-        }),
-        (Row::Trash(entry), Column::Modified) => AnyView::new(view! {
-            TimestampView(value = Signal::stored_local(entry.deleted_at))
-        }),
-        (Row::File(entry), Column::Name) => text_cell(entry.label().to_owned()),
-        (Row::File(entry), Column::Type) => text_cell(EntryPresentation::type_label(entry)),
-        (Row::File(entry), Column::DetailedType) => {
-            text_cell(EntryPresentation::detailed_type(entry))
+    let content = if is_tree_container {
+        AnyView::new(())
+    } else {
+        match (row, column) {
+            (Row::File(entry), Column::Modified) => AnyView::new(view! {
+                TimestampView(value = Signal::stored_local(entry.modified))
+            }),
+            (Row::File(entry), Column::Accessed) => AnyView::new(view! {
+                TimestampView(value = Signal::stored_local(entry.details.accessed))
+            }),
+            (Row::Trash(entry), Column::Modified) => AnyView::new(view! {
+                TimestampView(value = Signal::stored_local(entry.deleted_at))
+            }),
+            (Row::File(entry), Column::Name) => text_cell(entry.label().to_owned()),
+            (Row::File(entry), Column::Type) => text_cell(EntryPresentation::type_label(entry)),
+            (Row::File(entry), Column::DetailedType) => {
+                text_cell(EntryPresentation::detailed_type(entry))
+            }
+            (Row::File(entry), Column::Size) => text_cell(EntryPresentation::size_label(entry)),
+            (Row::File(entry), Column::Owner) => text_cell(EntryPresentation::owner(entry).text),
+            (Row::File(entry), Column::Group) => text_cell(EntryPresentation::group(entry)),
+            (Row::File(entry), Column::Permissions) => {
+                entry.details.permissions.as_ref().map_or_else(
+                    || text_cell("—".to_owned()),
+                    |permissions| {
+                        let hint = permissions.octal();
+                        let sym = permissions.symbols();
+                        AnyView::new(view! {
+                            HintTooltip(text = hint) {
+                                text(class = "gds-files-meta-text") {{sym}}
+                            }
+                        })
+                    },
+                )
+            }
+            _ => text_cell(String::new()),
         }
-        (Row::File(entry), Column::Size) => text_cell(EntryPresentation::size_label(entry)),
-        (Row::File(entry), Column::Owner) => text_cell(EntryPresentation::owner(entry).text),
-        (Row::File(entry), Column::Group) => text_cell(EntryPresentation::group(entry)),
-        (Row::File(entry), Column::Permissions) => entry.details.permissions.as_ref().map_or_else(
-            || text_cell("—".to_owned()),
-            |permissions| {
-                let hint = permissions.octal();
-                let sym = permissions.symbols();
-                AnyView::new(view! {
-                    HintTooltip(text = hint) {
-                        text(class = "gds-files-meta-text") {{sym}}
-                    }
-                })
-            },
-        ),
-        _ => text_cell(String::new()),
     };
 
     let cell_ref = NodeRef::new();

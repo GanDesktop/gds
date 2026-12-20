@@ -82,6 +82,7 @@ pub(in crate::pages::workspace) struct FilterInputs {
     pub address: RwSignal<String, LocalStorage>,
     pub filter: RwSignal<String, LocalStorage>,
     pub recursive_search: RwSignal<bool, LocalStorage>,
+    pub filter_focused: RwSignal<bool, LocalStorage>,
     pub footer_filter_open: RwSignal<bool, LocalStorage>,
     pub filter_focus_request: RwSignal<Option<FilterFocusMode>, LocalStorage>,
     pub save_name: RwSignal<String, LocalStorage>,
@@ -93,6 +94,7 @@ impl FilterInputs {
             address: RwSignal::new_local(address),
             filter: RwSignal::new_local(String::new()),
             recursive_search: RwSignal::new_local(false),
+            filter_focused: RwSignal::new_local(false),
             footer_filter_open: RwSignal::new_local(false),
             filter_focus_request: RwSignal::new_local(None),
             save_name: RwSignal::new_local(save_name),
@@ -113,6 +115,7 @@ pub(in crate::pages::workspace) struct FocusAndRefs {
     pub settings: NodeRef,
     pub address: NodeRef,
     pub filter: NodeRef,
+    pub scope_bar: NodeRef,
     pub tabs: NodeRef,
     pub quick_access: NodeRef,
     pub locations: NodeRef,
@@ -135,6 +138,7 @@ impl FocusAndRefs {
             settings: NodeRef::new(),
             address: NodeRef::new(),
             filter: NodeRef::new(),
+            scope_bar: NodeRef::new(),
             tabs: NodeRef::new(),
             quick_access: NodeRef::new(),
             locations: NodeRef::new(),
@@ -392,6 +396,7 @@ impl Context {
             let dock_node = self.0.services.terminals.inner.dock_node;
             let in_other_surface = self.0.focus.address.contains(node)
                 || self.0.focus.filter.contains(node)
+                || self.0.focus.scope_bar.contains(node)
                 || self.0.focus.save_input.contains(node)
                 || dock_node.get_untracked() == Some(node)
                 || dock_node.contains(node);

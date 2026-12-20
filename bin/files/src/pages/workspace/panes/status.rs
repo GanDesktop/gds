@@ -207,6 +207,7 @@ impl StatusBar<'_> {
                     || geometry.narrow_collection()
                     || (geometry.height_tier() == gds::ui::window::HeightTier::Micro
                         && (ctx.inputs().footer_filter_open.get()
+                            || ctx.inputs().recursive_search.get()
                             || !ctx.inputs().filter.get().is_empty()));
                 should_collapse_status_badge(narrow, active_count.get())
             }

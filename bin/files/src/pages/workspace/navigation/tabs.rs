@@ -245,16 +245,23 @@ impl Navigator<'_> {
                     self.0.inputs().recursive_search.set(false);
                 }
                 self.start_load(id, request);
-                if transition.is_refresh()
-                    && self.0.read_untracked(|state| {
-                        state.tabs.by_id(id).is_some_and(|tab| {
-                            tab.search.as_ref().is_some_and(
-                                super::super::state::model::SearchSession::has_active_query,
-                            )
-                        })
-                    })
-                {
-                    self.schedule_recursive_search(id, false);
+                if transition.is_refresh() {
+                    let rerun = self.0.update(|state| {
+                        let Some(tab) = state.tab_by_id(id) else {
+                            return false;
+                        };
+                        if tab.is_search_tree_active() {
+                            true
+                        } else {
+                            if tab.search.as_ref().is_some_and(|s| !s.is_active()) {
+                                tab.search = None;
+                            }
+                            false
+                        }
+                    });
+                    if rerun {
+                        self.schedule_recursive_search(id, false);
+                    }
                 }
             }
         }
@@ -818,7 +825,9 @@ impl Navigator<'_> {
         let Some(id) = ({
             let mut state = self.0.0.state.borrow_mut();
             let tab = state.tab_mut();
-            if !location_supports_grid(tab.navigation.location()) {
+            if tab.is_recursive_search_active()
+                || !location_supports_grid(tab.navigation.location())
+            {
                 None
             } else {
                 let next_mode = match tab.mode {

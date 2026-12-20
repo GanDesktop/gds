@@ -1185,7 +1185,7 @@ impl Collections<'_> {
         let filtered = !self.0.inputs().filter.with(String::is_empty);
         self.0.read(|state| {
             let tab = state.tab();
-            if !tab.rows.is_empty() {
+            if !tab.rows.is_empty() || tab.is_recursive_search_active() {
                 return None;
             }
             if filtered {

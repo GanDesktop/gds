@@ -955,9 +955,7 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
             state.picker.is_some(),
             ctx.is_files_task_busy_untracked() || tab.navigation.is_loading(),
             tab.navigation.path().map(ToOwned::to_owned),
-            tab.search.as_ref().is_some_and(
-                crate::pages::workspace::state::model::SearchSession::has_active_query,
-            ),
+            tab.is_search_tree_active(),
         )
     });
     let many = selected.len() > 1;
