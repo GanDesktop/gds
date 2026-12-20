@@ -535,12 +535,7 @@ print(json.dumps({
 
         eventually(ready, bool, 'Connect to server form (Private key button)', timeout=20)
 
-    case.launch('files', case.path('local_dst'))
-    try:
-        navigate_uri(sftp_src)
-        wait_connect_form()
-        case.activate('Private key', 'button')
-        case.fill_entry('Private key', info['client_key'])
+    def uncheck_remember_credentials():
         remember = [
             n for n in case.tree()
             if 'showing' in n['states']
@@ -550,6 +545,14 @@ print(json.dumps({
         ]
         if remember:
             case.activate('Remember credentials in system keyring', 'check box')
+
+    case.launch('files', case.path('local_dst'))
+    try:
+        navigate_uri(sftp_src)
+        wait_connect_form()
+        case.activate('Private key', 'button')
+        case.fill_entry('Private key', info['client_key'])
+        uncheck_remember_credentials()
         case.activate('Connect', 'button')
         case.activate('Trust this key', 'button')
 
@@ -600,9 +603,4 @@ print(json.dumps({
         case.expect_file('remote_dst/alpha.txt', 'alpha-payload\n')
         case.expect_file('local_dst/alpha.txt', exists=False)
     finally:
-        # Ensure no system keyring unlock dialog stays open if an assertion failed mid-connect.
-        try:
-            if not any(n['role'] == 'frame' and 'active' in n['states'] for n in case.tree()):
-                case.desktop.key('escape')
-        except Exception:
-            pass
+        case.dismiss_external_prompt_if_inactive()

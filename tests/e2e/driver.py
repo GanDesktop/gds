@@ -550,6 +550,16 @@ class Workflow:
         command(['scp', '-q', '-o', 'BatchMode=yes', f'{self.desktop.remote}:{self.root}.tar.gz',
                  str(self.artifacts / 'guest-state.tar.gz')])
 
+    def dismiss_external_prompt_if_inactive(self):
+        """Best-effort cleanup for a system modal (e.g. keyring unlock) left open after failure."""
+        if not self.pid or not self.desktop.call('alive', pid=self.pid):
+            return
+        try:
+            if not any(n['role'] == 'frame' and 'active' in n['states'] for n in self.tree()):
+                self.desktop.key('escape')
+        except Exception as error:
+            logger.warning('Failed to dismiss inactive external prompt during cleanup: %s', error)
+
     def close(self):
         for process in self.processes:
             self.desktop.call('stop', **process)
