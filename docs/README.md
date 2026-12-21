@@ -8,7 +8,7 @@ GDS (Gan Desktop Suit) is a suite of native **Linux + Wayland** desktop applicat
 
 | Component | Role | User Guide |
 | --- | --- | --- |
-| **GDS Files** | Native local & SFTP/SMB file manager and picker | [Features](../bin/files/README.md) · [简体中文](../bin/files/docs/i18n/zh-CN/README.md) |
+| **GDS Files** | Native local & SFTP/SMB file manager, recursive search, plugins, and picker | [Features](../bin/files/README.md) · [简体中文](../bin/files/docs/i18n/zh-CN/README.md) |
 | **GDS Portal** | `org.freedesktop.impl.portal.FileChooser` backend | [Portal README](../bin/portal/README.md) · [NixOS Portal](apps/files/nixos.md#file-chooser-portal) |
 | **GDS Images** | Native image viewer, annotator, and metadata editor | [Features](../bin/images/README.md) · [简体中文](../bin/images/docs/i18n/zh-CN/README.md) |
 | **GDS Mail** *(preview)* | Native mail client with in-process HTML reader (source / Debian DEB) | [Mail README](../bin/mail/README.md) · [Debian Release](apps/mail/release.md) |

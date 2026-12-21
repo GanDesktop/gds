@@ -133,6 +133,7 @@ sudo nixos-rebuild switch --flake .
 | 应用 | 数据内容 | 默认路径 |
 | --- | --- | --- |
 | **GDS Files** | 应用设置 | `~/.config/gds/app/files/settings.toml` |
+| **GDS Files** | JS 右键插件与脚本目录 | `~/.config/gds/app/files/plugins/` · `~/.config/gds/app/files/scripts/` |
 | **GDS Files** | 收藏、最近位置与各目录视图偏好 | `~/.local/state/gds/files/state.sqlite` |
 | **GDS Images** | 应用设置 | `~/.config/gds/app/images/settings.toml` |
 | **共用** | 标准缩略图缓存 | `~/.cache/thumbnails/` |

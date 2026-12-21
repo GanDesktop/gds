@@ -66,4 +66,5 @@
 ## 相关文档
 
 - [安装、数据位置与调试](../../../../../docs/i18n/zh-CN/install.md) — Nix、原生包、XDG 路径、`--enable-logs` 与源码构建
+- [更新日志](../../../../../CHANGELOG.md) — 版本发布记录
 - [Apache-2.0 许可证](../../../../../LICENSE)

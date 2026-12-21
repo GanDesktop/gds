@@ -13,12 +13,12 @@ Native file manager and desktop file picker built with `zgui`.
 
 | Area | Current capabilities |
 | --- | --- |
-| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`) and streaming recursive subfolder search (`Ctrl+Shift+F`, with continuous scope switching and a path-compressed compact folder tree), live directory watching that preserves selection and scroll position. |
+| **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`), streaming recursive subfolder search (`Ctrl+Shift+F`, with `Folder`/`FolderTree` continuous scope switching, path-compressed compact folder tree, per-folder & expand/collapse-all folding, `Enter` jump to first match, match-only `Ctrl+A`, **Show in containing folder**, and single-`Esc` restore), and shared live directory watching that preserves selection and scroll position. |
 | **Navigation & tabs** | Vertical tab list, pinned tabs persisted across launches, per-tab back/forward history (`Alt+Left` / `Alt+Right`), editable breadcrumb/address bar (`Ctrl+L`), quick access, favorites, and recent locations. |
-| **File operations** | Copy, cut, paste, undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), non-destructive paste conflict prompts (never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
-| **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with image (including SVG/SVGZ), video, audio (tags & cover art), and text header previews plus standard `~/.cache/thumbnails/` caching. |
-| **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, menus, and dialogs, with shortcut hints and `Alt` mnemonics. |
-| **Built-in terminal** | Window-owned bottom terminal dock (``Ctrl+` ``) tracking the active directory, with configurable shell and font. |
+| **File operations** | Local & remote copy, cut, and paste (with dimmed cut items, scissors badges, `Esc` cut cancel, and footer clipboard popover), undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), unified interactive conflict prompts (`Skip`, `Rename` / `Keep both`, `Replace`, `Merge`, `Apply to all` — never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
+| **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with in-process image (including SVG/SVGZ), audio (tags & cover art), and text header previews, plus sandboxed external `.thumbnailer` providers (video, PDF, Office, EPUB, fonts, HEIF/AVIF/JXL) and standard `~/.cache/thumbnails/` caching. |
+| **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, search trees, menus, and dialogs, with typeahead filename matching, built-in shortcut reference (`F1`), and `Alt` mnemonics. |
+| **Built-in terminal** | Window-owned bottom terminal dock (``Ctrl+` `` or `F4`) tracking the active directory, with configurable shell and font. |
 | **Plugins & scripts** | Embedded QuickJS-NG ES-module context-menu plugins (`plugins/`) with async probes, dynamic submenus, and native workspace/UI APIs, plus zero-config drop-in `scripts/` with live hot-reload. |
 | **Volumes & network** | Removable volumes via UDisks2 (mount/unmount/unlock), native SFTP (`sftp://`) and SMB (`smb://`) browsing, copying, and moving (atomic same-share rename and verified cross-end move with interactive conflict prompts), optional `user.xdg.tags` / Baloo tags. |
 | **Desktop integration** | `org.freedesktop.FileManager1` ("Show in Folder"), Wayland drag-and-drop and multi-MIME clipboard, native CLI picker (`--pick-file` / `--pick-directory`), and system file dialogs via **GDS Portal**. |
@@ -111,4 +111,5 @@ Confirming writes JSON to stdout and exits; canceling outputs no selection. Run 
 - [Installation, Data & Debug](../../docs/install.md) — Nix, `install.sh`, XDG paths, `--enable-logs`, and source builds
 - [JavaScript Plugins & Scripts](../../docs/apps/files/plugins-js.md) — QuickJS-NG `plugins/` API, TypeScript declarations (`--print-plugin-types`), and drop-in `scripts/`
 - [Capture Guide](docs/assets/capture.md) — reproducing screenshots and GIFs
+- [Changelog](../../CHANGELOG.md) — release history
 - [License (Apache-2.0)](../../LICENSE)

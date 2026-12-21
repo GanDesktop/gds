@@ -133,6 +133,7 @@ Settings take effect immediately and save automatically (`Ctrl+,` in Files or Im
 | Application | Data | Default path |
 | --- | --- | --- |
 | **GDS Files** | Application settings | `~/.config/gds/app/files/settings.toml` |
+| **GDS Files** | JS context-menu plugins & drop-in scripts | `~/.config/gds/app/files/plugins/` · `~/.config/gds/app/files/scripts/` |
 | **GDS Files** | Favorites, recent locations, per-folder view state | `~/.local/state/gds/files/state.sqlite` |
 | **GDS Images** | Application settings | `~/.config/gds/app/images/settings.toml` |
 | **Shared** | Standard thumbnail cache | `~/.cache/thumbnails/` |
