@@ -369,7 +369,7 @@ zip = { version = "9.10", default-features = false, features = [
     "xz",
     "zstd",
 ], optional = true }
-zstd = { version = "0.14", optional = true }
+zstd = { version = "0.14", features = ["zstdmt"], optional = true }
 
 # Thumbnail rendering and image engine.
 # Thumbnail filenames, gzip/PNG CRC, and PNG metadata use already locked libraries.

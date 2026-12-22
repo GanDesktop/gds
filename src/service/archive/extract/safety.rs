@@ -13,10 +13,45 @@ use tokio_util::sync::CancellationToken;
 use crate::service::archive::{address::ArchivePath, error::Error, read::check_cancelled};
 
 const COPY_BUF_BYTES: usize = 64 * 1024;
+const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 256 * 1024;
 const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
 const MAX_SYMLINK_HOPS: usize = 40;
 const MAX_RENAME_ATTEMPTS: usize = 10_000;
 const COMPOUND_ARCHIVE_EXTS: &[&str] = &[".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"];
+
+pub(super) struct CopyLimits {
+    pub max_total_bytes: Option<u64>,
+    pub max_compression_ratio: Option<u64>,
+    pub ratio_check_min_bytes: u64,
+    pub archive_file_size: u64,
+}
+
+#[cfg(unix)]
+pub(crate) fn available_disk_space(path: &Path) -> Option<u64> {
+    let stat = nix::sys::statvfs::statvfs(path).ok()?;
+    #[allow(clippy::useless_conversion)]
+    let blocks = u64::try_from(stat.blocks_available()).ok()?;
+    #[allow(clippy::useless_conversion)]
+    let frag = u64::try_from(stat.fragment_size()).ok()?;
+    Some(blocks.saturating_mul(frag))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn available_disk_space(_path: &Path) -> Option<u64> {
+    None
+}
+
+pub(crate) fn check_disk_space(required: Option<u64>, available: Option<u64>) -> Result<(), Error> {
+    if let (Some(required), Some(available)) = (required, available)
+        && required > available
+    {
+        return Err(Error::InsufficientSpace {
+            required,
+            available,
+        });
+    }
+    Ok(())
+}
 
 pub(super) fn write_single_stream(
     reader: &mut dyn Read,
@@ -26,7 +61,13 @@ pub(super) fn write_single_stream(
 ) -> Result<u64, Error> {
     let mut out = create_file_no_follow(dest_file, true)?;
     let mut written = 0u64;
-    copy_with_limits(reader, &mut out, Some(max_bytes), &mut written, cancel)?;
+    let limits = CopyLimits {
+        max_total_bytes: Some(max_bytes),
+        max_compression_ratio: None,
+        ratio_check_min_bytes: 0,
+        archive_file_size: 1,
+    };
+    copy_with_limits(reader, &mut out, &limits, &mut written, cancel, None)?;
     out.flush()?;
     Ok(written)
 }
@@ -34,11 +75,14 @@ pub(super) fn write_single_stream(
 pub(super) fn copy_with_limits(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
-    max_total_bytes: Option<u64>,
+    limits: &CopyLimits,
     total_written: &mut u64,
     cancel: &CancellationToken,
+    mut on_progress: Option<&mut dyn FnMut(u64)>,
 ) -> Result<(), Error> {
     let mut buf = [0u8; COPY_BUF_BYTES];
+    let archive_size = limits.archive_file_size.max(1);
+    let mut last_emitted = *total_written;
     loop {
         check_cancelled(cancel)?;
         let n = reader.read(&mut buf)?;
@@ -48,15 +92,29 @@ pub(super) fn copy_with_limits(
         let next = total_written
             .checked_add(n as u64)
             .ok_or_else(|| Error::LimitExceeded("extracted byte count overflow".to_owned()))?;
-        if let Some(limit) = max_total_bytes
+        if let Some(limit) = limits.max_total_bytes
             && next > limit
         {
             return Err(Error::LimitExceeded(format!(
                 "extraction exceeds {limit} bytes"
             )));
         }
+        if let Some(max_ratio) = limits.max_compression_ratio
+            && next >= limits.ratio_check_min_bytes
+            && next / archive_size > max_ratio
+        {
+            return Err(Error::LimitExceeded(format!(
+                "extraction ratio exceeds {max_ratio}x"
+            )));
+        }
         writer.write_all(&buf[..n])?;
         *total_written = next;
+        if let Some(cb) = on_progress.as_deref_mut()
+            && next.saturating_sub(last_emitted) >= PROGRESS_EMIT_INTERVAL_BYTES
+        {
+            last_emitted = next;
+            cb(next);
+        }
     }
 }
 
@@ -363,3 +421,40 @@ pub(super) fn apply_unix_mode(path: &Path, mode: Option<u32>) {
 
 #[cfg(not(unix))]
 pub(super) fn apply_unix_mode(_path: &Path, _mode: Option<u32>) {}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn copy_with_limits_emits_throttled_mid_file_progress() {
+        let data = vec![1u8; 1024 * 1024];
+        let mut reader = Cursor::new(data);
+        let mut writer = Vec::new();
+        let mut written = 0u64;
+        let mut updates = Vec::new();
+        let limits = CopyLimits {
+            max_total_bytes: None,
+            max_compression_ratio: None,
+            ratio_check_min_bytes: 0,
+            archive_file_size: 1,
+        };
+        let mut on_progress = |bytes: u64| updates.push(bytes);
+        copy_with_limits(
+            &mut reader,
+            &mut writer,
+            &limits,
+            &mut written,
+            &CancellationToken::new(),
+            Some(&mut on_progress),
+        )
+        .unwrap();
+        assert_eq!(written, 1024 * 1024);
+        assert_eq!(
+            updates,
+            vec![256 * 1024, 512 * 1024, 768 * 1024, 1024 * 1024]
+        );
+    }
+}

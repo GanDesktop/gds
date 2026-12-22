@@ -1,13 +1,13 @@
 use std::{fs, path::PathBuf};
 
 use gds::service::archive::{
-    ArchiveAddress, ArchivePath, CompressionLevel, ConflictPolicy, CreateOptions, WriteFormat,
-    create_archive,
+    ArchiveAddress, ArchivePath, CompressionLevel, ConflictPolicy, CreateOptions, Progress,
+    WriteFormat, create_archive,
 };
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::{AnyView, GetUntracked as _};
 
-use super::{ArchiveOps, group_archive_uris};
+use super::{ArchiveOps, format_archive_progress, group_archive_uris};
 use crate::{
     entities::location::{Location, volumes::Snapshot},
     features::file_operations::archive::{ExtractDestination, ExtractRequest, ExtractScope},
@@ -59,6 +59,54 @@ fn group_archive_uris_preserves_parent_strip_prefix_and_deduplicates() {
             entries: vec![ArchivePath::parse("top.txt").expect("top")],
             strip_prefix: None,
         }
+    );
+}
+
+#[test]
+fn format_archive_progress_includes_clamped_percentage_only_when_total_known() {
+    assert_eq!(format_archive_progress(&Progress::default()), None);
+
+    let known = Progress {
+        entries_done: 1,
+        entries_total: 4,
+        bytes_done: 210 * 1024 * 1024,
+        bytes_total: Some(500 * 1024 * 1024),
+        current_item: Some("video.mkv".to_owned()),
+    };
+    assert_eq!(
+        format_archive_progress(&known).as_deref(),
+        Some("1/4 · 42% · 210.0 MiB / 500.0 MiB · video.mkv")
+    );
+
+    let clamped = Progress {
+        bytes_done: 600,
+        bytes_total: Some(500),
+        ..Progress::default()
+    };
+    assert_eq!(
+        format_archive_progress(&clamped).as_deref(),
+        Some("100% · 600 B / 500 B")
+    );
+
+    let unknown = Progress {
+        bytes_done: 2048,
+        bytes_total: None,
+        current_item: Some("stream.tar".to_owned()),
+        ..Progress::default()
+    };
+    assert_eq!(
+        format_archive_progress(&unknown).as_deref(),
+        Some("2.0 KiB · stream.tar")
+    );
+
+    let zero_total = Progress {
+        bytes_done: 2048,
+        bytes_total: Some(0),
+        ..Progress::default()
+    };
+    assert_eq!(
+        format_archive_progress(&zero_total).as_deref(),
+        Some("2.0 KiB")
     );
 }
 

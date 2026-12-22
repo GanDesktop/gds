@@ -48,14 +48,34 @@ pub(crate) fn index(
     limits: IndexLimits,
     cancel: &CancellationToken,
 ) -> Result<ArchiveIndex, Error> {
-    let reader = open_tar_reader(path, format)?;
-    let mut archive = Archive::new(reader);
     let mut builder = IndexBuilder::new(path.to_path_buf(), format, fingerprint, limits);
     let method = compression_label(format);
 
-    let entries = archive
-        .entries()
-        .map_err(|err| Error::InvalidArchive(err.to_string()))?;
+    if format == ArchiveFormat::Tar {
+        let file = BufReader::with_capacity(IO_BUF_BYTES, File::open(path)?);
+        let mut archive = Archive::new(file);
+        let entries = archive
+            .entries_with_seek()
+            .map_err(|err| Error::InvalidArchive(err.to_string()))?;
+        index_entries(entries, &mut builder, method, cancel)?;
+    } else {
+        let reader = open_tar_reader(path, format)?;
+        let mut archive = Archive::new(reader);
+        let entries = archive
+            .entries()
+            .map_err(|err| Error::InvalidArchive(err.to_string()))?;
+        index_entries(entries, &mut builder, method, cancel)?;
+    }
+
+    Ok(builder.finish())
+}
+
+fn index_entries<R: Read>(
+    entries: tar::Entries<'_, R>,
+    builder: &mut IndexBuilder,
+    method: Option<&'static str>,
+    cancel: &CancellationToken,
+) -> Result<(), Error> {
     for entry_res in entries {
         check_cancelled(cancel)?;
         let entry = entry_res.map_err(|err| Error::InvalidArchive(err.to_string()))?;
@@ -99,8 +119,7 @@ pub(crate) fn index(
             compression_method: method.map(str::to_owned),
         })?;
     }
-
-    Ok(builder.finish())
+    Ok(())
 }
 
 pub(crate) fn entry_kind(entry_type: EntryType) -> EntryKind {

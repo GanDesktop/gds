@@ -781,7 +781,18 @@ fn debug_impls_redact_passwords_and_rename_preserves_compound_ext() {
     let extract_dbg = format!("{extract_opts:?}");
     assert!(!extract_dbg.contains("super-secret-extract"));
     assert!(extract_dbg.contains("[REDACTED]"));
+    assert!(extract_dbg.contains("max_compression_ratio"));
+    assert!(extract_dbg.contains("ratio_check_min_bytes"));
     assert!(format!("{:?}", ExtractOptions::default()).contains("password: None"));
+    assert_eq!(ExtractOptions::default().max_total_bytes, None);
+    assert_eq!(
+        ExtractOptions::default().max_compression_ratio,
+        Some(extract::DEFAULT_MAX_COMPRESSION_RATIO)
+    );
+    assert_eq!(
+        ExtractOptions::default().ratio_check_min_bytes,
+        extract::DEFAULT_BOMB_RATIO_MIN_BYTES
+    );
 
     let create_opts = CreateOptions {
         password: Some("super-secret-create".to_owned()),
@@ -973,6 +984,340 @@ fn bomb_limit_cancellation_conflicts_and_self_inclusion_guards() {
     )
     .unwrap();
     assert_eq!(fs::read(conflict_dir.join("note.txt")).unwrap(), b"new");
+}
+
+#[test]
+fn zip64_heuristic_covers_all_branches() {
+    assert!(!create::should_use_zip64(1024, 2048, 10));
+    assert!(!create::should_use_zip64(
+        u32::MAX as u64,
+        3_500_000_000,
+        60_000
+    ));
+    assert!(create::should_use_zip64(u32::MAX as u64 + 1, 0, 1));
+    assert!(create::should_use_zip64(1024, 3_500_000_001, 2));
+    assert!(create::should_use_zip64(1, 60_001, 60_001));
+}
+
+#[test]
+fn compression_worker_threads_bounds_and_multithreaded_round_trip() {
+    let cases = [(0, 1), (1, 1), (2, 1), (4, 3), (8, 7), (16, 8), (64, 8)];
+    for (parallelism, expected) in cases {
+        assert_eq!(
+            create::compression_worker_threads(parallelism),
+            expected,
+            "parallelism={parallelism}"
+        );
+    }
+
+    // Exercise >1 MiB payload across .tar.zst and .tar.xz to cover multi-block MT encoding.
+    let tmp = tempdir().unwrap();
+    let big_file = tmp.path().join("payload.bin");
+    let data: Vec<u8> = (0..(2 * 1024 * 1024))
+        .map(|i| ((i * 31) ^ (i >> 7)) as u8)
+        .collect();
+    fs::write(&big_file, &data).unwrap();
+
+    for fmt in [WriteFormat::TarZst, WriteFormat::TarXz] {
+        let archive_path = tmp.path().join(format!("mt{}", fmt.extension()));
+        create_archive(
+            std::slice::from_ref(&big_file),
+            &archive_path,
+            &CreateOptions {
+                format: fmt,
+                level: CompressionLevel::Fast,
+                password: None,
+                encrypt_filenames: false,
+            },
+            &no_cancel(),
+            None,
+        )
+        .unwrap();
+        let dest = tmp
+            .path()
+            .join(format!("mt-out-{}", fmt.extension().replace('.', "_")));
+        extract_all(
+            &archive_path,
+            &dest,
+            &ExtractOptions::default(),
+            &no_cancel(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read(dest.join("payload.bin")).unwrap(), data, "{fmt:?}");
+    }
+}
+
+#[test]
+fn ratio_bomb_guard_and_disk_space_precheck() {
+    let tmp = tempdir().unwrap();
+
+    // High-ratio compressible gzip file (~512 KiB zeros compresses to <1 KiB).
+    let bomb_gz = tmp.path().join("zeros.bin.gz");
+    {
+        let f = File::create(&bomb_gz).unwrap();
+        let mut enc = GzEncoder::new(f, GzCompression::best());
+        enc.write_all(&vec![0u8; 512 * 1024]).unwrap();
+        enc.finish().unwrap();
+    }
+    let bomb_size = fs::metadata(&bomb_gz).unwrap().len();
+    assert!(
+        bomb_size < 4096,
+        "expected high compression ratio, got {bomb_size}"
+    );
+
+    // 1. Triggers when extracted size >= ratio_check_min_bytes and ratio > max_compression_ratio.
+    let bomb_dest = tmp.path().join("bomb-dest");
+    let bomb_opts = ExtractOptions {
+        max_total_bytes: None,
+        max_compression_ratio: Some(200),
+        ratio_check_min_bytes: 256 * 1024,
+        ..ExtractOptions::default()
+    };
+    assert!(matches!(
+        extract_all(&bomb_gz, &bomb_dest, &bomb_opts, &no_cancel(), None),
+        Err(Error::LimitExceeded(_))
+    ));
+    assert!(!bomb_dest.join("zeros.bin").exists());
+
+    // 2. Tiny high-ratio file below ratio_check_min_bytes is allowed.
+    let allowed_small_dest = tmp.path().join("small-dest");
+    let high_floor_opts = ExtractOptions {
+        max_total_bytes: None,
+        max_compression_ratio: Some(5),
+        ratio_check_min_bytes: 2 * 1024 * 1024,
+        ..ExtractOptions::default()
+    };
+    extract_all(
+        &bomb_gz,
+        &allowed_small_dest,
+        &high_floor_opts,
+        &no_cancel(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::metadata(allowed_small_dest.join("zeros.bin"))
+            .unwrap()
+            .len(),
+        512 * 1024
+    );
+
+    // 3. Low-ratio archive extracts cleanly past a small ratio_check_min_bytes.
+    let stored_zip = tmp.path().join("stored.zip");
+    let stored_payload = vec![0xABu8; 256 * 1024];
+    {
+        let f = File::create(&stored_zip).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.start_file(
+            "blob.bin",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+        )
+        .unwrap();
+        w.write_all(&stored_payload).unwrap();
+        w.finish().unwrap();
+    }
+    let stored_dest = tmp.path().join("stored-dest");
+    let low_floor_opts = ExtractOptions {
+        max_total_bytes: None,
+        max_compression_ratio: Some(2),
+        ratio_check_min_bytes: 64 * 1024,
+        ..ExtractOptions::default()
+    };
+    extract_all(
+        &stored_zip,
+        &stored_dest,
+        &low_floor_opts,
+        &no_cancel(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(stored_dest.join("blob.bin")).unwrap(),
+        stored_payload
+    );
+
+    // 4. check_disk_space pure helper.
+    assert!(matches!(
+        extract::check_disk_space(Some(101), Some(100)),
+        Err(Error::InsufficientSpace {
+            required: 101,
+            available: 100
+        })
+    ));
+    assert!(extract::check_disk_space(Some(100), Some(100)).is_ok());
+    assert!(extract::check_disk_space(Some(50), Some(100)).is_ok());
+    assert!(extract::check_disk_space(None, Some(10)).is_ok());
+    assert!(extract::check_disk_space(Some(100), None).is_ok());
+    assert!(extract::check_disk_space(None, None).is_ok());
+}
+
+#[test]
+fn pure_tar_seek_indexing_and_extract_bytes_total_progress() {
+    let tmp = tempdir().unwrap();
+    let tar_path = tmp.path().join("seek.tar");
+    let payload = vec![7u8; 300 * 1024];
+    {
+        let f = File::create(&tar_path).unwrap();
+        let mut builder = ::tar::Builder::new(f);
+
+        let mut dir_hdr = ::tar::Header::new_gnu();
+        dir_hdr.set_entry_type(::tar::EntryType::Directory);
+        dir_hdr.set_size(0);
+        dir_hdr.set_mode(0o755);
+        dir_hdr.set_mtime(1_700_000_123);
+        dir_hdr.set_cksum();
+        builder
+            .append_data(&mut dir_hdr, "dir", Cursor::new(&[]))
+            .unwrap();
+
+        let mut file_hdr = ::tar::Header::new_gnu();
+        file_hdr.set_entry_type(::tar::EntryType::Regular);
+        file_hdr.set_size(payload.len() as u64);
+        file_hdr.set_mode(0o644);
+        file_hdr.set_mtime(1_700_000_456);
+        file_hdr.set_cksum();
+        builder
+            .append_data(&mut file_hdr, "dir/big.bin", Cursor::new(&payload))
+            .unwrap();
+
+        let mut sym_hdr = ::tar::Header::new_gnu();
+        sym_hdr.set_entry_type(::tar::EntryType::Symlink);
+        sym_hdr.set_size(0);
+        sym_hdr.set_mode(0o777);
+        sym_hdr.set_cksum();
+        builder
+            .append_link(&mut sym_hdr, "dir/link", "big.bin")
+            .unwrap();
+        builder.finish().unwrap();
+    }
+
+    let idx = read::index_archive(&tar_path, None, &no_cancel()).unwrap();
+    assert_eq!(idx.format(), ArchiveFormat::Tar);
+    let dir = idx.entry(&ArchivePath::parse("dir").unwrap()).unwrap();
+    assert_eq!(dir.kind, EntryKind::Directory);
+    let file = idx
+        .entry(&ArchivePath::parse("dir/big.bin").unwrap())
+        .unwrap();
+    assert_eq!(file.kind, EntryKind::File);
+    assert_eq!(file.size, Some(payload.len() as u64));
+    assert_eq!(
+        file.modified,
+        Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_456))
+    );
+    let sym = idx.entry(&ArchivePath::parse("dir/link").unwrap()).unwrap();
+    assert_eq!(sym.kind, EntryKind::SymbolicLink);
+    assert_eq!(sym.symlink_target.as_deref(), Some("big.bin"));
+
+    // Cancellation honored on pure tar Seek indexing.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        read::index_archive(&tar_path, None, &cancelled),
+        Err(Error::Cancelled)
+    ));
+
+    // Zip Slip rejected on pure tar Seek indexing.
+    let slip_tar = tmp.path().join("slip.tar");
+    {
+        let mut raw = vec![0u8; 2048];
+        let name = b"../escape.txt";
+        raw[..name.len()].copy_from_slice(name);
+        raw[100..108].copy_from_slice(b"0000644\0");
+        raw[124..136].copy_from_slice(b"00000000001\0");
+        raw[148..156].copy_from_slice(b"        ");
+        raw[156] = b'0';
+        raw[257..263].copy_from_slice(b"ustar\0");
+        raw[263..265].copy_from_slice(b"00");
+        let sum: u32 = raw[..512].iter().map(|&b| u32::from(b)).sum();
+        let cksum = format!("{sum:06o}\0 ");
+        raw[148..156].copy_from_slice(cksum.as_bytes());
+        raw[512] = b'x';
+        fs::write(&slip_tar, raw).unwrap();
+    }
+    assert!(matches!(
+        read::index_archive(&slip_tar, None, &no_cancel()),
+        Err(Error::PathTraversal(_))
+    ));
+
+    // bytes_total populated for zip & 7z & xz, None for tar.
+    let (tar_tx, tar_rx) = watch::channel(Progress::default());
+    extract_all(
+        &tar_path,
+        &tmp.path().join("tar-out"),
+        &ExtractOptions::default(),
+        &no_cancel(),
+        Some(&tar_tx),
+    )
+    .unwrap();
+    assert_eq!(tar_rx.borrow().bytes_total, None);
+
+    let zip_path = tmp.path().join("prog.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.start_file("a.bin", SimpleFileOptions::default()).unwrap();
+        w.write_all(&payload).unwrap();
+        w.finish().unwrap();
+    }
+    let (zip_tx, zip_rx) = watch::channel(Progress::default());
+    extract_all(
+        &zip_path,
+        &tmp.path().join("zip-out"),
+        &ExtractOptions::default(),
+        &no_cancel(),
+        Some(&zip_tx),
+    )
+    .unwrap();
+    assert_eq!(zip_rx.borrow().bytes_total, Some(payload.len() as u64));
+    assert_eq!(zip_rx.borrow().bytes_done, payload.len() as u64);
+
+    let src_file = tmp.path().join("src.bin");
+    fs::write(&src_file, &payload).unwrap();
+    let sz_path = tmp.path().join("prog.7z");
+    create_archive(
+        std::slice::from_ref(&src_file),
+        &sz_path,
+        &CreateOptions {
+            format: WriteFormat::SevenZ,
+            level: CompressionLevel::Fast,
+            password: None,
+            encrypt_filenames: false,
+        },
+        &no_cancel(),
+        None,
+    )
+    .unwrap();
+    let (sz_tx, sz_rx) = watch::channel(Progress::default());
+    extract_all(
+        &sz_path,
+        &tmp.path().join("sz-out"),
+        &ExtractOptions::default(),
+        &no_cancel(),
+        Some(&sz_tx),
+    )
+    .unwrap();
+    assert_eq!(sz_rx.borrow().bytes_total, Some(payload.len() as u64));
+    assert_eq!(sz_rx.borrow().bytes_done, payload.len() as u64);
+
+    let xz_path = tmp.path().join("single.bin.xz");
+    {
+        let f = File::create(&xz_path).unwrap();
+        let mut enc = XzWriter::new(f, XzOptions::with_preset(1)).unwrap();
+        enc.write_all(&payload).unwrap();
+        enc.finish().unwrap();
+    }
+    let (xz_tx, xz_rx) = watch::channel(Progress::default());
+    extract_all(
+        &xz_path,
+        &tmp.path().join("xz-out"),
+        &ExtractOptions::default(),
+        &no_cancel(),
+        Some(&xz_tx),
+    )
+    .unwrap();
+    assert_eq!(xz_rx.borrow().bytes_total, Some(payload.len() as u64));
+    assert_eq!(xz_rx.borrow().bytes_done, payload.len() as u64);
 }
 
 #[test]

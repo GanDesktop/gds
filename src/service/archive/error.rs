@@ -57,4 +57,13 @@ pub enum Error {
         /// Conflicting source path.
         source_path: PathBuf,
     },
+
+    /// Destination filesystem lacks enough free space for the archive contents.
+    #[error("insufficient disk space: need {required} bytes, {available} bytes available")]
+    InsufficientSpace {
+        /// Total uncompressed bytes required by the extraction.
+        required: u64,
+        /// Free bytes available on the destination filesystem.
+        available: u64,
+    },
 }

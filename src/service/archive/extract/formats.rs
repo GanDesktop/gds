@@ -27,6 +27,22 @@ pub(super) fn extract_all_zip(
     if state.filter.is_none() {
         state.entries_total = archive.len();
     }
+    let mut total_bytes = 0u64;
+    for idx in 0..archive.len() {
+        if state.cancel.is_cancelled() {
+            state.report.cancelled = true;
+            return Ok(());
+        }
+        let header = archive
+            .by_index_data(idx)
+            .map_err(zip_reader::map_zip_error)?;
+        let decoded = zip_reader::decode_entry_name(&header);
+        if state.map_target(&decoded)?.is_some() && !header.is_dir() && !header.is_symlink() {
+            total_bytes = total_bytes.saturating_add(header.size());
+        }
+    }
+    state.bytes_total = Some(total_bytes);
+    state.check_destination_space()?;
 
     for idx in 0..archive.len() {
         if state.cancel.is_cancelled() {
@@ -238,6 +254,21 @@ pub(super) fn extract_all_sevenz(
     if state.filter.is_none() {
         state.entries_total = reader.archive().files.len();
     }
+    let mut total_bytes = 0u64;
+    for entry in &reader.archive().files {
+        if state.cancel.is_cancelled() {
+            state.report.cancelled = true;
+            return Ok(());
+        }
+        if entry.is_anti_item || entry.is_directory {
+            continue;
+        }
+        if state.map_target(&entry.name)?.is_some() {
+            total_bytes = total_bytes.saturating_add(entry.size);
+        }
+    }
+    state.bytes_total = Some(total_bytes);
+    state.check_destination_space()?;
 
     let mut callback_error: Option<Error> = None;
     let res = reader.for_each_entries_with_decision(|entry, data| {
@@ -360,6 +391,8 @@ pub(super) fn extract_all_single(
     let Some((inner, target)) = state.map_target(entry.inner_path.as_str())? else {
         return Ok(());
     };
+    state.bytes_total = entry.size;
+    state.check_destination_space()?;
     let mut reader = single::open_single_reader(archive_path, format)?;
     let _ = state.write_file(inner, target, &mut reader, None)?;
     Ok(())

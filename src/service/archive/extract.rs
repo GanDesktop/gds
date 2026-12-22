@@ -19,13 +19,21 @@ use super::{
     format::{ArchiveFormat, detect_format},
     read::check_cancelled,
 };
+pub(super) use safety::check_disk_space;
 use safety::{
-    apply_unix_mode, copy_with_limits, create_file_no_follow, ensure_real_dir_chain,
-    join_safe_relative, matches_filter, next_available_name, validate_safe_symlink,
+    CopyLimits, apply_unix_mode, available_disk_space, copy_with_limits, create_file_no_follow,
+    ensure_real_dir_chain, join_safe_relative, matches_filter, next_available_name,
+    validate_safe_symlink,
 };
 
-/// Default total extracted byte cap (16 GiB) guarding against accidental bombs.
+/// Legacy total extracted byte cap (16 GiB) available for callers opting into an explicit cap.
 pub const DEFAULT_MAX_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+/// Default maximum extraction-to-archive ratio guarding against zip bombs.
+pub const DEFAULT_MAX_COMPRESSION_RATIO: u64 = 200;
+
+/// Default minimum extracted bytes (128 MiB) before ratio-based bomb detection activates.
+pub const DEFAULT_BOMB_RATIO_MIN_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Progress snapshot broadcast during extraction or archive creation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,6 +63,8 @@ pub struct ExtractOptions {
     pub conflict: ConflictPolicy,
     pub max_total_bytes: Option<u64>,
     pub max_entry_count: Option<usize>,
+    pub max_compression_ratio: Option<u64>,
+    pub ratio_check_min_bytes: u64,
 }
 
 impl fmt::Debug for ExtractOptions {
@@ -65,6 +75,8 @@ impl fmt::Debug for ExtractOptions {
             .field("conflict", &self.conflict)
             .field("max_total_bytes", &self.max_total_bytes)
             .field("max_entry_count", &self.max_entry_count)
+            .field("max_compression_ratio", &self.max_compression_ratio)
+            .field("ratio_check_min_bytes", &self.ratio_check_min_bytes)
             .finish()
     }
 }
@@ -75,8 +87,10 @@ impl Default for ExtractOptions {
             password: None,
             strip_prefix: None,
             conflict: ConflictPolicy::Overwrite,
-            max_total_bytes: Some(DEFAULT_MAX_EXTRACT_BYTES),
+            max_total_bytes: None,
             max_entry_count: None,
+            max_compression_ratio: Some(DEFAULT_MAX_COMPRESSION_RATIO),
+            ratio_check_min_bytes: DEFAULT_BOMB_RATIO_MIN_BYTES,
         }
     }
 }
@@ -97,6 +111,8 @@ pub(super) struct ExtractState<'a> {
     pub(super) filter: Option<&'a HashSet<ArchivePath>>,
     pub(super) entries_total: usize,
     bytes_done: u64,
+    pub(super) bytes_total: Option<u64>,
+    archive_file_size: u64,
     traversed_by_dotdot: HashSet<PathBuf>,
     pub(super) report: ExtractReport,
 }
@@ -108,10 +124,14 @@ impl ExtractState<'_> {
                 entries_done: self.report.extracted.len() + self.report.skipped.len(),
                 entries_total: self.entries_total,
                 bytes_done: self.bytes_done,
-                bytes_total: None,
+                bytes_total: self.bytes_total,
                 current_item,
             });
         }
+    }
+
+    pub(super) fn check_destination_space(&self) -> Result<(), Error> {
+        check_disk_space(self.bytes_total, available_disk_space(self.dest_dir))
     }
 
     pub(super) fn map_target(
@@ -178,12 +198,37 @@ impl ExtractState<'_> {
             return Ok(true);
         };
         let mut out = create_file_no_follow(&target, true)?;
+        let entries_done = self.report.extracted.len() + self.report.skipped.len();
+        let entries_total = self.entries_total;
+        let bytes_total = self.bytes_total;
+        let progress = self.progress;
+        let item_name = inner.as_str();
+        let mut emit = |bytes_done: u64| {
+            if let Some(tx) = progress {
+                tx.send_replace(Progress {
+                    entries_done,
+                    entries_total,
+                    bytes_done,
+                    bytes_total,
+                    current_item: Some(item_name.to_owned()),
+                });
+            }
+        };
+        let limits = CopyLimits {
+            max_total_bytes: self.options.max_total_bytes,
+            max_compression_ratio: self.options.max_compression_ratio,
+            ratio_check_min_bytes: self.options.ratio_check_min_bytes,
+            archive_file_size: self.archive_file_size,
+        };
         let copy_res = copy_with_limits(
             reader,
             &mut out,
-            self.options.max_total_bytes,
+            &limits,
             &mut self.bytes_done,
             self.cancel,
+            progress
+                .is_some()
+                .then_some(&mut emit as &mut dyn FnMut(u64)),
         );
         drop(out);
         match copy_res {
@@ -395,6 +440,7 @@ fn extract_impl(
     let Some(format) = detect_format(archive_path)? else {
         return Err(Error::UnsupportedFormat(archive_path.display().to_string()));
     };
+    let archive_file_size = fs::metadata(archive_path)?.len().max(1);
     fs::create_dir_all(dest_dir)?;
 
     let mut state = ExtractState {
@@ -405,6 +451,8 @@ fn extract_impl(
         filter,
         entries_total: filter.map_or(0, HashSet::len),
         bytes_done: 0,
+        bytes_total: None,
+        archive_file_size,
         traversed_by_dotdot: HashSet::new(),
         report: ExtractReport::default(),
     };

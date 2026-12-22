@@ -4,12 +4,13 @@ use std::{
     fmt,
     fs::{self, File},
     io::{BufWriter, ErrorKind, Read, Write},
+    num::NonZeroU64,
     path::{Component, Path, PathBuf},
 };
 
 use bzip2::{Compression as BzCompression, write::BzEncoder};
 use flate2::{Compression as GzCompression, write::GzEncoder};
-use lzma_rust2::{XzOptions, XzWriter};
+use lzma_rust2::{XzOptions, XzWriter, XzWriterMt};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, Password,
     encoder_options::{AesEncoderOptions, EncoderOptions, Lzma2Options},
@@ -28,6 +29,38 @@ use super::{
 };
 
 const COPY_BUF_BYTES: usize = 64 * 1024;
+const ZIP64_TOTAL_BYTES_THRESHOLD: u64 = 3_500_000_000;
+const ZIP64_ENTRY_COUNT_THRESHOLD: usize = 60_000;
+const MAX_COMPRESSION_THREADS: usize = 8;
+
+/// Returns whether a ZIP entry should enable ZIP64 headers based on item size,
+/// aggregate uncompressed size (margin below 4 GiB), or entry count (margin below 65,535).
+pub(super) fn should_use_zip64(
+    item_size: u64,
+    total_uncompressed: u64,
+    entry_count: usize,
+) -> bool {
+    item_size > u32::MAX as u64
+        || total_uncompressed > ZIP64_TOTAL_BYTES_THRESHOLD
+        || entry_count > ZIP64_ENTRY_COUNT_THRESHOLD
+}
+
+/// Computes a bounded worker thread count, reserving one core for UI responsiveness.
+pub(super) fn compression_worker_threads(parallelism: usize) -> u32 {
+    u32::try_from(
+        parallelism
+            .saturating_sub(1)
+            .clamp(1, MAX_COMPRESSION_THREADS),
+    )
+    .unwrap_or(1)
+}
+
+fn default_compression_threads() -> u32 {
+    let parallelism = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    compression_worker_threads(parallelism)
+}
 
 /// Configuration for creating a new archive via [`create_archive`].
 #[derive(Clone)]
@@ -367,13 +400,18 @@ fn write_zip(
         CompressionLevel::Maximum => 9,
     };
     let password = options.password.as_deref().filter(|p| !p.is_empty());
+    let total_uncompressed = items
+        .iter()
+        .map(|item| item.size)
+        .fold(0u64, u64::saturating_add);
+    let entry_count = items.len();
 
     for item in items {
         check_cancelled(stats.cancel)?;
         let base_opts = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(zip_level))
-            .large_file(item.size > u32::MAX as u64);
+            .large_file(should_use_zip64(item.size, total_uncompressed, entry_count));
         match &item.kind {
             SourceEntryKind::Directory => {
                 let dir_name = format!("{}/", item.archive_name.trim_end_matches('/'));
@@ -458,12 +496,25 @@ fn write_tar(
                 CompressionLevel::Normal => 6,
                 CompressionLevel::Maximum => 7,
             };
-            let encoder = XzWriter::new(buffered, XzOptions::with_preset(preset))?;
-            let mut builder = tar::Builder::new(encoder);
-            append_tar_items(&mut builder, items, stats)?;
-            let encoder = builder.into_inner()?;
-            let mut inner = encoder.finish()?;
-            inner.flush()?;
+            let threads = default_compression_threads();
+            if threads > 1 {
+                let mut xz_opts = XzOptions::with_preset(preset);
+                let block_size = u64::from(xz_opts.lzma_options.dict_size).max(1);
+                xz_opts.set_block_size(NonZeroU64::new(block_size));
+                let encoder = XzWriterMt::new(buffered, xz_opts, threads)?;
+                let mut builder = tar::Builder::new(encoder);
+                append_tar_items(&mut builder, items, stats)?;
+                let encoder = builder.into_inner()?;
+                let mut inner = encoder.finish()?;
+                inner.flush()?;
+            } else {
+                let encoder = XzWriter::new(buffered, XzOptions::with_preset(preset))?;
+                let mut builder = tar::Builder::new(encoder);
+                append_tar_items(&mut builder, items, stats)?;
+                let encoder = builder.into_inner()?;
+                let mut inner = encoder.finish()?;
+                inner.flush()?;
+            }
         }
         WriteFormat::TarZst => {
             let zstd_level = match level {
@@ -471,7 +522,11 @@ fn write_tar(
                 CompressionLevel::Normal => 3,
                 CompressionLevel::Maximum => 15,
             };
-            let encoder = ZstdEncoder::new(buffered, zstd_level)?;
+            let mut encoder = ZstdEncoder::new(buffered, zstd_level)?;
+            let threads = default_compression_threads();
+            if threads > 1 {
+                encoder.multithread(threads)?;
+            }
             let mut builder = tar::Builder::new(encoder);
             append_tar_items(&mut builder, items, stats)?;
             let encoder = builder.into_inner()?;

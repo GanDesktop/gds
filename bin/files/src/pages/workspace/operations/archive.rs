@@ -56,8 +56,13 @@ pub(in crate::pages::workspace) fn format_archive_progress(progress: &Progress) 
     if progress.bytes_done > 0 {
         let done = EntryPresentation::format_size(progress.bytes_done);
         if let Some(total) = progress.bytes_total.filter(|total| *total > 0) {
+            let pct = u128::from(progress.bytes_done)
+                .saturating_mul(100)
+                .checked_div(u128::from(total))
+                .unwrap_or(0)
+                .min(100);
             parts.push(format!(
-                "{done} / {}",
+                "{pct}% · {done} / {}",
                 EntryPresentation::format_size(total)
             ));
         } else {
