@@ -19,6 +19,7 @@ APPLICATIONS = {
     "agents": ("io.github.GanDesktop.GdsAgents", "Development;Utility;"),
     "mail": ("io.github.GanDesktop.Mail", "Network;Email;"),
     "images": ("io.github.GanDesktop.GdsImages", "Graphics;2DGraphics;RasterGraphics;Viewer;"),
+    "calendar": ("io.github.GanDesktop.GdsCalendar", "Office;Calendar;"),
 }
 
 
@@ -120,7 +121,7 @@ def main():
     applications = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
     selected = [args.application]
     if args.application == "all":
-        selected = list(APPLICATIONS) if args.remove else ["files", "images", "mail"]
+        selected = list(APPLICATIONS) if args.remove else ["files", "images", "mail", "calendar"]
     for app in selected:
         app_id, categories = APPLICATIONS[app]
         binary = Path(os.environ.get("CARGO_TARGET_DIR") or project / "target") / "debug" / f"gds-{app}"
@@ -154,7 +155,7 @@ def main():
         for path, backup in backups:
             save_original(path, backup)
         write(launcher, f'#!/usr/bin/env bash\n{MARKER}\nexec {command} "$@"\n', 0o755)
-        arguments = " -- %U" if app in ("files", "mail") else (" -- %f" if app == "images" else "")
+        arguments = " -- %U" if app in ("files", "mail", "calendar") else (" -- %f" if app == "images" else "")
         if app == "files":
             extra_entries = "MimeType=inode/directory;\nActions=new-window;\nStartupNotify=true\n"
             extra_sections = f"""
@@ -166,6 +167,23 @@ Exec={desktop_argument(launcher)} --new-window
         elif app == "mail":
             extra_entries = "MimeType=x-scheme-handler/mailto;message/rfc822;\nStartupNotify=true\n"
             extra_sections = ""
+        elif app == "calendar":
+            extra_entries = (
+                "MimeType=text/calendar;text/x-vcalendar;x-scheme-handler/webcal;x-scheme-handler/webcals;\n"
+                "Actions=new-event;today;\n"
+                "StartupNotify=true\n"
+            )
+            extra_sections = f"""
+[Desktop Action new-event]
+Name=New Event
+Name[zh_CN]=新建事件
+Exec={desktop_argument(launcher)} --new-event
+
+[Desktop Action today]
+Name=Go to Today
+Name[zh_CN]=转到今天
+Exec={desktop_argument(launcher)} --today
+"""
         elif app == "images":
             image_mimes = tomllib.loads((project / "assets/images/mime-types.toml").read_text())[
                 "mime_types"

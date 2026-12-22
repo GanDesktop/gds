@@ -1,0 +1,87 @@
+.gds-toggle-group.zui-toggle-group {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.gds-toggle-group.zui-toggle-group[data-compact="true"] {
+    gap: 3px;
+}
+
+.gds-toggle-group.zui-toggle-group[data-stretch="true"] {
+    width: 100%;
+    flex-wrap: nowrap;
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 34px;
+    min-height: var(--gds-icon-button-size, 32px);
+    height: auto;
+    padding: 4px 10px;
+    border-radius: var(--gds-radius-control, 6px);
+    border: 1px solid var(--gds-outline);
+    background-color: var(--gds-content);
+    color: var(--gds-muted-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.25;
+    font-weight: 500;
+    box-shadow: none;
+    outline: none;
+    cursor: pointer;
+    user-select: none;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-toggle-group.zui-toggle-group[data-compact="true"][data-spacing] > .gds-toggle-group__item.zui-toggle-group__item {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 6px;
+}
+
+.gds-toggle-group.zui-toggle-group[data-stretch="true"][data-spacing] > .gds-toggle-group__item.zui-toggle-group__item {
+    flex: 1 1 0%;
+    min-width: 0px;
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-content));
+    color: var(--gds-foreground);
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--gds-foreground) 14%, var(--gds-content));
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item[data-state="on"],
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item[data-state="on"]:hover {
+    background-color: var(--gds-selection);
+    border-color: color-mix(in srgb, var(--gds-primary) 55%, transparent);
+    color: var(--gds-selection-foreground);
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+.gds-toggle-group.zui-toggle-group[data-spacing] > .gds-toggle-group__item.zui-toggle-group__item[data-state="on"]:focus-visible {
+    outline-color: var(--gds-selection-foreground);
+}

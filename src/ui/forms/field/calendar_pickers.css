@@ -1,0 +1,267 @@
+.gds-mini-cal,
+.gds-period-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.gds-period-picker__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0px 2px;
+}
+
+.gds-period-picker__title {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 1.4;
+    font-weight: 600;
+    color: var(--gds-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-period-picker__nav {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+}
+
+.gds-period-picker__grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+}
+
+.gds-period-picker__row {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    width: 100%;
+}
+
+.gds-period-picker__cell {
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: var(--gds-control-height, 36px);
+    border-radius: var(--gds-radius-control, 6px);
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-surface);
+    color: var(--gds-surface-foreground);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-period-picker__cell:hover {
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-surface));
+    border-color: var(--gds-primary);
+}
+
+.gds-period-picker__cell:active {
+    background-color: color-mix(in srgb, var(--gds-foreground) 14%, var(--gds-surface));
+}
+
+.gds-period-picker__cell:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-period-picker__cell[data-selected="true"],
+.gds-period-picker__cell[data-selected="true"]:hover {
+    background-color: var(--gds-selection);
+    border-color: var(--gds-primary);
+    color: var(--gds-selection-foreground);
+}
+
+.gds-period-picker__cell[data-today="true"],
+.gds-period-picker__cell[data-today="true"]:hover {
+    background-color: var(--gds-primary);
+    border-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+}
+
+.gds-period-picker__cell[data-today="true"][data-selected="true"] {
+    outline: 2px solid var(--gds-primary-foreground);
+    outline-offset: -3px;
+}
+
+.gds-period-picker__cell-text {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-mini-cal__dows {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+}
+
+.gds-mini-cal__wk-col,
+.gds-mini-cal__wk-num {
+    width: 24px;
+    flex-shrink: 0;
+    text-align: center;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 1.3;
+    color: var(--gds-muted-foreground);
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-mini-cal__dow {
+    flex: 1 1 0px;
+    min-width: 0px;
+    text-align: center;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.gds-mini-cal__grid {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.gds-mini-cal__week {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    border-radius: var(--gds-radius-control, 6px);
+    padding: 1px 0px;
+    box-sizing: border-box;
+}
+
+.gds-mini-cal__week[data-week-selected="true"] {
+    background-color: color-mix(in srgb, var(--gds-primary) 12%, transparent);
+}
+
+.gds-mini-cal__day {
+    position: relative;
+    flex: 1 1 0px;
+    min-width: 0px;
+    height: 30px;
+    padding-bottom: 3px;
+    border-radius: var(--gds-radius-control, 6px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    user-select: none;
+    color: var(--gds-foreground);
+    outline: none;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-mini-cal__day:hover {
+    background-color: var(--gds-hover);
+}
+
+.gds-mini-cal__day:active {
+    background-color: var(--gds-pressed);
+}
+
+.gds-mini-cal__day:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-mini-cal__day[data-outside="true"] {
+    color: var(--gds-muted-foreground);
+    opacity: 0.55;
+}
+
+.gds-mini-cal__day[data-selected="true"],
+.gds-mini-cal__day[data-selected="true"]:hover {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+    opacity: 1;
+}
+
+.gds-mini-cal__day[data-today="true"],
+.gds-mini-cal__day[data-today="true"]:hover {
+    background-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+    opacity: 1;
+}
+
+.gds-mini-cal__day[data-today="true"][data-selected="true"] {
+    outline: 2px solid var(--gds-primary-foreground);
+    outline-offset: -3px;
+}
+
+.gds-mini-cal__day-num {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.2;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-mini-cal__dot {
+    position: absolute;
+    bottom: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 4px;
+    height: 4px;
+    border-radius: 9999px;
+    background-color: var(--gds-primary);
+    pointer-events: none;
+}
+
+.gds-mini-cal__day[data-selected="true"] .gds-mini-cal__dot {
+    background-color: var(--gds-selection-foreground);
+}
+
+.gds-mini-cal__day[data-today="true"] .gds-mini-cal__dot {
+    background-color: var(--gds-primary-foreground);
+}
+
+.gds-datetime-picker {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0px;
+}
+
+.gds-datetime-picker__date {
+    flex: 1 1 140px;
+    min-width: 120px;
+}
+
+.gds-datetime-picker__time {
+    flex-shrink: 0;
+}

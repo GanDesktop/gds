@@ -1,0 +1,33 @@
+.gds-separator.zui-separator {
+    background-color: var(--gds-border);
+}
+
+.gds-separator-labeled {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    width: 100%;
+    min-width: 0px;
+    gap: 10px;
+}
+
+.gds-separator-labeled__line {
+    flex: 1 1 0%;
+    min-width: 8px;
+    height: 1px;
+    background-color: var(--gds-border);
+}
+
+.gds-separator-labeled__text {
+    flex: 0 1 auto;
+    min-width: 0px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    color: var(--gds-muted-foreground);
+    white-space: nowrap;
+    user-select: none;
+}

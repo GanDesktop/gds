@@ -1,0 +1,42 @@
+.cal-rpane {
+    background-color: var(--gds-content-bg, var(--gds-content));
+    border-left: 1px solid var(--gds-border);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    align-self: stretch;
+    min-height: 0px;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.cal-rpane-overlay {
+    height: 100%;
+}
+
+.cal-rpane-head {
+    height: 44px;
+    min-height: 44px;
+    padding: 0px 10px;
+    border-bottom: 1px solid var(--gds-border);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.cal-rpane-head__tabs {
+    min-width: 0px;
+    flex: 0 1 auto;
+}
+
+.cal-rpane-head__actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}

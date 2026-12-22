@@ -15,7 +15,8 @@ use zgui::view::time::{TimeoutHandle, set_timeout};
 use zgui::view::{ScrollBehavior, ScrollTarget};
 use zgui::vocab::{Key, Modifiers, NamedKey, SharedString};
 use zgui::{component, include_css, view};
-use zgui_ui::prelude::*;
+use zgui_ui::VirtualListProps;
+use zgui_ui_primitives::Binding;
 
 pub use window::{Options, init, is_enabled, open, store};
 
@@ -23,8 +24,13 @@ use crate::app::Gds;
 use crate::i18n;
 use crate::service::logs::{Entry, Level, Store};
 use crate::ui::button::{ButtonSize, IconButtonProps};
+use crate::ui::clipboard::CopyButtonProps;
 use crate::ui::field::InputFieldProps;
-use crate::ui::icon::{IconName, IconProps};
+use crate::ui::icon::IconName;
+use crate::ui::select::{SelectFieldProps, SelectOption};
+use crate::ui::tabs::{
+    TabsActivation, TabsContentProps, TabsListProps, TabsProps, TabsTriggerProps, TabsVariant,
+};
 use crate::ui::task_manager::{TaskManagerViewProps, toggle_selected_id};
 use crate::ui::tooltip::wrap_tokens;
 use filters::{ALL_KEY, FilterState, level_to_key};
@@ -107,7 +113,6 @@ pub fn LogViewer() -> impl IntoView {
     let root_ref = NodeRef::new();
     let list_ref = NodeRef::new();
     let search_ref = NodeRef::new();
-    let clipboard = try_use_clipboard();
     let pending_timer: Rc<std::cell::RefCell<Option<TimeoutHandle>>> =
         Rc::new(std::cell::RefCell::new(None));
     let initial_scroll_done = Rc::new(Cell::new(false));
@@ -328,42 +333,43 @@ pub fn LogViewer() -> impl IntoView {
         })
     });
 
-    let target_options_view = move || -> Vec<AnyView> {
+    let level_options = Signal::derive_local(|| {
+        vec![
+            SelectOption::new(level_to_key(None), i18n::text("logs-all")),
+            SelectOption::new(level_to_key(Some(Level::Trace)), "TRACE"),
+            SelectOption::new(level_to_key(Some(Level::Debug)), "DEBUG"),
+            SelectOption::new(level_to_key(Some(Level::Info)), "INFO"),
+            SelectOption::new(level_to_key(Some(Level::Warn)), "WARN"),
+            SelectOption::new(level_to_key(Some(Level::Error)), "ERROR"),
+        ]
+    });
+
+    let target_options = Signal::derive_local(move || {
         let list = targets.get();
         let mut items = Vec::with_capacity(list.len() + 1);
-        items.push(AnyView::new(view! {
-            SelectItem(value = ALL_KEY) {{move || i18n::text("logs-all-targets")}}
-        }));
+        items.push(SelectOption::new(ALL_KEY, i18n::text("logs-all-targets")));
         for target in list {
             let label = target.clone();
-            items.push(AnyView::new(view! {
-                SelectItem(value = target) {{label}}
-            }));
+            items.push(SelectOption::new(target, label));
         }
         items
-    };
+    });
 
     let detail_panel = move || {
         let entry = selected_entry.get()?;
         let copy_text = entry.text();
         let wrapped = wrap_tokens(&copy_text);
-        let clip = clipboard.clone();
         Some(view! {
             box(class = "gds-logs-detail", attr:data-testid = "logs-detail") {
                 scroll(class = "gds-logs-detail-body", attr:data-testid = "logs-detail-text") {
                     text {{wrapped}}
                 }
                 box(class = "gds-logs-detail-actions") {
-                    IconButton(
-                        icon = IconName::Copy,
-                        label = copy_label,
+                    CopyButton(
+                        value = Signal::stored_local(copy_text),
+                        a11y_label = copy_label,
                         size = ButtonSize::IconSm,
                         attr:data-testid = "logs-copy",
-                        on:click = move |_| {
-                            if let Some(clip) = clip.as_ref() {
-                                clip.set_text(ClipboardKind::Standard, copy_text.clone());
-                            }
-                        },
                     )
                     IconButton(
                         icon = IconName::X,
@@ -383,33 +389,20 @@ pub fn LogViewer() -> impl IntoView {
         view! {
             box(class = "gds-logs-panel") {
                 box(class = "gds-logs-toolbar", attr:data-testid = "logs-toolbar") {
-                    Select(
+                    SelectField(
                         value = level_key,
                         open = level_open,
-                    ) {
-                        SelectTrigger(class = "gds-logs-select") {
-                            SelectValue(placeholder = String::from(" "))
-                        }
-                        SelectContent {
-                            SelectItem(value = level_to_key(None)) {{move || i18n::text("logs-all")}}
-                            SelectItem(value = level_to_key(Some(Level::Trace))) {"TRACE"}
-                            SelectItem(value = level_to_key(Some(Level::Debug))) {"DEBUG"}
-                            SelectItem(value = level_to_key(Some(Level::Info))) {"INFO"}
-                            SelectItem(value = level_to_key(Some(Level::Warn))) {"WARN"}
-                            SelectItem(value = level_to_key(Some(Level::Error))) {"ERROR"}
-                        }
-                    }
-                    Select(
+                        options = level_options,
+                        placeholder = String::from(" "),
+                        class = "gds-logs-select",
+                    )
+                    SelectField(
                         value = target_key,
                         open = target_open,
-                    ) {
-                        SelectTrigger(class = "gds-logs-select-target") {
-                            SelectValue(placeholder = String::from(" "))
-                        }
-                        SelectContent {
-                            {target_options_view}
-                        }
-                    }
+                        options = target_options,
+                        placeholder = String::from(" "),
+                        class = "gds-logs-select-target",
+                    )
                     box(class = "gds-logs-search-wrap") {
                         InputField(
                             node_ref = search_ref,
@@ -508,13 +501,19 @@ pub fn LogViewer() -> impl IntoView {
         AnyView::new(view! {
             Tabs(value = active_tab, activation = TabsActivation::Manual, class = "gds-logs-tabs") {
                 box(class = "gds-logs-tabs-header") {
-                    TabsList(variant = TabsListVariant::Line, class = "gds-tab-bar") {
-                        TabsTrigger(value = "logs", a11y:label = move || SharedString::from(i18n::text("logs-tab-logs"))) {
-                            Icon(name = IconName::FileText, size = 14.0, a11y:hidden = true)
+                    TabsList(variant = TabsVariant::Underline, class = "gds-tab-bar") {
+                        TabsTrigger(
+                            value = "logs",
+                            icon = IconName::FileText,
+                            a11y:label = move || SharedString::from(i18n::text("logs-tab-logs")),
+                        ) {
                             text {{move || i18n::text("logs-tab-logs")}}
                         }
-                        TabsTrigger(value = "tasks", a11y:label = move || SharedString::from(i18n::text("logs-tab-tasks"))) {
-                            Icon(name = IconName::ListTodo, size = 14.0, a11y:hidden = true)
+                        TabsTrigger(
+                            value = "tasks",
+                            icon = IconName::ListTodo,
+                            a11y:label = move || SharedString::from(i18n::text("logs-tab-tasks")),
+                        ) {
                             text {{move || i18n::text("logs-tab-tasks")}}
                         }
                     }

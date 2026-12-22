@@ -1,0 +1,30 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Name[zh_CN]=日历
+GenericName=Calendar
+GenericName[zh_CN]=日历
+Comment=Manage schedules, events, and reminders
+Comment[zh_CN]=管理日程、事件与提醒
+Keywords=calendar;events;schedule;appointments;reminders;ics;caldav;vdir;
+Keywords[zh_CN]=日历;日程;事件;约会;提醒;会议;ics;caldav;
+Exec=gds-calendar -- %U
+Icon=io.github.GanDesktop.GdsCalendar
+Categories=Office;Calendar;
+MimeType=text/calendar;text/x-vcalendar;x-scheme-handler/webcal;x-scheme-handler/webcals;
+StartupNotify=true
+StartupWMClass=io.github.GanDesktop.GdsCalendar
+Terminal=false
+DBusActivatable=true
+SingleMainWindow=true
+Actions=new-event;today;
+
+[Desktop Action new-event]
+Name=New Event
+Name[zh_CN]=新建事件
+Exec=gds-calendar --new-event
+
+[Desktop Action today]
+Name=Go to Today
+Name[zh_CN]=转到今天
+Exec=gds-calendar --today

@@ -29,9 +29,9 @@ icon = "assets/images/icon-solid.svg"
 name = "GDS Mail"
 icon = "assets/mail/icon-solid.svg"
 
-[package.metadata.gds.about.applications.calendar]
+[package.metadata.gds.about.applications.gds-calendar]
 name = "GDS Calendar"
-icon = "examples/calendar/assets/icon-solid.svg"
+icon = "assets/calendar/icon-solid.svg"
 
 [workspace]
 members = []
@@ -106,15 +106,20 @@ name = "gds-mail"
 path = "bin/mail/src/main.rs"
 required-features = ["mail"]
 
+[[bin]]
+name = "gds-calendar"
+path = "bin/calendar/src/main.rs"
+required-features = ["calendar"]
+
 [[example]]
 name = "mail-reader"
 path = "bin/mail/src/demo.rs"
 required-features = ["mail-reader-demo"]
 
 [[example]]
-name = "calendar"
-path = "examples/calendar/main.rs"
-required-features = ["calendar-demo"]
+name = "component-browser"
+path = "examples/component-browser/main.rs"
+required-features = ["ui"]
 
 [features]
 # Capability features. Dependencies are declared once in the group of the
@@ -122,16 +127,18 @@ required-features = ["calendar-demo"]
 # uses directly.
 default = []
 mail-reader-demo = ["mail"]
-# GDS Calendar demo (`examples/calendar`): vdir storage, RFC 5545/4791/6578 CalDAV codec and the Wayland UI.
-calendar-demo = [
+# GDS Calendar (`bin/calendar`): vdir storage, RFC 5545/4791/6578 CalDAV sync and the Wayland UI.
+calendar = [
     "ui", "desktop", "dep:clap", "dep:chrono", "dep:chrono-tz", "dep:icalendar", "dep:rrule",
     "dep:encoding_rs", "dep:uuid", "dep:serde", "dep:serde_json", "dep:toml", "dep:tempfile",
     "dep:notify", "dep:thiserror", "dep:anyhow", "dep:directories", "dep:open", "dep:roxmltree",
     "dep:tokio", "dep:sha2", "dep:url", "dep:base64", "dep:zbus", "dep:zgui", "dep:zgui-ui",
-    "dep:zgui-ui-primitives",
+    "dep:zgui-ui-primitives", "dep:oo7", "dep:nix", "dep:rustls", "dep:tokio-rustls",
+    "dep:rustls-native-certs", "dep:webpki-roots", "dep:icu_calendar",
+    "ashpd/file_chooser", "ashpd/background", "ashpd/network_monitor",
 ]
-calendar-demo-e2e = [
-    "calendar-demo",
+calendar-e2e = [
+    "calendar",
     "dep:image",
     "dep:zgui-platform-headless",
     "dep:zgui-render-wgpu",
@@ -198,7 +205,7 @@ ui = [
     "appearance", "i18n", "persistence", "persistence-settings", "logs", "terminal", "file-inspection",
     "dep:zgui", "dep:zgui-ui", "dep:zgui-ui-tokens", "dep:zgui-ui-primitives",
     "dep:zgui-image",
-    "dep:anyhow",
+    "dep:anyhow", "dep:markdown",
     "dep:unicode-segmentation", "dep:unicode-width", "dep:chrono",
 ]
 context-actions = [
@@ -366,6 +373,7 @@ encoding_rs = { version = "0.8", optional = true }
 csv = { version = "1.4", optional = true }
 chrono-tz = { version = "0.10.4", optional = true, features = ["serde"] }
 icalendar = { version = "0.17.17", optional = true }
+icu_calendar = { version = "2.4", optional = true }
 rrule = { version = "0.14", optional = true }
 cssparser = { version = "0.37", optional = true }
 mailparse = { version = "0.16", optional = true }
@@ -413,8 +421,11 @@ bas = { package = "bas-client", git = "https://github.com/GanDesktop/bas", branc
 dirs = { version = "6", optional = true }
 rodio = { version = "=0.21.1", optional = true, default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "tracing"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 tonic = { version = "0.14", features = ["tls-ring"], optional = true }
 vt100 = { version = "0.16", optional = true }
+webpki-roots = { version = "1.0", optional = true }
 which = { version = "8", optional = true }
 
 # Command-line entry points (Files, Agents and Portal).

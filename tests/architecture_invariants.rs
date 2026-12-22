@@ -14,11 +14,12 @@ use std::{
 use serde_json::Value as JsonValue;
 use toml::Value as TomlValue;
 
-const ACTIVE_GUI_APPS: &[&str] = &["files", "images", "mail"];
+const ACTIVE_GUI_APPS: &[&str] = &["files", "images", "mail", "calendar"];
 const ACTIVE_BINS: &[&str] = &[
     "gds-files",
     "gds-images",
     "gds-mail",
+    "gds-calendar",
     "xdg-desktop-portal-gds",
 ];
 const EXCLUDED_UNMIGRATED_BINS: &[&str] = &["gds-agents", "gds-nixes"];
@@ -455,7 +456,7 @@ fn no_first_party_async_io_and_tokio_dbus_deps() {
     // 2. In the full GUI feature graph, verify `gds` never directly pulls async-io crates,
     // no non-async-* crate has a mandatory normal dep on them, and only the known Wayland/AT-SPI
     // upstream boundary (`zgui-platform-wayland` / `accesskit_unix`) enables `zbus` default features.
-    let meta = run_cargo_metadata("files,images,mail,portal");
+    let meta = run_cargo_metadata("files,images,mail,portal,calendar");
     let graph = build_normal_graph(&meta);
 
     if let Some(root_children) = graph.normal_edges.get(&graph.root_id) {
@@ -520,7 +521,7 @@ fn no_first_party_async_io_and_tokio_dbus_deps() {
     }
     assert!(
         bad_edges.is_empty(),
-        "unexpected crates pull async-io or default-feature zbus in files,images,mail,portal:\n{}",
+        "unexpected crates pull async-io or default-feature zbus in files,images,mail,portal,calendar:\n{}",
         bad_edges.join("\n")
     );
 }
@@ -1167,28 +1168,185 @@ fn service_never_imports_ui_or_zgui() {
 #[test]
 fn calendar_entities_never_import_ui_or_zgui() {
     assert_dir_never_imports_ui_or_zgui(
-        &repo_root().join("examples/calendar/src/entities"),
-        "examples/calendar/src/entities/**",
+        &repo_root().join("bin/calendar/src/entities"),
+        "bin/calendar/src/entities/**",
     );
 }
 
 fn shared_ui_layer_of_export(symbol: &str) -> Option<&'static str> {
     match symbol {
-        "primitives" | "capacity" | "icon" | "spinner" | "styles" | "themed_icon" | "tooltip"
-        | "metadata" | "CapacityBar" | "CapacityBarProps" | "CapacityTone" | "Icon"
-        | "IconName" | "IconProps" | "Spinner" | "SpinnerProps" | "IconCandidates"
-        | "IconThemeRegistry" | "PathIcon" | "PathIconProps" | "ThemedIcon" | "ThemedIconProps" => {
-            Some("primitives")
-        }
+        "primitives"
+        | "avatar"
+        | "badge"
+        | "capacity"
+        | "card"
+        | "empty"
+        | "icon"
+        | "kbd"
+        | "link"
+        | "separator"
+        | "spinner"
+        | "styles"
+        | "themed_icon"
+        | "tooltip"
+        | "metadata"
+        | "Avatar"
+        | "AvatarBadge"
+        | "AvatarBadgeProps"
+        | "AvatarGroup"
+        | "AvatarGroupCount"
+        | "AvatarGroupCountProps"
+        | "AvatarGroupProps"
+        | "AvatarProps"
+        | "AvatarSize"
+        | "initials_for_name"
+        | "Badge"
+        | "BadgeProps"
+        | "BadgeVariant"
+        | "Card"
+        | "CardAction"
+        | "CardActionProps"
+        | "CardContent"
+        | "CardContentProps"
+        | "CardDescription"
+        | "CardDescriptionProps"
+        | "CardFooter"
+        | "CardFooterProps"
+        | "CardHeader"
+        | "CardHeaderProps"
+        | "CardProps"
+        | "CardTitle"
+        | "CardTitleProps"
+        | "GroupBox"
+        | "GroupBoxProps"
+        | "Tag"
+        | "TagProps"
+        | "TagSize"
+        | "TagTone"
+        | "EmptyState"
+        | "EmptyStateProps"
+        | "Kbd"
+        | "KbdGroup"
+        | "KbdGroupProps"
+        | "KbdProps"
+        | "Link"
+        | "LinkProps"
+        | "LinkTone"
+        | "Separator"
+        | "SeparatorOrientation"
+        | "SeparatorProps"
+        | "progress"
+        | "Progress"
+        | "ProgressProps"
+        | "ProgressSize"
+        | "ProgressTone"
+        | "RingProgress"
+        | "RingProgressProps"
+        | "selectable_text"
+        | "SelectableText"
+        | "SelectableTextProps"
+        | "skeleton"
+        | "Skeleton"
+        | "SkeletonProps"
+        | "SkeletonText"
+        | "SkeletonTextProps"
+        | "SkeletonVariant"
+        | "CapacityBar"
+        | "CapacityBarProps"
+        | "CapacityTone"
+        | "Icon"
+        | "IconName"
+        | "IconProps"
+        | "Spinner"
+        | "SpinnerProps"
+        | "IconCandidates"
+        | "IconThemeRegistry"
+        | "PathIcon"
+        | "PathIconProps"
+        | "ThemedIcon"
+        | "ThemedIconProps" => Some("primitives"),
         "interaction" | "actions" | "drag" | "keytips" | "region" | "shortcut" | "DragCard"
         | "HeldModifier" | "Shortcut" | "ShortcutBadge" | "ShortcutBadgeProps" | "ShortcutHint"
         | "ShortcutHintProps" => Some("interaction"),
-        "controls" | "button" | "disclosure" | "list" | "menu" | "time" | "IconButton"
-        | "IconButtonProps" | "ListSurface" => Some("controls"),
+        "controls"
+        | "accordion"
+        | "button"
+        | "clipboard"
+        | "description_list"
+        | "disclosure"
+        | "hover_card"
+        | "list"
+        | "markdown"
+        | "menu"
+        | "overflow_toolbar"
+        | "popover"
+        | "tabs"
+        | "time"
+        | "tree"
+        | "Accordion"
+        | "AccordionContent"
+        | "AccordionContentProps"
+        | "AccordionItem"
+        | "AccordionItemProps"
+        | "AccordionProps"
+        | "AccordionSelection"
+        | "AccordionTrigger"
+        | "AccordionTriggerProps"
+        | "HoverCard"
+        | "HoverCardContent"
+        | "HoverCardContentProps"
+        | "HoverCardProps"
+        | "HoverCardTrigger"
+        | "HoverCardTriggerProps"
+        | "IconButton"
+        | "IconButtonProps"
+        | "ListSurface"
+        | "OverflowAction"
+        | "OverflowToolbar"
+        | "OverflowToolbarProps"
+        | "CopyButton"
+        | "CopyButtonProps"
+        | "DescriptionLayout"
+        | "DescriptionList"
+        | "DescriptionListProps"
+        | "DescriptionRow"
+        | "DescriptionRowProps"
+        | "DescriptionSize"
+        | "DescriptionValueAlign"
+        | "MarkdownView"
+        | "MarkdownViewProps"
+        | "is_safe_markdown_url"
+        | "parse_gfm_blocks"
+        | "AnchoredPopover"
+        | "AnchoredPopoverProps"
+        | "PopoverRect"
+        | "RectPopover"
+        | "RectPopoverProps"
+        | "Tabs"
+        | "TabsActivation"
+        | "TabsContent"
+        | "TabsContentProps"
+        | "TabsList"
+        | "TabsListProps"
+        | "TabsProps"
+        | "TabsSize"
+        | "TabsTrigger"
+        | "TabsTriggerProps"
+        | "TabsVariant"
+        | "TreeCheckState"
+        | "TreeEntry"
+        | "TreeItem"
+        | "TreeKeyAction"
+        | "TreeView"
+        | "TreeViewProps"
+        | "compute_check_states"
+        | "toggle_tree_check"
+        | "visible_tree_window" => Some("controls"),
         "layout"
         | "frame"
         | "navigation"
         | "page"
+        | "resizable"
         | "sidebar"
         | "split"
         | "window"
@@ -1212,33 +1370,91 @@ fn shared_ui_layer_of_export(symbol: &str) -> Option<&'static str> {
         | "NavItem"
         | "NavItemProps"
         | "ContentPage"
+        | "ResizableHandle"
+        | "ResizableHandleProps"
+        | "ResizableOrientation"
+        | "ResizablePanel"
+        | "ResizablePanelGroup"
+        | "ResizablePanelGroupProps"
+        | "ResizablePanelProps"
         | "SidebarPresentation"
         | "SidebarState"
         | "use_sidebar_presentation"
         | "use_sidebar_presentation_widths" => Some("layout"),
         "forms"
+        | "checkbox"
+        | "color_picker"
         | "field"
+        | "form_field"
+        | "radio"
         | "segmented"
+        | "select"
         | "settings"
         | "switch"
+        | "toggle_group"
+        | "Checkbox"
+        | "CheckboxGroup"
+        | "CheckboxGroupOption"
+        | "CheckboxGroupOrientation"
+        | "CheckboxGroupProps"
+        | "CheckboxProps"
+        | "CheckboxSize"
+        | "CheckboxState"
+        | "ColorPicker"
+        | "ColorPickerProps"
+        | "ColorSwatchGroup"
+        | "ColorSwatchGroupProps"
+        | "ColorSwatchOption"
+        | "FormField"
+        | "FormFieldOrientation"
+        | "FormFieldProps"
+        | "RadioGroup"
+        | "RadioGroupProps"
+        | "RadioOption"
+        | "RadioOrientation"
+        | "RgbColor"
         | "SegmentedControl"
         | "SegmentedControlProps"
         | "SegmentedOption"
         | "SegmentedSize"
+        | "SelectField"
+        | "SelectFieldProps"
+        | "SelectOption"
+        | "ToggleGroup"
+        | "ToggleGroupProps"
+        | "ToggleGroupSelection"
+        | "ToggleOption"
         | "ToggleSwitch"
         | "ToggleSwitchProps"
         | "ToggleSwitchSize" => Some("forms"),
         "feedback"
+        | "alert_dialog"
         | "banner"
+        | "command_palette"
         | "dialog"
+        | "loading_overlay"
         | "notifications"
+        | "sheet"
         | "status_popover"
+        | "AlertDialog"
+        | "AlertDialogProps"
+        | "AlertDialogSize"
+        | "AlertTone"
         | "BannerTone"
+        | "CommandPalette"
+        | "CommandPaletteItem"
+        | "CommandPaletteProps"
         | "FooterStatusPopover"
         | "FooterStatusPopoverProps"
         | "FooterStatusTone"
         | "InlineBanner"
         | "InlineBannerProps"
+        | "LoadingOverlay"
+        | "LoadingOverlayProps"
+        | "Sheet"
+        | "SheetProps"
+        | "SheetSide"
+        | "SheetSize"
         | "DialogActions" => Some("feedback"),
         "views" | "about" | "file_inspection" | "help" | "logs" | "task_manager" | "terminal"
         | "thumbnail" => Some("views"),
@@ -1465,7 +1681,7 @@ fn fsd_layer_dag_and_slice_encapsulation() {
     for (label, src_dir) in [
         ("bin/files", root.join("bin/files/src")),
         ("bin/images", root.join("bin/images/src")),
-        ("examples/calendar", root.join("examples/calendar/src")),
+        ("bin/calendar", root.join("bin/calendar/src")),
     ] {
         let violations = check_app_fsd(&src_dir);
         assert!(
@@ -1524,10 +1740,6 @@ fn active_ui_rust_files() -> Vec<PathBuf> {
             "rs",
         ));
     }
-    files.extend(collect_files_with_ext(
-        &root.join("examples/calendar/src"),
-        "rs",
-    ));
     files
 }
 
@@ -1795,16 +2007,12 @@ fn no_raw_dialog_content_or_menu_context_outside_shared_ui() {
         .into_iter()
         .filter(|p| !p.starts_with(&ui_dir))
         .collect();
-    for app in ["files", "images", "mail", "portal"] {
+    for app in ["files", "images", "mail", "portal", "calendar"] {
         files.extend(collect_files_with_ext(
             &root.join("bin").join(app).join("src"),
             "rs",
         ));
     }
-    files.extend(collect_files_with_ext(
-        &root.join("examples/calendar/src"),
-        "rs",
-    ));
 
     let mut violations = Vec::new();
     for path in files {
@@ -1830,21 +2038,13 @@ fn no_raw_dialog_content_or_menu_context_outside_shared_ui() {
 fn no_env_mutation_in_rust_sources_or_tests() {
     let root = repo_root();
     let mut files = collect_files_with_ext(&root.join("src"), "rs");
-    for app in ["files", "images", "mail", "portal"] {
+    for app in ["files", "images", "mail", "portal", "calendar"] {
         files.extend(collect_files_with_ext(
             &root.join("bin").join(app).join("src"),
             "rs",
         ));
     }
-    files.extend(collect_files_with_ext(
-        &root.join("examples/calendar/src"),
-        "rs",
-    ));
     files.extend(collect_files_with_ext(&root.join("tests"), "rs"));
-    files.extend(collect_files_with_ext(
-        &root.join("examples/calendar"),
-        "rs",
-    ));
     let build_rs = root.join("build.rs");
     if build_rs.is_file() {
         files.push(build_rs);
@@ -1892,10 +2092,6 @@ fn active_ui_css_files() -> Vec<PathBuf> {
     for app in ACTIVE_GUI_APPS {
         files.extend(collect_files_with_ext(&root.join("bin").join(app), "css"));
     }
-    files.extend(collect_files_with_ext(
-        &root.join("examples/calendar"),
-        "css",
-    ));
     files.retain(|p| {
         let name = p
             .file_name()
@@ -2326,8 +2522,8 @@ fn active_gui_app_assets_and_identity() {
         ("bin/images/src/app/config.rs", "STANDARD_APP_ID"),
         ("bin/images/src/app/config.rs", "CAPTURE_APP_ID"),
         ("bin/mail/src/app/desktop.rs", "ID"),
-        ("examples/calendar/src/app/cli.rs", "APP_ID"),
-        ("examples/calendar/src/entities/dbus_app.rs", "APP_BUS_NAME"),
+        ("bin/calendar/src/app/cli.rs", "APP_ID"),
+        ("bin/calendar/src/entities/dbus_app.rs", "APP_BUS_NAME"),
     ];
     for (rel_path, const_name) in id_checks {
         let src = read_text(&root.join(rel_path));
@@ -2338,18 +2534,8 @@ fn active_gui_app_assets_and_identity() {
         );
     }
 
-    // Calendar prototype assets & freedesktop desktop/AppStream identity
-    let cal_assets = root.join("examples/calendar/assets");
-    for required in ["icon-solid.svg", "icon-desktop.svg"] {
-        let path = cal_assets.join(required);
-        assert!(
-            path.is_file() && fs::metadata(&path).expect("calendar icon metadata").len() > 0,
-            "missing or empty calendar asset {}",
-            rel_display(&path)
-        );
-    }
-    let cal_desktop =
-        root.join("examples/calendar/desktop/io.github.GanDesktop.GdsCalendar.desktop");
+    // Calendar freedesktop desktop entry identity (assets/icons/desktop.toml are checked above).
+    let cal_desktop = root.join("assets/calendar/io.github.GanDesktop.GdsCalendar.desktop");
     assert!(
         cal_desktop.is_file(),
         "missing calendar desktop file {}",
@@ -2400,11 +2586,7 @@ fn active_gui_app_assets_and_identity() {
         "calendar .desktop StartupWMClass= must equal io.github.GanDesktop.GdsCalendar"
     );
 
-    let mut metainfo_files = collect_files_with_ext(&root.join("assets"), "xml");
-    metainfo_files.extend(collect_files_with_ext(
-        &root.join("examples/calendar/desktop"),
-        "xml",
-    ));
+    let metainfo_files = collect_files_with_ext(&root.join("assets"), "xml");
     let mut checked_metainfo = 0usize;
     for path in metainfo_files {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -2685,7 +2867,7 @@ fn no_sleep_in_rust_unit_tests() {
         "bin/images/src",
         "bin/mail/src",
         "bin/portal/src",
-        "examples/calendar/src",
+        "bin/calendar/src",
     ] {
         for path in collect_files_with_ext(&root.join(base), "rs") {
             let rel = rel_display(&path);
@@ -2779,7 +2961,7 @@ fn no_new_oversized_production_monoliths() {
         "bin/images/src",
         "bin/mail/src",
         "bin/portal/src",
-        "examples/calendar/src",
+        "bin/calendar/src",
     ] {
         for path in collect_files_with_ext(&root.join(base), "rs") {
             let rel = rel_display(&path);
@@ -2975,7 +3157,7 @@ fn positive_design_pattern_ratchets_and_agents_exemplars() {
         "bin/images/src",
         "bin/mail/src",
         "bin/portal/src",
-        "examples/calendar/src",
+        "bin/calendar/src",
     ] {
         for path in collect_files_with_ext(&root.join(base), "rs") {
             let rel = rel_display(&path);

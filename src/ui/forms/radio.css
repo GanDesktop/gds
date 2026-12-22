@@ -1,0 +1,90 @@
+.gds-radio-group.zui-radio-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    gap: 8px;
+}
+
+.gds-radio-group.zui-radio-group[data-orientation="horizontal"] {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 14px;
+}
+
+.gds-radio-option {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: flex-start;
+    min-width: 0px;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.gds-radio-option[data-disabled="true"] {
+    opacity: 0.5;
+    cursor: default;
+    pointer-events: none;
+}
+
+.gds-radio-option[data-disabled="true"] .gds-radio-item.zui-radio-group__item:disabled {
+    opacity: 1;
+}
+
+.gds-radio-item.zui-radio-group__item {
+    margin-top: 1px;
+    flex-shrink: 0;
+    background-color: var(--gds-content);
+    border-color: var(--gds-outline);
+    box-shadow: none;
+    outline: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-radio-item.zui-radio-group__item:hover:not(:disabled) {
+    border-color: var(--gds-primary);
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-content));
+}
+
+.gds-radio-item.zui-radio-group__item:active:not(:disabled) {
+    background-color: color-mix(in srgb, var(--gds-foreground) 14%, var(--gds-content));
+}
+
+.gds-radio-item.zui-radio-group__item[data-state="checked"] {
+    border-color: var(--gds-primary);
+}
+
+.gds-radio-item.zui-radio-group__item:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-radio-item.zui-radio-group__item:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+.gds-radio-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    gap: 2px;
+}
+
+.gds-radio-label {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    color: var(--gds-foreground);
+    line-height: 1.25;
+}
+
+.gds-radio-desc {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    color: var(--gds-muted-foreground);
+}

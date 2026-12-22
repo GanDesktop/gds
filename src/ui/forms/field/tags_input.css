@@ -1,0 +1,77 @@
+.gds-tags-input {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0px;
+    min-height: var(--gds-control-height, 36px);
+    padding: 4px 8px;
+    box-sizing: border-box;
+    background-color: var(--gds-content);
+    color: var(--gds-foreground);
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    cursor: text;
+    outline: none;
+    box-shadow: none;
+    transition: border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tags-input[data-compact="true"] {
+    min-height: var(--gds-icon-button-size, 32px);
+    padding: 3px 6px;
+}
+
+.gds-tags-input:focus-within {
+    border-color: var(--gds-primary);
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-tags-input[data-invalid="true"],
+.gds-tags-input[data-invalid="true"]:focus-within {
+    border-color: var(--gds-error);
+}
+
+.gds-tags-input[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.gds-tags-input[data-disabled="true"] .zui-field.gds-tags-input__entry:disabled {
+    opacity: 1;
+}
+
+.gds-tags-input .zui-field.gds-tags-input__entry {
+    flex: 1 1 84px;
+    width: auto;
+    min-width: 72px;
+    min-height: 22px;
+    height: auto;
+    padding: 0px 2px;
+    border: 0px solid transparent;
+    border-radius: 0px;
+    background: transparent;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 1.25;
+    box-shadow: none;
+    outline: none;
+}
+
+.gds-tags-input[data-compact="true"] .zui-field.gds-tags-input__entry {
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-tags-input .zui-field.gds-tags-input__entry:focus,
+.gds-tags-input .zui-field.gds-tags-input__entry:focus-visible,
+.gds-tags-input .zui-field.gds-tags-input__entry:invalid,
+.gds-tags-input .zui-field.gds-tags-input__entry:invalid:focus,
+.gds-tags-input .zui-field.gds-tags-input__entry:invalid:focus-visible {
+    border-color: transparent;
+    box-shadow: none;
+    outline: none;
+}

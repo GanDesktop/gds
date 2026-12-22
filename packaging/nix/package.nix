@@ -32,7 +32,6 @@ rustPlatform.buildRustPackage {
       ../../LICENSE
       ../../assets
       ../../bin
-      ../../examples/calendar/assets
       ../../src
     ];
   };

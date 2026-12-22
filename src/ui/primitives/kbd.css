@@ -1,0 +1,37 @@
+.gds-kbd.gds-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: 20px;
+    min-height: 20px;
+    height: auto;
+    padding: 2px 5px;
+    box-sizing: border-box;
+    border-radius: 4px;
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-control);
+    color: var(--gds-control-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-2xs, 10px);
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    box-shadow: none;
+    user-select: none;
+    pointer-events: none;
+}
+
+.zui-tooltip .gds-kbd.gds-kbd {
+    background-color: var(--gds-control);
+    color: var(--gds-tooltip-foreground);
+    border-color: var(--gds-border);
+}
+
+.gds-kbd-group.zui-kbd-group {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 3px;
+}

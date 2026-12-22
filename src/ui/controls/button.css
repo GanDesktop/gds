@@ -116,6 +116,11 @@
     outline-color: var(--gds-error-foreground);
 }
 
+.zui-button.gds-button[data-copied="true"] .gds-icon,
+.zui-button.gds-icon-button[data-copied="true"] .gds-icon {
+    color: var(--gds-success);
+}
+
 .zui-button.gds-button > .gds-keytip-suffix {
     margin-left: -8px;
 }

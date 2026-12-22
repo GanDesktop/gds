@@ -1,0 +1,39 @@
+.gds-popover-surface.gds-popover-surface {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    --zui-surface-fill: var(--gds-panel);
+    --zui-surface-ink: var(--gds-panel-foreground);
+    --zui-surface-border: 1px solid var(--gds-border);
+    --zui-surface-radius: var(--zui-radius-lg, 8px);
+    --zui-surface-shadow: var(--gds-elevation-floating);
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    border: 1px solid var(--gds-border);
+    border-radius: var(--zui-radius-lg, 8px);
+    max-width: min(420px, calc(100vw - 24px));
+    max-height: min(480px, var(--zui-popper-available-height, 480px));
+    overflow-x: hidden;
+    overflow-y: auto;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    box-shadow: var(--gds-elevation-floating);
+    box-sizing: border-box;
+    outline: none;
+}
+
+.gds-popover-surface:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-rect-popover-host {
+    position: fixed;
+    inset: 0px;
+    pointer-events: none;
+}
+
+.gds-rect-popover-anchor {
+    position: fixed;
+    pointer-events: none;
+}

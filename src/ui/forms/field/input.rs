@@ -37,6 +37,7 @@ pub fn InputField(
     #[prop(into, optional)] label: Option<Signal<String, LocalStorage>>,
     #[prop(optional)] labelled_by: Option<NodeRef>,
     #[prop(optional)] node_ref: Option<NodeRef>,
+    #[prop(optional)] input_attrs: Attrs,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
 ) -> impl IntoView {
@@ -152,9 +153,9 @@ pub fn InputField(
             invalid.get().then(|| "true".to_owned())
         });
 
-    let mut input_attrs = Attrs::new();
+    let mut resolved_input_attrs = input_attrs;
     if let Some(placeholder) = placeholder {
-        input_attrs = input_attrs
+        resolved_input_attrs = resolved_input_attrs
             .custom_property(
                 CustomPropertyName::new("zui-field-placeholder"),
                 move || Some(quote_css_string(&placeholder.get())),
@@ -162,7 +163,8 @@ pub fn InputField(
             .a11y_from(A11yBinding::unspecified().placeholder(move || placeholder.get()));
     }
     if let Some(label) = label {
-        input_attrs = input_attrs.a11y_from(A11yBinding::unspecified().label(move || label.get()));
+        resolved_input_attrs =
+            resolved_input_attrs.a11y_from(A11yBinding::unspecified().label(move || label.get()));
     }
 
     view! {
@@ -185,7 +187,7 @@ pub fn InputField(
                 labelled_by = labelled_by,
                 node_ref = field_ref,
                 class = "gds-input-field__input",
-                {..input_attrs}
+                {..resolved_input_attrs}
             ) {}
             {trailing_slot}
         }

@@ -1,0 +1,124 @@
+.gds-number-field {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    min-width: 0px;
+    height: var(--gds-control-height, 36px);
+    min-height: var(--gds-control-height, 36px);
+    padding: 0px 4px;
+    gap: 2px;
+    box-sizing: border-box;
+    background-color: var(--gds-content);
+    color: var(--gds-foreground);
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    box-shadow: none;
+    outline: none;
+    font-variant-numeric: tabular-nums;
+    transition: border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-number-field[data-compact="true"] {
+    height: var(--gds-icon-button-size, 32px);
+    min-height: var(--gds-icon-button-size, 32px);
+}
+
+.gds-number-field:focus-within {
+    border-color: var(--gds-primary);
+    box-shadow: none;
+    outline: none;
+}
+
+.gds-number-field[data-invalid="true"],
+.gds-number-field[data-invalid="true"]:focus-within {
+    border-color: var(--gds-error);
+}
+
+.gds-number-field[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.gds-number-field[data-disabled="true"] .zui-field.gds-number-field__input:disabled,
+.gds-number-field[data-disabled="true"] .gds-number-field__step[data-disabled="true"] {
+    opacity: 1;
+}
+
+.gds-number-field__step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0px;
+    border: none;
+    border-radius: 4px;
+    background-color: transparent;
+    color: var(--gds-muted-foreground);
+    cursor: pointer;
+    outline: none;
+    box-shadow: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-number-field__step:hover:not([data-disabled="true"]) {
+    background-color: var(--gds-hover);
+    color: var(--gds-foreground);
+}
+
+.gds-number-field__step:active:not([data-disabled="true"]) {
+    background-color: var(--gds-pressed);
+}
+
+.gds-number-field__step:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-number-field__step[data-disabled="true"] {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.gds-number-field__affix {
+    flex-shrink: 0;
+    padding: 0px 4px;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    color: var(--gds-muted-foreground);
+    user-select: none;
+}
+
+.gds-number-field .zui-field.gds-number-field__input {
+    flex: 1 1 0%;
+    justify-content: center;
+    width: auto;
+    height: 100%;
+    min-width: 28px;
+    padding: 0px 4px;
+    border: 0px solid transparent;
+    border-radius: 0px;
+    background: transparent;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    box-shadow: none;
+    outline: none;
+}
+
+.gds-number-field[data-compact="true"] .zui-field.gds-number-field__input {
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-number-field .zui-field.gds-number-field__input:focus,
+.gds-number-field .zui-field.gds-number-field__input:focus-visible {
+    border-color: transparent;
+    box-shadow: none;
+    outline: none;
+}

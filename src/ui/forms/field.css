@@ -45,6 +45,9 @@
     opacity: 0.5;
     pointer-events: none;
 }
+.gds-input-field.gds-input-field[data-disabled="true"] .zui-field.gds-input-field__entry:disabled {
+    opacity: 1;
+}
 .gds-input-field__leading {
     display: flex;
     flex-direction: row;

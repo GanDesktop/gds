@@ -1,0 +1,354 @@
+.zui-input-group.gds-date-picker-field {
+    position: relative;
+    height: var(--gds-control-height, 36px);
+    min-height: var(--gds-control-height, 36px);
+    background: var(--gds-content);
+    color: var(--gds-foreground);
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    box-shadow: none;
+    outline: none;
+}
+
+.zui-input-group.gds-date-picker-field[data-compact="true"] {
+    height: var(--gds-icon-button-size, 32px);
+    min-height: var(--gds-icon-button-size, 32px);
+}
+
+.zui-input-group.gds-date-picker-field:focus-within {
+    border-color: var(--gds-primary);
+    box-shadow: none;
+    outline: none;
+}
+
+.zui-input-group.gds-date-picker-field[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.zui-input-group.gds-date-picker-field[data-disabled="true"] .zui-field.gds-date-picker-field__input:disabled {
+    opacity: 1;
+}
+
+.gds-date-picker-field .zui-field.gds-date-picker-field__input {
+    height: 100%;
+    padding-top: 0px;
+    padding-bottom: 0px;
+    padding-left: 30px;
+    padding-right: 28px;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+}
+
+.zui-input-group.gds-date-picker-field[data-compact="true"] .zui-field.gds-date-picker-field__input {
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-date-picker-field > .zui-input-group__addon.gds-date-picker-field__lead {
+    position: absolute;
+    top: 0px;
+    left: 0px;
+    bottom: 0px;
+    padding-left: 9px;
+    color: var(--gds-muted-foreground);
+    pointer-events: none;
+}
+
+.gds-date-picker-field > .zui-input-group__addon.gds-date-picker-field__trail {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    padding-right: 8px;
+    color: var(--gds-muted-foreground);
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.gds-date-picker-popup {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 276px;
+    padding: 12px;
+    border: 1px solid var(--gds-border);
+    border-radius: 8px;
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    box-shadow: var(--gds-elevation-floating);
+    box-sizing: border-box;
+    user-select: none;
+}
+
+.gds-date-picker__header {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+}
+
+.gds-date-picker__dropdowns {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0px;
+}
+
+.gds-date-picker__select-wrap {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+}
+
+.gds-date-picker__select-trigger {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0px 6px 0px 8px;
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    background: var(--gds-content);
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: none;
+    outline: none;
+    box-sizing: border-box;
+}
+
+.gds-date-picker__select-trigger:hover {
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-content));
+}
+
+.gds-date-picker__select-trigger[data-open="true"] {
+    border-color: var(--gds-primary);
+}
+
+.gds-date-picker__select-trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-date-picker__select-label {
+    color: var(--gds-foreground);
+    font-size: var(--gds-text-xs, 12px);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-date-picker__menu {
+    position: absolute;
+    top: 32px;
+    z-index: 30;
+    display: block;
+    max-height: 224px;
+    padding: 4px;
+    border: 1px solid var(--gds-border);
+    border-radius: 6px;
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    box-shadow: var(--gds-elevation-floating);
+    overflow-y: auto;
+    overflow-x: hidden;
+    box-sizing: border-box;
+}
+
+.gds-date-picker__menu--start {
+    left: 0px;
+}
+
+.gds-date-picker__menu--end {
+    right: 0px;
+}
+
+.gds-date-picker__menu--month {
+    width: 132px;
+}
+
+.gds-date-picker__menu--year {
+    width: 108px;
+}
+
+.gds-date-picker__menu-items {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0px;
+}
+
+.zui-select__item.gds-date-picker__menu-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0px 8px;
+    flex: none;
+    box-sizing: border-box;
+    font-size: var(--gds-text-xs, 12px);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.gds-date-picker__menu-check {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    flex: 0 0 14px;
+    color: var(--gds-primary);
+}
+
+.gds-date-picker__menu-label {
+    flex: 1 1 auto;
+    min-width: 0px;
+    font-size: var(--gds-text-xs, 12px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-date-picker__menu-backdrop {
+    position: absolute;
+    top: 0px;
+    left: 0px;
+    right: 0px;
+    bottom: 0px;
+    z-index: 10;
+    background: transparent;
+}
+
+.gds-date-picker__weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+}
+
+.gds-date-picker__weekday {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-2xs, 10px);
+    font-weight: 600;
+}
+
+.gds-date-picker__days {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+}
+
+.gds-date-picker__day {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    padding: 0px;
+    border: 1px solid transparent;
+    border-radius: var(--gds-radius-control, 6px);
+    background: transparent;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    box-shadow: none;
+    outline: none;
+    box-sizing: border-box;
+}
+
+.gds-date-picker__day[data-outside="true"] {
+    color: var(--gds-muted-foreground);
+    opacity: 0.6;
+}
+
+.gds-date-picker__day:hover {
+    background-color: var(--gds-hover);
+}
+
+.gds-date-picker__day[data-in-range="true"] {
+    background-color: color-mix(in srgb, var(--gds-primary) 12%, transparent);
+    border-radius: 2px;
+}
+
+.gds-date-picker__day[data-range-edge="true"] {
+    background-color: color-mix(in srgb, var(--gds-primary) 24%, transparent);
+    color: var(--gds-foreground);
+    font-weight: 600;
+}
+
+.gds-date-picker__day[data-today="true"] {
+    border-color: var(--gds-primary);
+    color: var(--gds-primary);
+    font-weight: 600;
+}
+
+.gds-date-picker__day[data-focused="true"] {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-date-picker__day[data-selected="true"],
+.gds-date-picker__day[data-selected="true"]:hover {
+    background-color: var(--gds-primary);
+    border-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+    font-weight: 600;
+    opacity: 1;
+}
+
+.gds-date-picker__footer {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--gds-border);
+}
+
+.gds-date-picker__today {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0px 10px;
+    border: none;
+    border-radius: var(--gds-radius-control, 6px);
+    background: transparent;
+    color: var(--gds-primary);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    font-weight: 500;
+    cursor: pointer;
+    box-shadow: none;
+    outline: none;
+}
+
+.gds-date-picker__today:hover {
+    background-color: color-mix(in srgb, var(--gds-primary) 12%, transparent);
+}
+
+.gds-date-picker__today:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}

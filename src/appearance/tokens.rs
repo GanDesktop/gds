@@ -23,6 +23,7 @@ pub const CONTENT_PADDING: f32 = 12.0;
 /// Terminal window titles and the PTY grid share the host content-row edge.
 pub const TERMINAL_CONTENT_INSET: f32 = CONTENT_PADDING;
 pub const SIDEBAR_ITEM_HEIGHT: f32 = 36.0;
+pub const CONTROL_HEIGHT: f32 = 36.0;
 pub const ICON_BUTTON_SIZE: f32 = 32.0;
 /// Dock actions retain a 4px breathing space above and below the standard target.
 pub const TERMINAL_HEADER_HEIGHT: f32 = ICON_BUTTON_SIZE + 8.0;
@@ -137,6 +138,7 @@ pub(crate) fn write_css_declarations(out: &mut String, font_scale: f32) {
         ("--gds-sidebar-item-height", SIDEBAR_ITEM_HEIGHT),
         ("--gds-content-padding", CONTENT_PADDING),
         ("--gds-terminal-content-inset", TERMINAL_CONTENT_INSET),
+        ("--gds-control-height", CONTROL_HEIGHT),
         ("--gds-icon-button-size", ICON_BUTTON_SIZE),
         ("--gds-terminal-header-height", TERMINAL_HEADER_HEIGHT),
         ("--gds-icon-size", ICON_SIZE),

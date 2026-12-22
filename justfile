@@ -115,7 +115,7 @@ uninstall-dev app="all":
 
 # 检查全部 Rust 目标。
 check:
-    {{ develop }} --command cargo check --workspace --features files,images,mail,portal --all-targets
+    {{ develop }} --command cargo check --workspace --features files,images,mail,portal,calendar --all-targets
 
 # 检查代码格式、架构与全部 Clippy 规范门禁。
 lint:
@@ -127,13 +127,13 @@ lint:
     {{ develop }} --command cargo clippy --workspace --no-default-features --features ui --lib -- -D clippy::disallowed_methods -D warnings
     {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --lib --bins -- -D clippy::disallowed_methods -D warnings
     {{ develop }} --command cargo clippy --workspace --features gui-tests,files-e2e,images,mail-e2e,portal --all-targets -- -D warnings
-    {{ develop }} --command cargo clippy --locked --example calendar --features calendar-demo,calendar-demo-e2e -- -D clippy::disallowed_methods -D warnings
-    {{ develop }} --command cargo clippy --locked --profile test --example calendar --features calendar-demo,calendar-demo-e2e -- -D warnings
+    {{ develop }} --command cargo clippy --locked --bin gds-calendar --features calendar,calendar-e2e -- -D clippy::disallowed_methods -D warnings
+    {{ develop }} --command cargo clippy --locked --profile test --bin gds-calendar --features calendar,calendar-e2e -- -D warnings
     {{ develop }} --command cargo test --locked --test architecture_invariants
 
 # 运行测试，可传测试名称等 Cargo 参数。
 test *args:
-    nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo test --workspace --features files,images,mail,portal "$@"
+    nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo test --workspace --features files,images,mail,portal,calendar "$@"
 
 # 为真实桌面 VM 构建 Files 和 Images 普通版本，并打包精确源码和运行依赖。
 e2e-build:
@@ -170,6 +170,10 @@ test-mail-e2e *args:
     nix develop --impure --expr 'import ./bin/mail/shell.nix' --command cargo build --locked --bin gds-mail --features mail-e2e
     nix develop --impure --expr 'import ./bin/mail/shell.nix' --command python3 bin/mail/tests/e2e_run.py target/debug/gds-mail "$@"
 
+# 原生无头 zgui Calendar E2E 测试框架（业务逻辑、CalDAV 同步、多视图与视觉截图）。
+test-calendar-e2e *args:
+    @just _python bin/calendar/tests/e2e_run.py "$@"
+
 # 格式化项目代码。
 fmt:
     {{ develop }} --command cargo fmt --all
@@ -188,17 +192,18 @@ _cargo command app *args:
     case "$app" in
         all)
             if [ "$command" = run ]; then
-                printf '%s\n' '启动时请指定目标：just dev files / images / mail / portal' >&2
+                printf '%s\n' '启动时请指定目标：just dev files / images / mail / portal / calendar' >&2
                 exit 2
             fi
-            targets=(--bins --features files,images,mail,portal)
+            targets=(--bins --features files,images,mail,portal,calendar)
             ;;
         files) targets=(--bin gds-files --features files) ;;
         mail) targets=(--bin gds-mail --features mail) ;;
         images) targets=(--bin gds-images --features images) ;;
         portal) targets=(--bin xdg-desktop-portal-gds --features portal) ;;
+        calendar) targets=(--bin gds-calendar --features calendar) ;;
         *)
-            printf '未知应用：%s；可选 files、images、mail、portal\n' "$app" >&2
+            printf '未知应用：%s；可选 files、images、mail、portal、calendar\n' "$app" >&2
             exit 2
             ;;
     esac

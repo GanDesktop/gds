@@ -1,0 +1,34 @@
+.gds-hover-card__trigger.zui-hover-card__trigger {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--gds-radius-control, 6px);
+    outline: none;
+}
+
+.gds-hover-card__trigger.zui-hover-card__trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 2px;
+}
+
+.gds-hover-card__content.zui-hover-card {
+    --zui-surface-fill: var(--gds-panel);
+    --zui-surface-ink: var(--gds-panel-foreground);
+    --zui-surface-border: 1px solid var(--gds-border);
+    --zui-surface-radius: var(--zui-radius-lg, 8px);
+    --zui-surface-shadow: var(--gds-elevation-floating);
+    width: auto;
+    max-width: min(320px, calc(100vw - 24px));
+    max-height: min(360px, var(--zui-popper-available-height, 360px));
+    overflow-x: hidden;
+    overflow-y: auto;
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    border: 1px solid var(--gds-border);
+    border-radius: var(--zui-radius-lg, 8px);
+    padding: 12px 14px;
+    box-shadow: var(--gds-elevation-floating);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.45;
+    box-sizing: border-box;
+}

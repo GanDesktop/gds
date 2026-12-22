@@ -1,0 +1,235 @@
+.gds-color-swatches {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.gds-color-swatches[data-compact="true"] {
+    gap: 0px;
+}
+
+.gds-color-swatch__host,
+.gds-color-picker-host {
+    display: inline-flex;
+    align-items: center;
+}
+
+.gds-color-swatch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0px;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, var(--gds-foreground) 18%, transparent);
+    cursor: pointer;
+    box-sizing: border-box;
+    outline: none;
+    box-shadow: none;
+    transition: transform var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-color-swatch:hover {
+    transform: scale(1.08);
+}
+
+.gds-color-swatch[data-selected="true"],
+.gds-color-swatch[data-open="true"] {
+    outline: 2px solid var(--gds-foreground);
+    outline-offset: 2px;
+}
+
+.gds-color-swatch:focus-visible {
+    outline: 2px solid var(--gds-primary);
+    outline-offset: 2px;
+}
+
+.gds-color-swatches[data-compact="true"] .gds-color-swatch {
+    width: 18px;
+    height: 18px;
+    border: none;
+    background: transparent;
+    outline: none;
+    transform: none;
+}
+
+.gds-color-swatches[data-compact="true"] .gds-color-swatch:hover,
+.gds-color-swatches[data-compact="true"] .gds-color-swatch[data-selected="true"],
+.gds-color-swatches[data-compact="true"] .gds-color-swatch[data-open="true"],
+.gds-color-swatches[data-compact="true"] .gds-color-swatch:focus-visible {
+    outline: none;
+    transform: none;
+}
+
+.gds-color-swatch__dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, var(--gds-foreground) 18%, transparent);
+    box-sizing: border-box;
+    transition: border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-color-swatch__dot--wheel {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+}
+
+.gds-color-swatches[data-compact="true"] .gds-color-swatch:hover .gds-color-swatch__dot {
+    border-color: var(--gds-foreground);
+}
+
+.gds-color-swatches[data-compact="true"] .gds-color-swatch[data-selected="true"] .gds-color-swatch__dot,
+.gds-color-swatches[data-compact="true"] .gds-color-swatch[data-open="true"] .gds-color-swatch__dot,
+.gds-color-swatches[data-compact="true"] .gds-color-swatch:focus-visible .gds-color-swatch__dot {
+    border-color: transparent;
+    outline: 2px solid var(--gds-primary);
+    outline-offset: 1px;
+}
+
+.gds-color-swatch__check {
+    pointer-events: none;
+}
+
+.gds-color-swatch--wheel {
+    background: transparent;
+    border: none;
+    padding: 0px;
+}
+
+.gds-color-swatch__wheel-paint {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.gds-color-picker-trigger {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 112px;
+    height: var(--gds-control-height, 36px);
+    padding: 0px 10px;
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: var(--gds-content);
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-mono);
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    user-select: none;
+    box-sizing: border-box;
+    box-shadow: none;
+    outline: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-color-picker-trigger[data-compact="true"] {
+    height: var(--gds-icon-button-size, 32px);
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-color-picker-trigger:hover:not([data-disabled="true"]) {
+    background-color: color-mix(in srgb, var(--gds-foreground) 6%, var(--gds-content));
+}
+
+.gds-color-picker-trigger:active:not([data-disabled="true"]) {
+    background-color: color-mix(in srgb, var(--gds-foreground) 12%, var(--gds-content));
+}
+
+.gds-color-picker-trigger[data-open="true"],
+.gds-color-picker-trigger:focus-visible:not([data-disabled="true"]) {
+    border-color: var(--gds-primary);
+    outline: none;
+}
+
+.gds-color-picker-trigger[data-disabled="true"] {
+    opacity: 0.5;
+    cursor: default;
+    pointer-events: none;
+}
+
+.gds-color-picker-trigger__lead {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-color-picker-trigger__chip {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--gds-foreground) 20%, transparent);
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.gds-color-picker-popover {
+    width: 204px;
+    padding: 12px;
+    gap: 10px;
+    max-height: var(--zui-popper-available-height, 440px);
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.gds-color-picker__wheel-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+}
+
+.gds-color-picker__wheel {
+    width: 168px;
+    height: 168px;
+    cursor: crosshair;
+    outline: none;
+    border-radius: 9999px;
+}
+
+.gds-color-picker__wheel:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 2px;
+}
+
+.gds-color-picker__wheel-paint {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.gds-color-picker__hex-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+
+.gds-color-picker__preview {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--gds-radius-control, 6px);
+    border: 1px solid var(--gds-border);
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.gds-color-picker__hex-input {
+    flex: 1 1 0%;
+    font-family: var(--gds-font-mono);
+    font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,128 @@
+.zui-input-group.gds-time-picker-field {
+    position: relative;
+    height: var(--gds-control-height, 36px);
+    min-height: var(--gds-control-height, 36px);
+    background: var(--gds-content);
+    color: var(--gds-foreground);
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    box-shadow: none;
+    outline: none;
+}
+
+.zui-input-group.gds-time-picker-field[data-compact="true"] {
+    height: var(--gds-icon-button-size, 32px);
+    min-height: var(--gds-icon-button-size, 32px);
+}
+
+.zui-input-group.gds-time-picker-field:focus-within {
+    border-color: var(--gds-primary);
+    box-shadow: none;
+    outline: none;
+}
+
+.zui-input-group.gds-time-picker-field[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.zui-input-group.gds-time-picker-field[data-disabled="true"] .zui-field.gds-time-picker-field__input:disabled {
+    opacity: 1;
+}
+
+.gds-time-picker-field .zui-field.gds-time-picker-field__input {
+    height: 100%;
+    padding-top: 0px;
+    padding-bottom: 0px;
+    padding-left: 30px;
+    padding-right: 28px;
+    color: var(--gds-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+}
+
+.zui-input-group.gds-time-picker-field[data-compact="true"] .zui-field.gds-time-picker-field__input {
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-time-picker-field > .zui-input-group__addon.gds-time-picker-field__lead {
+    position: absolute;
+    top: 0px;
+    left: 0px;
+    bottom: 0px;
+    padding-left: 9px;
+    color: var(--gds-muted-foreground);
+    pointer-events: none;
+}
+
+.gds-time-picker-field > .zui-input-group__addon.gds-time-picker-field__trail {
+    position: absolute;
+    top: 0px;
+    right: 0px;
+    bottom: 0px;
+    padding-right: 8px;
+    color: var(--gds-muted-foreground);
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.zui-combobox__list.gds-time-picker-popup {
+    padding: 4px 0px;
+    min-width: max(180px, var(--zui-popper-anchor-width, 180px));
+    max-width: min(320px, var(--zui-popper-available-width, 320px));
+    max-height: min(320px, var(--zui-popper-available-height, 320px));
+    overflow: hidden;
+    box-shadow: var(--gds-elevation-floating);
+}
+
+.gds-time-picker-list {
+    display: block;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0px;
+    min-height: 0px;
+    max-height: min(312px, max(0px, calc(var(--zui-popper-available-height, 320px) - 8px)));
+    padding: 0px 4px;
+    box-sizing: border-box;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.gds-time-picker-list__items {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0px;
+}
+
+.zui-select__item.gds-time-picker-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    height: var(--gds-time-row-height, 32px);
+    min-height: var(--gds-time-row-height, 32px);
+    flex: none;
+    box-sizing: border-box;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.gds-time-picker-item__label {
+    flex: 1 1 0%;
+    min-width: 0px;
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-time-picker-item__dur {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--gds-muted-foreground);
+    font-size: var(--gds-text-xs, 12px);
+    font-variant-numeric: tabular-nums;
+}

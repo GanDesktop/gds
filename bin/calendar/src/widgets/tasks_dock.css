@@ -1,0 +1,103 @@
+.cal-tdock-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    min-height: 0px;
+    width: 100%;
+    background-color: transparent;
+    overflow: hidden;
+}
+
+.cal-tdock-compose {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--gds-border);
+    flex-shrink: 0;
+}
+
+.cal-tdock-input {
+    width: 100%;
+}
+
+.cal-tdock-scroll {
+    flex: 1 1 0px;
+    min-height: 0px;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.cal-tdock-list {
+    display: flex;
+    flex-direction: column;
+    padding: 8px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.cal-tdock-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+}
+
+.cal-tdock-item {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-surface);
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-tdock-item:hover {
+    border-color: color-mix(in srgb, var(--gds-primary) 45%, var(--gds-border));
+}
+
+.cal-tdock-check {
+    margin-top: 2px;
+}
+
+.cal-tdock-item__body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-tdock-item__title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-tdock-item__meta {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0px;
+}
+
+.cal-tdock-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 36px 12px;
+    text-align: center;
+}
+
+.cal-tdock-empty__text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}

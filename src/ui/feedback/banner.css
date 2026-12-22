@@ -25,6 +25,17 @@
     font-size: var(--gds-text-xs, 12px);
 }
 
+.gds-inline-banner[data-floating="true"] {
+    pointer-events: auto;
+    background-color: var(--gds-panel);
+    box-shadow: var(--gds-elevation-overlay);
+}
+
+.gds-inline-banner[data-floating="true"] .gds-inline-banner__lead,
+.gds-inline-banner[data-floating="true"] .gds-inline-banner__body {
+    flex: 0 1 auto;
+}
+
 .gds-inline-banner[data-tone="info"] {
     border-left-color: var(--gds-primary);
 }

@@ -1,9 +1,6 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
-use zgui::view::{Either, ListenerOptions, PropValue, TimeoutHandle, events};
+use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
+use zgui::view::{Either, ListenerOptions, PropValue, events};
 use zgui::vocab::{Key, Modifiers, NamedKey, Role};
 use zgui::{component, view};
 use zgui_ui::ButtonSize;
@@ -13,16 +10,16 @@ use zgui_ui_primitives::prelude::{DismissReason, DismissableLayerProps};
 
 use super::install_about_stylesheets;
 use super::metadata::{
-    DetailsPage, Section, copy_text, display_url, is_activate_key, is_back_key, is_http_url,
-    localized, open_external_url,
+    DetailsPage, Section, display_url, is_activate_key, is_back_key, is_http_url, localized,
+    open_external_url,
 };
 use crate::ui::button::IconButtonProps;
+use crate::ui::clipboard::CopyButtonProps;
 use crate::ui::dialog::{DialogAnchor, DialogSize, ModalDialogProps};
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::metadata::{Application, Credit};
 use crate::ui::shortcut::Shortcut;
 use crate::ui::support::{i18n_signal_or, i18n_text_or};
-use crate::ui::tooltip::HintTooltipProps;
 
 #[component]
 fn BrandHero(application: &'static Application) -> impl IntoView {
@@ -83,53 +80,29 @@ fn IdentityRow(
     label_fallback: &'static str,
     value: &'static str,
 ) -> impl IntoView {
-    let copied = RwSignal::new_local(false);
-    let reset_timer: Rc<RefCell<Option<TimeoutHandle>>> = Rc::new(RefCell::new(None));
-    {
-        let reset_timer = Rc::clone(&reset_timer);
-        on_cleanup_local(move || {
-            let prev = reset_timer.borrow_mut().take();
-            drop(prev);
-        });
-    }
-
-    let icon = Signal::derive_local(move || {
-        if copied.get() {
-            IconName::Check
-        } else {
-            IconName::Copy
-        }
-    });
     let field_label = i18n_signal_or(label_key, label_fallback);
     let accessible = Signal::derive_local(move || {
         let label = i18n_text_or(label_key, label_fallback);
         format!("{label}: {value}")
     });
-    let copy_tip = Signal::derive_local(move || {
-        if copied.get() {
-            i18n_text_or("gds-about-copied", "Copied")
-        } else {
-            i18n_text_or("gds-about-copy", "Copy")
-        }
-    });
+    let copy_tip = i18n_signal_or("gds-about-copy", "Copy");
+    let copied_tip = i18n_signal_or("gds-about-copied", "Copied");
 
     view! {
         row(class = "gds-about__info-row") {
             text(class = "gds-about__info-label") {{move || field_label.get()}}
             row(class = "gds-about__info-value-wrap") {
                 text(class = "gds-about__mono-value", attr:data-testid = text_id) {{value}}
-                HintTooltip(text = copy_tip) {
-                    IconButton(
-                        icon = icon,
-                        label = accessible,
-                        size = ButtonSize::IconSm,
-                        tooltip = false,
-                        class = "gds-about__copy-btn",
-                        attr:data-copied = move || copied.get().then(|| "true".to_owned()),
-                        attr:data-testid = id,
-                        on:click = move |_| copy_text(value, copied, &reset_timer),
-                    )
-                }
+                CopyButton(
+                    value = Signal::stored_local(value.to_owned()),
+                    tooltip = copy_tip,
+                    copied_label = copied_tip,
+                    a11y_label = accessible,
+                    size = ButtonSize::IconSm,
+                    reset_ms = 1800,
+                    class = "gds-about__copy-btn",
+                    attr:data-testid = id,
+                )
             }
         }
     }

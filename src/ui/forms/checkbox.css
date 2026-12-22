@@ -1,0 +1,120 @@
+.gds-checkbox-row {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.gds-checkbox-row[data-disabled="true"] {
+    opacity: 0.5;
+    cursor: default;
+    pointer-events: none;
+}
+
+.gds-checkbox-row[data-disabled="true"] .gds-checkbox.zui-checkbox:disabled {
+    opacity: 1;
+}
+
+.gds-checkbox.zui-checkbox {
+    margin-top: 1px;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid var(--gds-outline);
+    background-color: var(--gds-content);
+    color: var(--gds-primary-foreground);
+    box-shadow: none;
+    outline: none;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-checkbox.zui-checkbox[data-size="sm"] {
+    width: 14px;
+    height: 14px;
+}
+
+.gds-checkbox.zui-checkbox[data-size="sm"] > .zui-icon {
+    --zui-icon-size: 10px;
+}
+
+.gds-checkbox.zui-checkbox[data-size="md"] {
+    width: 16px;
+    height: 16px;
+}
+
+.gds-checkbox.zui-checkbox[data-state="checked"],
+.gds-checkbox.zui-checkbox[data-state="indeterminate"] {
+    background-color: var(--gds-primary);
+    border-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+}
+
+.gds-checkbox.zui-checkbox:hover:not(:disabled):not([data-state="checked"]):not([data-state="indeterminate"]):not([data-invalid="true"]) {
+    border-color: var(--gds-primary);
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-content));
+}
+
+.gds-checkbox.zui-checkbox[data-invalid="true"] {
+    border-color: var(--gds-error);
+}
+
+.gds-checkbox.zui-checkbox[data-invalid="true"]:hover:not(:disabled):not([data-state="checked"]):not([data-state="indeterminate"]) {
+    border-color: var(--gds-error);
+    background-color: color-mix(in srgb, var(--gds-foreground) 8%, var(--gds-content));
+}
+
+.gds-checkbox.zui-checkbox:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-checkbox.zui-checkbox:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+.gds-checkbox.zui-checkbox[data-invalid="true"]:focus-visible {
+    outline-color: var(--gds-error);
+}
+
+.gds-checkbox-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    gap: 2px;
+}
+
+.gds-checkbox-label {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    color: var(--gds-foreground);
+    line-height: 1.25;
+}
+
+.gds-checkbox-desc {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    color: var(--gds-muted-foreground);
+}
+
+.gds-checkbox-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    gap: 8px;
+}
+
+.gds-checkbox-group[data-orientation="horizontal"] {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px 14px;
+}

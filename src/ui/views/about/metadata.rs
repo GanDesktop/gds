@@ -1,10 +1,5 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::time::Duration;
-
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal};
-use zgui::view::{TimeoutHandle, Timers, events};
+use zgui::view::events;
 use zgui::vocab::{Key, Modifiers, NamedKey};
 
 use crate::app::Gds;
@@ -12,8 +7,6 @@ use crate::ui::support::i18n_text_or;
 
 pub const WIDTH: f32 = 420.;
 pub const HEIGHT: f32 = 408.;
-
-const COPIED_RESET_DURATION: Duration = Duration::from_millis(1800);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DetailsPage {
@@ -77,26 +70,5 @@ pub(super) fn open_external_url(url: &str) {
             )
             .detail("application services are unavailable"),
         );
-    }
-}
-
-pub(super) fn copy_text(
-    text: &'static str,
-    copied: RwSignal<bool, LocalStorage>,
-    reset_timer: &Rc<RefCell<Option<TimeoutHandle>>>,
-) {
-    if let Some(clipboard) = try_use_clipboard() {
-        clipboard.set_text(ClipboardKind::Standard, text);
-    }
-    copied.set(true);
-
-    let prev = reset_timer.borrow_mut().take();
-    drop(prev);
-
-    if let Some(timers) = Timers::current() {
-        let handle = timers.set_timeout(COPIED_RESET_DURATION, move || {
-            let _ = copied.try_set(false);
-        });
-        *reset_timer.borrow_mut() = Some(handle);
     }
 }

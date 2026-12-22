@@ -1,0 +1,151 @@
+.gds-tree {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0px;
+    gap: 2px;
+    outline: none;
+    box-sizing: border-box;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 1.4;
+    color: var(--gds-foreground);
+}
+
+.gds-tree:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    border-radius: var(--gds-radius-control, 6px);
+}
+
+.gds-tree__row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0px;
+    min-height: calc(30px * var(--gds-font-scale, 1));
+    padding-top: 3px;
+    padding-bottom: 3px;
+    padding-right: 8px;
+    border-radius: var(--gds-radius-control, 6px);
+    color: var(--gds-foreground);
+    cursor: pointer;
+    user-select: none;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tree__row:hover {
+    background-color: var(--gds-hover);
+}
+
+.gds-tree__row:active:not([data-selected="true"]) {
+    background-color: var(--gds-pressed);
+}
+
+.gds-tree__row[data-selected="true"],
+.gds-tree__row[data-selected="true"]:hover {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.gds-tree__row[data-disabled="true"] {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+.gds-tree__chevron-slot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    color: var(--gds-muted-foreground);
+    transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tree__chevron-slot:hover {
+    background-color: var(--gds-hover);
+}
+
+.gds-tree__row[data-selected="true"] .gds-tree__chevron-slot {
+    color: var(--gds-selection-foreground);
+}
+
+.gds-tree__checkbox {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid var(--gds-outline);
+    background-color: var(--gds-content);
+    color: var(--gds-primary-foreground);
+    flex-shrink: 0;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tree__checkbox:hover {
+    border-color: var(--gds-primary);
+}
+
+.gds-tree__checkbox[data-state="checked"],
+.gds-tree__checkbox[data-state="indeterminate"] {
+    background-color: var(--gds-primary);
+    border-color: var(--gds-primary);
+}
+
+.gds-tree__row[data-selected="true"] .gds-tree__checkbox {
+    border-color: var(--gds-selection-foreground);
+    background-color: transparent;
+}
+
+.gds-tree__row[data-selected="true"] .gds-tree__checkbox[data-state="checked"],
+.gds-tree__row[data-selected="true"] .gds-tree__checkbox[data-state="indeterminate"] {
+    background-color: var(--gds-selection-foreground);
+    border-color: var(--gds-selection-foreground);
+    color: var(--gds-selection);
+}
+
+.gds-tree__swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in srgb, var(--gds-foreground) 20%, transparent);
+    flex-shrink: 0;
+    box-sizing: border-box;
+}
+
+.gds-tree__row[data-selected="true"] .gds-tree__swatch {
+    border-color: var(--gds-selection-foreground);
+}
+
+.gds-tree__label {
+    flex: 1 1 0%;
+    min-width: 0px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-tree__badge {
+    flex-shrink: 0;
+    font-size: var(--gds-text-2xs, 10px);
+    font-variant-numeric: tabular-nums;
+    color: var(--gds-muted-foreground);
+}
+
+.gds-tree__row[data-selected="true"] .gds-tree__badge {
+    color: var(--gds-selection-foreground);
+}

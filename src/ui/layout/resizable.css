@@ -1,0 +1,64 @@
+.gds-resizable.zui-resizable {
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.gds-resizable__panel.zui-resizable__panel {
+    min-width: 0px;
+    min-height: 0px;
+}
+
+.gds-resizable__handle.zui-resizable__handle {
+    --zui-color-ring: var(--gds-primary);
+}
+
+.gds-resizable__handle.zui-resizable__handle[data-direction="horizontal"] {
+    cursor: col-resize;
+}
+
+.gds-resizable__handle.zui-resizable__handle[data-direction="vertical"] {
+    cursor: row-resize;
+}
+
+.gds-resizable__handle.zui-resizable__handle:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-resizable__handle.zui-resizable__handle > .zui-resizable__line {
+    background-color: var(--gds-border);
+    transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-resizable__handle.zui-resizable__handle:hover > .zui-resizable__line,
+.gds-resizable__handle.zui-resizable__handle[data-dragging="true"] > .zui-resizable__line {
+    background-color: var(--gds-primary);
+}
+
+.gds-resizable__handle.zui-resizable__handle:focus-visible > .zui-resizable__line {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: 0px;
+    background-color: var(--gds-primary);
+}
+
+.gds-resizable__handle.zui-resizable__handle > .zui-resizable__grip {
+    background-color: var(--gds-control);
+    border: 1px solid var(--gds-control-border);
+    border-radius: 4px;
+    color: var(--gds-muted-foreground);
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-resizable__handle.zui-resizable__handle[data-direction="horizontal"] > .zui-resizable__grip {
+    transform: none;
+}
+
+.gds-resizable__handle.zui-resizable__handle:hover > .zui-resizable__grip,
+.gds-resizable__handle.zui-resizable__handle[data-dragging="true"] > .zui-resizable__grip {
+    background-color: var(--gds-primary);
+    border-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+}

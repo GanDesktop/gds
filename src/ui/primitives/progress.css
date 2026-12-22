@@ -1,0 +1,125 @@
+.gds-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    width: 100%;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.gds-progress__header {
+    display: flex;
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-progress__label {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--gds-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gds-progress__value {
+    font-family: var(--gds-font-mono);
+    font-size: var(--gds-text-xs, 12px);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    color: var(--gds-muted-foreground);
+    flex-shrink: 0;
+}
+
+.gds-progress__bar.zui-progress {
+    height: 6px;
+    border-radius: 9999px;
+    background-color: color-mix(in srgb, var(--gds-foreground) 12%, transparent);
+}
+
+.gds-progress__bar.zui-progress[data-size="xs"] {
+    height: 4px;
+}
+
+.gds-progress__bar.zui-progress[data-size="sm"] {
+    height: 6px;
+}
+
+.gds-progress__bar.zui-progress[data-size="md"] {
+    height: 8px;
+}
+
+.gds-progress__bar.zui-progress > .zui-progress__fill {
+    background-color: var(--gds-primary);
+}
+
+.gds-progress__bar.zui-progress[data-tone="success"] > .zui-progress__fill {
+    background-color: var(--gds-success);
+}
+
+.gds-progress__bar.zui-progress[data-tone="warning"] > .zui-progress__fill {
+    background-color: var(--gds-warning);
+}
+
+.gds-progress__bar.zui-progress[data-tone="danger"] > .zui-progress__fill {
+    background-color: var(--gds-error);
+}
+
+.gds-progress__bar.zui-progress[data-tone="muted"] > .zui-progress__fill {
+    background-color: var(--gds-muted-foreground);
+}
+
+.gds-ring-progress {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--gds-ring-size, 48px);
+    height: var(--gds-ring-size, 48px);
+    color: var(--gds-primary);
+    box-sizing: border-box;
+}
+
+.gds-ring-progress[data-tone="success"] {
+    color: var(--gds-success);
+}
+
+.gds-ring-progress[data-tone="warning"] {
+    color: var(--gds-warning);
+}
+
+.gds-ring-progress[data-tone="danger"] {
+    color: var(--gds-error);
+}
+
+.gds-ring-progress[data-tone="muted"] {
+    color: var(--gds-muted-foreground);
+}
+
+.gds-ring-progress__arc {
+    position: absolute;
+    inset: 0px;
+    border-radius: 9999px;
+    background-color: currentColor;
+    --zgui-shape: gds-ring-progress;
+}
+
+.gds-ring-progress__center {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--gds-font-mono);
+    font-size: var(--gds-text-2xs, 10px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--gds-foreground);
+    user-select: none;
+}

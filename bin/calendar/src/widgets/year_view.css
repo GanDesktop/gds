@@ -1,0 +1,348 @@
+.cal-year {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+.cal-year-bar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    height: 44px;
+    min-height: 44px;
+    padding: 0px 16px;
+    border-bottom: 1px solid var(--gds-border);
+    flex-shrink: 0;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.cal-year-scroll {
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.cal-year-grid {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+    padding: 8px;
+    box-sizing: border-box;
+}
+
+.cal-year-slot {
+    padding: 6px;
+    box-sizing: border-box;
+    min-width: 0px;
+}
+
+.cal-year-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--gds-border);
+    background-color: var(--gds-surface);
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-year-card__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.cal-year-card__head:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-year-card__title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-year-dows {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+}
+
+.cal-year-dow {
+    flex: 1 1 0px;
+    text-align: center;
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 14px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-year-weeks {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+}
+
+.cal-year-week {
+    display: flex;
+    flex-direction: row;
+    gap: 2px;
+    width: 100%;
+}
+
+.cal-year-day-trigger {
+    flex: 1 1 0px;
+    min-width: 0px;
+    display: flex;
+}
+
+.cal-year-day {
+    flex: 1 1 0px;
+    min-width: 0px;
+    height: 20px;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-sizing: border-box;
+    color: var(--gds-foreground);
+}
+
+.cal-year-day:hover {
+    outline: 1px solid var(--gds-primary);
+}
+
+.cal-year-day-outside {
+    cursor: default;
+    opacity: 0.0;
+    pointer-events: none;
+}
+
+.cal-year-day-today {
+    outline: 1.5px solid var(--gds-foreground);
+    font-weight: 700;
+}
+
+.cal-year-day-selected {
+    outline: 1.5px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.cal-year-day__num {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+}
+
+.heat-empty {
+    background-color: transparent;
+}
+
+.heat-light {
+    background-color: color-mix(in srgb, var(--gds-primary) 16%, transparent);
+}
+
+.heat-moderate {
+    background-color: color-mix(in srgb, var(--gds-primary) 34%, transparent);
+}
+
+.heat-busy {
+    background-color: color-mix(in srgb, var(--gds-primary) 58%, transparent);
+    color: var(--gds-primary-foreground);
+}
+
+.heat-peak {
+    background-color: var(--gds-primary);
+    color: var(--gds-primary-foreground);
+    font-weight: 700;
+}
+
+.cal-big-year-scroll {
+    flex: 1 1 0px;
+    min-width: 0px;
+    min-height: 0px;
+    width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
+}
+
+.cal-big-year-table {
+    display: flex;
+    flex-direction: column;
+    min-width: 1410px;
+    padding: 10px 14px 18px 14px;
+    gap: 3px;
+    box-sizing: border-box;
+}
+
+.cal-big-year-header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--gds-border);
+}
+
+.cal-big-year-month-head {
+    width: 72px;
+    flex-shrink: 0;
+}
+
+.cal-big-year-dow {
+    flex: 1 1 0px;
+    min-width: 34px;
+    text-align: center;
+    padding: 2px 0px;
+    border-radius: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cal-big-year-dow__text {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 14px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-big-year-weekend-head {
+    background-color: color-mix(in srgb, var(--gds-muted) 42%, transparent);
+}
+
+.cal-big-year-row {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 2px;
+}
+
+.cal-big-year-month {
+    width: 72px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    padding: 0px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.cal-big-year-month:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-big-year-month__text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-big-year-cell-slot {
+    flex: 1 1 0px;
+    min-width: 34px;
+    display: flex;
+}
+
+.cal-big-year-trigger {
+    flex: 1 1 0px;
+    min-width: 0px;
+    display: flex;
+}
+
+.cal-big-year-weekend {
+    background-color: color-mix(in srgb, var(--gds-muted) 35%, transparent);
+}
+
+.cal-big-year-cell {
+    flex: 1 1 0px;
+    min-width: 0px;
+    height: 40px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--gds-border) 60%, transparent);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 2px 3px;
+    box-sizing: border-box;
+    cursor: pointer;
+    overflow: hidden;
+    color: var(--gds-foreground);
+}
+
+.cal-big-year-cell:hover {
+    outline: 1px solid var(--gds-primary);
+}
+
+.cal-big-year-cell-empty {
+    border-color: transparent;
+    cursor: default;
+}
+
+.cal-big-year-cell-empty:hover {
+    outline: none;
+}
+
+.cal-big-year-cell-today {
+    outline: 1.5px solid var(--gds-foreground);
+    font-weight: 700;
+}
+
+.cal-big-year-cell-selected {
+    outline: 1.5px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.cal-big-year-cell__num {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 12px;
+    font-weight: 600;
+}
+
+.cal-big-year-cell__event {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 11px;
+    opacity: 0.9;
+}
+
+.cal-big-year-cell.heat-busy,
+.cal-big-year-cell.heat-peak {
+    color: var(--gds-primary-foreground);
+}
+
+.cal-big-year-cell.heat-light {
+    background-color: color-mix(in srgb, var(--gds-primary) 16%, transparent);
+}
+
+.cal-big-year-cell.heat-moderate {
+    background-color: color-mix(in srgb, var(--gds-primary) 34%, transparent);
+}
+
+.cal-big-year-cell.heat-busy {
+    background-color: color-mix(in srgb, var(--gds-primary) 58%, transparent);
+}
+
+.cal-big-year-cell.heat-peak {
+    background-color: var(--gds-primary);
+}

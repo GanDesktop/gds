@@ -75,6 +75,7 @@ pub fn InlineBanner(
     >,
     #[prop(into, optional)] icon: Option<Signal<IconName, LocalStorage>>,
     #[prop(into, default = Signal::stored_local(false))] compact: Signal<bool, LocalStorage>,
+    #[prop(default = false)] floating: bool,
     #[prop(into, optional)] summary: Option<Signal<String, LocalStorage>>,
     #[prop(optional)] actions: Option<AnyView>,
     #[prop(into, optional)] class: Classes,
@@ -93,6 +94,10 @@ pub fn InlineBanner(
         .attribute(AttrName::new("data-compact"), move || {
             compact.get().then(|| "true".to_owned())
         })
+        .attribute(
+            AttrName::new("data-floating"),
+            floating.then(|| "true".to_owned()),
+        )
         .a11y_from(a11y);
 
     view! {

@@ -1,0 +1,77 @@
+.gds-time-field {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2px;
+    height: var(--gds-control-height, 36px);
+    min-height: var(--gds-control-height, 36px);
+    padding: 0px 8px;
+    box-sizing: border-box;
+    background-color: var(--gds-content);
+    color: var(--gds-foreground);
+    border: 1px solid var(--gds-outline);
+    border-radius: var(--gds-radius-control, 6px);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    font-variant-numeric: tabular-nums;
+    cursor: default;
+    user-select: none;
+    outline: none;
+    box-shadow: none;
+    transition: border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-time-field[data-compact="true"] {
+    height: var(--gds-icon-button-size, 32px);
+    min-height: var(--gds-icon-button-size, 32px);
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.gds-time-field:focus,
+.gds-time-field:focus-visible {
+    border-color: var(--gds-primary);
+    outline: none;
+    box-shadow: none;
+}
+
+.gds-time-field[data-invalid="true"],
+.gds-time-field[data-invalid="true"]:focus,
+.gds-time-field[data-invalid="true"]:focus-visible {
+    border-color: var(--gds-error);
+}
+
+.gds-time-field[data-disabled="true"] {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.gds-time-field__segment {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    color: var(--gds-foreground);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-time-field__segment:hover:not([data-selected="true"]) {
+    background-color: var(--gds-hover);
+}
+
+.gds-time-field__segment[data-selected="true"] {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.gds-time-field__segment[data-period="true"] {
+    margin-left: 4px;
+    min-width: 28px;
+}
+
+.gds-time-field__sep {
+    color: var(--gds-muted-foreground);
+}

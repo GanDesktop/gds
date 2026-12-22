@@ -1,0 +1,256 @@
+.gds-tabs.zui-tabs {
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    gap: 8px;
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] {
+    flex-direction: row;
+    align-items: flex-start;
+}
+
+.zui-tabs__list.gds-tabs__list {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    min-width: 0px;
+    height: auto;
+    box-sizing: border-box;
+    box-shadow: none;
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list {
+    flex-direction: column;
+    align-items: stretch;
+    height: fit-content;
+}
+
+.zui-tabs__list.gds-tabs__list[data-full-width="true"] {
+    display: flex;
+    width: 100%;
+}
+
+.zui-tabs__list.gds-tabs__list[data-full-width="true"] .zui-tabs__trigger.gds-tabs__trigger {
+    flex: 1 1 0%;
+    min-width: 0px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list[data-full-width="true"] .zui-tabs__trigger.gds-tabs__trigger {
+    flex: 0 0 auto;
+    width: 100%;
+}
+
+/* Common trigger contract */
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger {
+    display: inline-flex;
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0px;
+    padding: 0px 10px;
+    color: var(--gds-muted-foreground);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    font-weight: 500;
+    box-shadow: none;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    box-sizing: border-box;
+    transition:
+        background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger {
+    justify-content: flex-start;
+    width: 100%;
+}
+
+.zui-tabs__list.gds-tabs__list[data-size="sm"] .zui-tabs__trigger.gds-tabs__trigger {
+    min-height: 26px;
+    height: auto;
+    padding: 3px 8px;
+    font-size: var(--gds-text-xs, 12px);
+}
+
+.zui-tabs__list.gds-tabs__list[data-size="md"] .zui-tabs__trigger.gds-tabs__trigger {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 12px;
+    font-size: var(--gds-text-sm, 14px);
+}
+
+/* Suppress zgui-ui line pseudo-element in favor of explicit GDS variant styling */
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger::after,
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger[data-state="active"]::after {
+    display: none;
+    opacity: 0;
+}
+
+/* Variant: underline */
+.zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] {
+    gap: 4px;
+    padding: 0px;
+    border-radius: 0px;
+    border-bottom: 1px solid var(--gds-border);
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] .zui-tabs__trigger.gds-tabs__trigger {
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--gds-radius-control, 6px) var(--gds-radius-control, 6px) 0px 0px;
+    background-color: transparent;
+    margin-bottom: -1px;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"] {
+    border-bottom-color: var(--gds-primary);
+    background-color: transparent;
+    color: var(--gds-foreground);
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] {
+    border-bottom: none;
+    border-right: 1px solid var(--gds-border);
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] .zui-tabs__trigger.gds-tabs__trigger {
+    border-bottom: none;
+    border-right: 2px solid transparent;
+    margin-bottom: 0px;
+    margin-right: -1px;
+    border-radius: var(--gds-radius-control, 6px) 0px 0px var(--gds-radius-control, 6px);
+}
+
+.gds-tabs.zui-tabs[data-orientation="vertical"] .zui-tabs__list.gds-tabs__list[data-gds-variant="underline"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"] {
+    border-bottom-color: transparent;
+    border-right-color: var(--gds-primary);
+}
+
+/* Variant: pill */
+.zui-tabs__list.gds-tabs__list[data-gds-variant="pill"] {
+    gap: 4px;
+    padding: 0px;
+    border-radius: 0px;
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="pill"] .zui-tabs__trigger.gds-tabs__trigger {
+    border: none;
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="pill"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"] {
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+/* Variant: outline */
+.zui-tabs__list.gds-tabs__list[data-gds-variant="outline"] {
+    gap: 4px;
+    padding: 0px;
+    border-radius: 0px;
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="outline"] .zui-tabs__trigger.gds-tabs__trigger {
+    border: 1px solid transparent;
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="outline"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"] {
+    border-color: var(--gds-control-border);
+    background-color: var(--gds-control);
+    color: var(--gds-control-foreground);
+}
+
+/* Variant: segmented (matches GDS SegmentedControl & GPUI Kit TabVariant::Segmented) */
+.zui-tabs__list.gds-tabs__list[data-gds-variant="segmented"] {
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--gds-border);
+    border-radius: var(--gds-radius-control, 6px);
+    background-color: var(--gds-surface);
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="segmented"] .zui-tabs__trigger.gds-tabs__trigger {
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background-color: transparent;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="segmented"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"] {
+    border-color: transparent;
+    background-color: var(--gds-selection);
+    color: var(--gds-selection-foreground);
+}
+
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger:hover:not([data-state="active"]) {
+    background-color: var(--gds-hover);
+    color: var(--gds-foreground);
+}
+
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger:active:not([data-state="active"]) {
+    background-color: var(--gds-pressed);
+}
+
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger:focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+
+.zui-tabs__list.gds-tabs__list .zui-tabs__trigger.gds-tabs__trigger:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+.zui-tabs__list.gds-tabs__list[data-gds-variant="pill"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"]:focus-visible,
+.zui-tabs__list.gds-tabs__list[data-gds-variant="segmented"] .zui-tabs__trigger.gds-tabs__trigger[data-state="active"]:focus-visible {
+    outline-color: var(--gds-selection-foreground);
+}
+
+.gds-tabs__badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: 16px;
+    min-height: 16px;
+    padding: 1px 4px;
+    border-radius: 9999px;
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
+    color: inherit;
+    font-size: var(--gds-text-2xs, 10px);
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    box-sizing: border-box;
+}
+
+.zui-tabs__trigger.gds-tabs__trigger[data-state="active"] .gds-tabs__badge {
+    background-color: color-mix(in srgb, currentColor 18%, transparent);
+    color: inherit;
+}
+
+.gds-tabs__content.zui-tabs__content {
+    min-width: 0px;
+    min-height: 0px;
+    outline: none;
+}
+
+.gds-tabs__content.zui-tabs__content:focus-visible {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}

@@ -1,0 +1,11 @@
+[default]
+Name = "Calendar"
+GenericName = "Calendar"
+Comment = "Manage schedules, events, and reminders"
+Keywords = "calendar;events;schedule;appointments;reminders;ics;caldav;vdir;"
+
+[zh_CN]
+Name = "日历"
+GenericName = "日历"
+Comment = "管理日程、事件与提醒"
+Keywords = "日历;日程;事件;约会;提醒;会议;ics;caldav;"

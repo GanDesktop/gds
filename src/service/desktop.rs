@@ -64,9 +64,13 @@ pub enum OpenOutcome {
     Cancelled,
 }
 #[cfg(feature = "desktop")]
-pub use session::{DEFAULT_INHIBIT_DELAY, DesktopNotification, NotificationUrgency};
+pub use session::{
+    ActionableNotification, DEFAULT_INHIBIT_DELAY, DesktopNotification, NotificationActionEvent,
+    NotificationButton, NotificationUrgency, send_actionable_notification,
+    watch_notification_actions, withdraw_notification,
+};
 #[cfg(all(feature = "desktop", feature = "task-manager"))]
-pub use session::{InhibitGuard, notify_background};
+pub use session::{InhibitGuard, notify_actionable, notify_background};
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "freebsd")))]
 pub mod file_manager;
 #[cfg(all(feature = "desktop", any(target_os = "linux", target_os = "freebsd")))]

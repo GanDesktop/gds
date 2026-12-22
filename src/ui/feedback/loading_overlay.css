@@ -1,0 +1,34 @@
+.gds-loading-overlay-host {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.gds-loading-overlay__scrim {
+    position: absolute;
+    inset: 0px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: inherit;
+    background-color: color-mix(in srgb, var(--gds-panel) 72%, transparent);
+    color: var(--gds-primary);
+    pointer-events: auto;
+    user-select: none;
+}
+
+.gds-loading-overlay__scrim[data-blur="true"] {
+    backdrop-filter: blur(2px);
+}
+
+.gds-loading-overlay__label {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    font-weight: 500;
+    color: var(--gds-foreground);
+}

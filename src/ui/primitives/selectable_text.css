@@ -1,0 +1,24 @@
+.gds-selectable-text {
+    user-select: text;
+    cursor: text;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 1.5;
+    color: var(--gds-foreground);
+    overflow-wrap: anywhere;
+}
+
+.gds-selectable-text[data-mono="true"] {
+    font-family: var(--gds-font-mono);
+    font-size: var(--gds-text-xs, 12px);
+    font-variant-numeric: tabular-nums;
+}
+
+.gds-selectable-text[data-muted="true"] {
+    color: var(--gds-muted-foreground);
+}
+
+.gds-selectable-text[data-nowrap="true"] {
+    white-space: nowrap;
+    overflow-wrap: normal;
+}

@@ -1,0 +1,95 @@
+.gds-alert-dialog.zui-alert-dialog {
+    --zui-surface-fill: var(--gds-panel);
+    --zui-surface-ink: var(--gds-panel-foreground);
+    --zui-surface-border: 1px solid var(--gds-border);
+    --zui-surface-radius: var(--zui-radius-lg, 8px);
+    --zui-surface-shadow: var(--gds-elevation-floating);
+    max-width: min(512px, calc(100vw - 32px));
+    background-color: var(--gds-panel);
+    color: var(--gds-panel-foreground);
+    border: 1px solid var(--gds-border);
+    border-radius: var(--zui-radius-lg, 8px);
+    box-shadow: var(--gds-elevation-floating);
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    padding: 18px 20px;
+    gap: 14px;
+    box-sizing: border-box;
+}
+
+.gds-alert-dialog.zui-alert-dialog[data-size="sm"] {
+    max-width: min(320px, calc(100vw - 32px));
+}
+
+.gds-alert-dialog.zui-alert-dialog .zui-dialog__header.gds-alert-dialog__header {
+    padding: 0px;
+    align-items: stretch;
+    text-align: left;
+}
+
+.gds-alert-dialog__head-row {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.gds-alert-dialog__icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--zui-radius-lg, 8px);
+    flex-shrink: 0;
+    background-color: color-mix(in srgb, var(--gds-warning) 16%, transparent);
+    color: var(--gds-warning);
+}
+
+.gds-alert-dialog[data-tone="destructive"] .gds-alert-dialog__icon {
+    background-color: color-mix(in srgb, var(--gds-error) 16%, transparent);
+    color: var(--gds-error);
+}
+
+.gds-alert-dialog[data-tone="info"] .gds-alert-dialog__icon {
+    background-color: color-mix(in srgb, var(--gds-primary) 16%, transparent);
+    color: var(--gds-primary);
+}
+
+.gds-alert-dialog__head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.gds-alert-dialog.zui-alert-dialog .zui-dialog__title.gds-alert-dialog__title {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-md, 16px);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--gds-panel-foreground);
+}
+
+.gds-alert-dialog.zui-alert-dialog .zui-dialog__description.gds-alert-dialog__desc {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.45;
+    color: var(--gds-muted-foreground);
+}
+
+.gds-alert-dialog__body {
+    width: 100%;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.gds-alert-dialog.zui-alert-dialog .zui-dialog__footer.gds-alert-dialog__footer {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 0px;
+}

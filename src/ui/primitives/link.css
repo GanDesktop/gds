@@ -1,0 +1,63 @@
+.gds-link {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    min-width: 0px;
+    max-width: 100%;
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 1.4;
+    font-weight: 500;
+    color: var(--gds-link);
+    border-radius: 4px;
+    padding: 1px 2px;
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    text-decoration: none;
+    box-sizing: border-box;
+    transition:
+        color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1)),
+        opacity var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, cubic-bezier(0, 0, 0.2, 1));
+}
+
+.gds-link[data-tone="muted"] {
+    color: var(--gds-muted-foreground);
+}
+
+.gds-link[data-tone="danger"] {
+    color: var(--gds-error);
+}
+
+.gds-link:hover:not([data-disabled="true"]) {
+    text-decoration: underline;
+}
+
+.gds-link:active:not([data-disabled="true"]) {
+    opacity: 0.75;
+}
+
+.gds-link[data-tone="muted"]:hover:not([data-disabled="true"]) {
+    color: var(--gds-foreground);
+}
+
+.gds-link:focus-visible:not([data-disabled="true"]) {
+    outline: 1px solid var(--gds-primary);
+    outline-offset: -1px;
+}
+
+.gds-link[data-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
+    pointer-events: none;
+}
+
+.gds-link__text {
+    min-width: 0px;
+}
+
+.gds-link__ext {
+    flex-shrink: 0;
+    opacity: 0.78;
+}

@@ -1,0 +1,27 @@
+/* Shared GDS Calendar visual grammar tokens & utilities.
+ * Strictly follows GDS 5-step typography scale (--gds-text-2xs..lg) and 1px hairline dividers. */
+
+.cal-tabular {
+    font-variant-numeric: tabular-nums;
+}
+
+.cal-muted {
+    color: var(--gds-muted-foreground);
+}
+
+.cal-hidden {
+    display: none;
+}
+
+.cal-ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cal-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+}

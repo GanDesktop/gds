@@ -1,0 +1,97 @@
+.gds-form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    width: 100%;
+    min-width: 0px;
+    box-sizing: border-box;
+}
+
+.gds-form-field[data-orientation="horizontal"] {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.gds-form-field[data-orientation="horizontal"] > .gds-form-field__head {
+    flex: 0 0 var(--gds-form-field-label-width, 96px);
+    min-height: 32px;
+    align-items: center;
+}
+
+.gds-form-field__main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 0%;
+    min-width: 0px;
+}
+
+.gds-form-field__head {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.gds-form-field__label-row {
+    display: flex;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 3px;
+    min-width: 0px;
+}
+
+.gds-form-field__label {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--gds-foreground);
+    min-width: 0px;
+}
+
+.gds-form-field[data-invalid="true"] .gds-form-field__label {
+    color: var(--gds-error);
+}
+
+.gds-form-field__required {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    font-weight: 700;
+    color: var(--gds-error);
+    flex-shrink: 0;
+}
+
+.gds-form-field__trailing {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.gds-form-field__desc {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    color: var(--gds-muted-foreground);
+    min-width: 0px;
+}
+
+.gds-form-field__control {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0px;
+}
+
+.gds-form-field__error {
+    font-family: var(--gds-font-sans);
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 1.35;
+    font-weight: 500;
+    color: var(--gds-error);
+    min-width: 0px;
+}

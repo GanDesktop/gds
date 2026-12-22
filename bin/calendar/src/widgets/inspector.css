@@ -1,0 +1,299 @@
+.cal-insp-scroll {
+    flex: 1 1 0px;
+    min-height: 0px;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.cal-insp-inner {
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    gap: 12px;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.cal-insp-content {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+}
+
+.cal-insp-back-day {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    align-self: flex-start;
+    gap: 4px;
+    padding: 2px 6px;
+    margin-left: -6px;
+    border-radius: 4px;
+    cursor: pointer;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.cal-insp-back-day:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-insp-back-day__text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-insp-cal-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-insp-cal-name {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+/* Fixed 44px 2-line title slot (No Shock invariant). */
+.cal-insp-title-slot {
+    min-height: 44px;
+    display: flex;
+    align-items: flex-start;
+}
+
+.cal-insp-title {
+    font-size: var(--gds-text-md, 16px);
+    line-height: 22px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-insp-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--gds-border);
+}
+
+.cal-insp-sec-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.cal-insp-sec-label {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-insp-row {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-insp-row-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-insp-tz-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+}
+
+.cal-insp-text {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-foreground);
+}
+
+.cal-insp-sub {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-insp-join-btn {
+    width: 100%;
+    justify-content: center;
+}
+
+.cal-insp-rsvp-btns {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cal-insp-person {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-insp-conf-link {
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.cal-insp-person-name {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    color: var(--gds-foreground);
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-insp-alarms {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.cal-insp-notes {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 18px;
+    color: var(--gds-foreground);
+    white-space: pre-wrap;
+}
+
+.cal-insp-actions {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--gds-border);
+}
+
+.cal-insp-day {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+}
+
+.cal-insp-day-head {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--gds-border);
+}
+
+.cal-insp-day-head__text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 0px;
+    min-width: 0px;
+}
+
+.cal-insp-day-head__title {
+    font-size: var(--gds-text-sm, 14px);
+    line-height: 20px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-insp-day-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+}
+
+.cal-insp-day-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    border-left: 3px solid var(--gds-primary);
+    background-color: var(--gds-surface);
+    border-radius: 6px;
+    padding: 8px 10px;
+    cursor: pointer;
+    box-sizing: border-box;
+    min-width: 0px;
+}
+
+.cal-insp-day-item:hover {
+    background-color: var(--gds-hover);
+}
+
+.cal-insp-day-item__top {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0px;
+}
+
+.cal-insp-day-item__time {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 14px;
+    font-weight: 500;
+    color: var(--gds-muted-foreground);
+    flex-shrink: 0;
+}
+
+.cal-insp-day-item__cal {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    min-width: 0px;
+}
+
+.cal-insp-day-item__cal-name {
+    font-size: var(--gds-text-2xs, 10px);
+    line-height: 14px;
+    color: var(--gds-muted-foreground);
+}
+
+.cal-insp-day-item__title {
+    font-size: var(--gds-text-xs, 12px);
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--gds-foreground);
+}
+
+.cal-insp-day-item__loc {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    min-width: 0px;
+}
+
+.cal-insp-day-cta {
+    width: 100%;
+    justify-content: center;
+}

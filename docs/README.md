@@ -12,7 +12,7 @@ GDS (Gan Desktop Suit) is a suite of native **Linux + Wayland** desktop applicat
 | **GDS Portal** | `org.freedesktop.impl.portal.FileChooser` backend | [Portal README](../bin/portal/README.md) · [NixOS Portal](apps/files/nixos.md#file-chooser-portal) |
 | **GDS Images** | Native image viewer, annotator, and metadata editor | [Features](../bin/images/README.md) · [简体中文](../bin/images/docs/i18n/zh-CN/README.md) |
 | **GDS Mail** *(preview)* | Native mail client with in-process HTML reader (source / Debian DEB) | [Mail README](../bin/mail/README.md) · [Debian Release](apps/mail/release.md) |
-| **GDS Calendar** *(prototype)* | Native `vdir` / CalDAV Wayland calendar | [Calendar Demo](../examples/calendar/README.md) |
+| **GDS Calendar** *(prototype)* | Native `vdir` / CalDAV Wayland calendar | [GDS Calendar](../bin/calendar/README.md) |
 | **GDS Agents** *(unmigrated)* | Native BAS session frontend | [Agents README](../bin/agents/README.md) · [简体中文](../bin/agents/docs/i18n/zh-CN/README.md) |
 | **GDS Nixes** *(unmigrated)* | Home Manager flake browser | [Nixes README](../bin/nixes/README.md) |
 

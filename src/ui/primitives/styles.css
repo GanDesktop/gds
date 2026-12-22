@@ -156,14 +156,6 @@
     background-color: var(--gds-pressed);
 }
 
-.zui-empty__title.zui-empty__title {
-    font-size: var(--gds-text-md, 16px);
-}
-
-.zui-empty__description.zui-empty__description {
-    font-size: var(--gds-text-sm, 14px);
-}
-
 .gds-disclosure {
     display: flex;
     flex-direction: column;

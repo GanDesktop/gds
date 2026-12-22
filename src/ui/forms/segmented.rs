@@ -39,6 +39,7 @@ impl SegmentedSize {
 pub struct SegmentedOption {
     pub value: String,
     pub label: String,
+    pub a11y_label: Option<String>,
     pub badge: Option<String>,
     pub badge_muted: bool,
     pub icon: Option<IconName>,
@@ -52,12 +53,20 @@ impl SegmentedOption {
         Self {
             value: value.into(),
             label: label.into(),
+            a11y_label: None,
             badge: None,
             badge_muted: false,
             icon: None,
             icon_only: false,
             shortcut: None,
         }
+    }
+
+    /// Override the accessible label announced for this segment while keeping [`Self::label`] visible.
+    #[must_use]
+    pub fn a11y_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
     }
 
     #[must_use]
@@ -135,8 +144,20 @@ fn render_segment_item(
             .get(index)
             .is_some_and(|item| item.icon_only || item.shortcut.is_some())
     });
+    let a11y_label_sig = Signal::derive_local(move || {
+        options.with(|items| {
+            items
+                .get(index)
+                .map(|item| {
+                    item.a11y_label
+                        .clone()
+                        .unwrap_or_else(|| item.label.clone())
+                })
+                .unwrap_or_default()
+        })
+    });
     let item_a11y = A11yBinding::new(Role::RadioButton)
-        .label(move || label_sig.get())
+        .label(move || a11y_label_sig.get())
         .toggled(move || {
             if active.get() {
                 zgui::vocab::Toggled::True
