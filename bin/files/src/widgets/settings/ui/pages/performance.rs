@@ -1,7 +1,7 @@
 use gds::i18n;
 use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
 use gds::ui::settings::{self, NumberRange, SettingResetProps};
-use gds::ui::{IconButtonProps, IconName, IconProps};
+use gds::ui::{BannerTone, IconButtonProps, IconName, InlineBannerProps};
 use zgui::prelude::*;
 use zgui::view::install_stylesheet;
 use zgui::{include_css, view};
@@ -389,66 +389,63 @@ impl super::super::View {
             }
         };
 
+        let banner_tone = Signal::derive_local(move || {
+            if unlocked.get() {
+                BannerTone::Info
+            } else {
+                BannerTone::Warning
+            }
+        });
+        let banner_actions = AnyView::new(view! {
+            {move || {
+                let reset_view = reset.clone();
+                if unlocked.get() {
+                    let modified = preferences.with(|p| {
+                        PerformanceForm::from(&p.files) != PerformanceForm::default()
+                    });
+                    AnyView::new(view! {
+                        SettingReset {
+                            {modified.then(|| view! {
+                                IconButton(
+                                    icon = IconName::RotateCcw,
+                                    label = Signal::derive_local(|| i18n::text("form-reset")),
+                                    attr:data-testid = "settings-performance-reset",
+                                    on:click = move |_| {
+                                        reset_view.apply(|p| {
+                                            PerformanceForm::default().apply_to(&mut p.files);
+                                        });
+                                        focus.focus();
+                                    },
+                                )
+                            }.into_view())}
+                        }
+                    })
+                } else {
+                    AnyView::new(view! {
+                        Button(
+                            variant = ButtonVariant::Default,
+                            size = ButtonSize::Sm,
+                            attr:data-testid = "settings-performance-unlock",
+                            on:click = move |_| {
+                                unlocked.set(true);
+                                focus.focus();
+                            },
+                        ) {{move || i18n::text("settings-performance-unlock")}}
+                    })
+                }
+            }}
+        });
+
         AnyView::new(view! {
             column(class = "gds-settings-perf", attr:data-testid = "settings-performance-page") {
-                row(
+                InlineBanner(
+                    tone = banner_tone,
+                    summary = Signal::derive_local(|| i18n::text("settings-performance-notice-title")),
+                    actions = banner_actions,
                     class = "gds-settings-perf__banner",
-                    attr:data-locked = move || (!unlocked.get()).then(|| "true".to_owned()),
                     attr:data-testid = "settings-performance-notice",
                 ) {
-                    box(class = "gds-settings-perf__icon") {
-                        {move || {
-                            let name = if unlocked.get() {
-                                IconName::Info
-                            } else {
-                                IconName::TriangleAlert
-                            };
-                            view! { Icon(name = name, size = 16.0) }.into_view()
-                        }}
-                    }
-                    column(class = "gds-settings-perf__text") {
-                        text(class = "gds-settings-perf__title") {{move || i18n::text("settings-performance-notice-title")}}
-                        text(class = "gds-settings-perf__desc") {{move || i18n::text("settings-performance-notice")}}
-                    }
-                    box(class = "gds-settings-perf__action") {
-                        {move || {
-                            let reset_view = reset.clone();
-                            if unlocked.get() {
-                                let modified = preferences.with(|p| {
-                                    PerformanceForm::from(&p.files) != PerformanceForm::default()
-                                });
-                                AnyView::new(view! {
-                                    SettingReset {
-                                        {modified.then(|| view! {
-                                            IconButton(
-                                                icon = IconName::RotateCcw,
-                                                label = Signal::derive_local(|| i18n::text("form-reset")),
-                                                attr:data-testid = "settings-performance-reset",
-                                                on:click = move |_| {
-                                                    reset_view.apply(|p| {
-                                                        PerformanceForm::default().apply_to(&mut p.files);
-                                                    });
-                                                    focus.focus();
-                                                },
-                                            )
-                                        }.into_view())}
-                                    }
-                                })
-                            } else {
-                                AnyView::new(view! {
-                                    Button(
-                                        variant = ButtonVariant::Default,
-                                        size = ButtonSize::Sm,
-                                        attr:data-testid = "settings-performance-unlock",
-                                        on:click = move |_| {
-                                            unlocked.set(true);
-                                            focus.focus();
-                                        },
-                                    ) {{move || i18n::text("settings-performance-unlock")}}
-                                })
-                            }
-                        }}
-                    }
+                    text(class = "gds-settings-perf__desc") {{move || i18n::text("settings-performance-notice")}}
                 }
                 {form_view}
             }

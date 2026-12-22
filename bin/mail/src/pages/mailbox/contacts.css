@@ -147,35 +147,33 @@
 .mail-contact-row[data-selected="true"] .mail-contact-row-sub {
     opacity: 0.85;
 }
-.mail-contact-row[data-selected="true"] .mail-contact-avatar {
+.mail-contact-row[data-selected="true"] .gds-tag {
+    color: var(--gds-selection-foreground);
+    border-color: color-mix(in srgb, var(--gds-selection-foreground) 40%, transparent);
+}
+.mail-contact-row[data-selected="true"] .gds-avatar.zui-avatar.mail-contact-avatar {
     background-color: var(--gds-primary);
     color: var(--gds-primary-foreground);
+    border-color: transparent;
 }
-.mail-contact-avatar,
-.mail-contact-avatar-sm,
-.mail-contact-avatar-lg {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 9999px;
-    flex-shrink: 0;
+.gds-avatar.zui-avatar.mail-contact-avatar,
+.gds-avatar.zui-avatar.mail-contact-avatar-sm,
+.gds-avatar.zui-avatar.mail-contact-avatar-lg {
     background-color: color-mix(in srgb, var(--gds-primary) 16%, var(--gds-surface));
     color: var(--gds-primary);
-    font-weight: 600;
+    border-color: transparent;
+    flex-shrink: 0;
 }
-.mail-contact-avatar {
-    width: 34px;
-    height: 34px;
+.gds-avatar.zui-avatar.mail-contact-avatar {
+    --zui-avatar-size: 34px;
     font-size: var(--gds-text-sm);
 }
-.mail-contact-avatar-sm {
-    width: 28px;
-    height: 28px;
+.gds-avatar.zui-avatar.mail-contact-avatar-sm {
+    --zui-avatar-size: 28px;
     font-size: var(--gds-text-xs);
 }
-.mail-contact-avatar-lg {
-    width: 52px;
-    height: 52px;
+.gds-avatar.zui-avatar.mail-contact-avatar-lg {
+    --zui-avatar-size: 52px;
     font-size: var(--gds-text-lg, 20px);
     font-weight: 650;
 }
@@ -210,36 +208,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.mail-contact-pill {
-    flex: none;
-    padding: 1px 7px;
-    border-radius: 9999px;
-    font-size: var(--gds-text-2xs, 11px);
-    font-weight: 500;
-    color: var(--gds-muted-foreground);
-    background-color: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-}
-.mail-contact-pill-warn {
-    color: var(--gds-warning);
-    border-color: color-mix(in srgb, var(--gds-warning) 40%, var(--gds-border));
-}
-
 /* Detail hero & section cards */
-.mail-contact-hero,
-.mail-contact-card {
-    display: flex;
-    flex-direction: column;
+.gds-card.zui-card.mail-contact-hero {
     width: 100%;
-    min-width: 0;
-    border-radius: 10px;
-    background-color: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    box-sizing: border-box;
-}
-.mail-contact-hero {
     padding: 18px 20px;
     gap: 14px;
 }
@@ -274,7 +245,8 @@
     flex-wrap: wrap;
     gap: 8px;
 }
-.mail-contact-card {
+.gds-card.zui-card.mail-contact-card {
+    width: 100%;
     padding: 14px 12px;
     gap: 8px;
 }
@@ -325,18 +297,6 @@
     padding: 2px 8px 0;
     gap: 6px;
 }
-.mail-contact-delete-bar {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background-color: color-mix(in srgb, var(--gds-error) 10%, var(--gds-surface));
-    border: 1px solid color-mix(in srgb, var(--gds-error) 35%, var(--gds-border));
-}
 .mail-contact-delete-text {
     flex: 1 1 180px;
     min-width: 0;
@@ -344,17 +304,9 @@
     color: var(--gds-foreground);
     line-height: 1.4;
 }
-.mail-contact-status-banner {
-    padding: 8px 10px;
-    border-radius: 6px;
-    font-size: var(--gds-text-xs);
-    color: var(--gds-warning);
-    background-color: color-mix(in srgb, var(--gds-warning) 10%, var(--gds-surface));
-    border: 1px solid color-mix(in srgb, var(--gds-warning) 30%, var(--gds-border));
-}
 
 /* Inline Editor card & member checklist */
-.mail-contact-editor-card {
+.gds-card.zui-card.mail-contact-editor-card {
     padding: 18px 20px;
     gap: 14px;
 }
@@ -384,25 +336,17 @@
     min-width: 0;
     gap: 6px;
 }
-.mail-contact-member-row {
-    display: flex;
-    flex-direction: row;
+.gds-checkbox-row.mail-contact-member-row {
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-width: 0;
     padding: 6px 8px;
     border-radius: var(--gds-radius-control, 6px);
-    cursor: pointer;
     box-sizing: border-box;
     transition: background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
 }
-.mail-contact-member-row:hover {
+.gds-checkbox-row.mail-contact-member-row:hover {
     background-color: var(--gds-hover);
-}
-.mail-contact-member-row:focus-visible {
-    outline: 1px solid var(--gds-primary);
-    outline-offset: -1px;
 }
 .mail-contact-remote-head {
     display: flex;
@@ -413,37 +357,6 @@
     gap: 8px;
 }
 
-/* Empty states */
-.mail-contacts-empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 36px 20px;
-    width: 100%;
-    box-sizing: border-box;
-    text-align: center;
-    color: var(--gds-muted-foreground);
-}
-.mail-contacts-empty-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 9999px;
-    background-color: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    color: var(--gds-muted-foreground);
-}
-.mail-contacts-empty-text {
-    font-size: var(--gds-text-sm);
-    color: var(--gds-muted-foreground);
-    max-width: 320px;
-    line-height: 1.5;
-}
-
 /* Shared helper & CardDAV conflict rules */
 .mail-contacts-inner { min-width: 0; width: 100%; gap: 12px; }
 .mail-contacts-controls, .mail-recipient-row { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -451,9 +364,6 @@
 .mail-contacts-emails { min-height: 88px; }
 .mail-contacts-row.gds-button, .mail-recipient-choice.gds-button { justify-content: flex-start; min-width: 0; }
 .mail-contacts-section-title { font-weight: 600; font-size: var(--gds-text-sm); }
-.mail-contacts-comparison { width: 100%; min-width: 0; }
-.mail-contacts-version { align-items: flex-start; min-width: 0; gap: 14px; padding: 8px 0; border-top: 1px solid var(--gds-border); }
-.mail-contacts-version-label { width: 92px; flex-shrink: 0; color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
 .mail-contacts-version-value { flex: 1; min-width: 0; gap: 2px; }
 .mail-contacts-version-address { font-size: var(--gds-text-xs); color: var(--gds-muted-foreground); }
 

@@ -1,5 +1,8 @@
 //! A compact, visibly labeled text input used in mail forms.
-use gds::ui::field::{FieldLabelProps, InputFieldProps};
+use gds::ui::{
+    FormFieldProps,
+    field::{InputFieldProps, PasswordFieldProps},
+};
 use zgui::prelude::*;
 use zgui_ui_primitives::Binding;
 
@@ -9,15 +12,38 @@ pub(crate) fn LabeledInput(
     #[prop(into)] value: Binding<String>,
     #[prop(default = false)] secure: bool,
 ) -> impl IntoView {
-    zgui::view::install_stylesheet("gds-mail-labeled-input", include_css!("field.css"));
     let input = NodeRef::new();
     let caption = NodeRef::new();
     let caption_text = label.clone();
     view! {
-        column(class="mail-labeled-input") {
-            FieldLabel(node_ref=caption, on:click=move |_| input.focus()) {{caption_text}}
-            InputField(node_ref=input, labelled_by=caption, label=label, value=value,
-                compact=true, secure=Signal::stored_local(secure))
+        FormField(
+            label = caption_text,
+            label_ref = caption,
+            for_control = input,
+            style:max-width = "500px",
+        ) {
+            {if secure {
+                AnyView::new(view! {
+                    PasswordField(
+                        node_ref = input,
+                        labelled_by = caption,
+                        label = label,
+                        value = value,
+                        leading_icon = None,
+                        compact = true,
+                    )
+                })
+            } else {
+                AnyView::new(view! {
+                    InputField(
+                        node_ref = input,
+                        labelled_by = caption,
+                        label = label,
+                        value = value,
+                        compact = true,
+                    )
+                })
+            }}
         }
     }
 }

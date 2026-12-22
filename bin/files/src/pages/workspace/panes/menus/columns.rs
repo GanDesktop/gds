@@ -11,17 +11,16 @@ use gds::ui::feedback::dialog::{
     DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
 };
 use gds::ui::feedback::tooltip::HintTooltipProps;
+use gds::ui::forms::checkbox::bool_binding;
 use gds::ui::menu::MenuEntry;
-use gds::ui::{IconName, IconProps};
+use gds::ui::{
+    CheckboxProps, IconName, IconProps, SelectFieldProps, SelectOption, TagProps, TagSize,
+};
 use zgui::prelude::*;
 use zgui::reactive::{RwSignal, UnsyncCallback, enter_non_reactive_zone};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::PointerButton;
 use zgui::{include_css, view};
-use zgui_ui::{
-    CheckboxProps, Checked, SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps,
-    SelectTriggerSize, SelectValueProps,
-};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::surface::anchored_menu_surface;
@@ -296,13 +295,7 @@ fn visible_column_row(
     let dragging_col = drag.dragging_col;
     let drop_slot = drag.drop_slot;
 
-    let is_checked = Signal::derive_local(move || {
-        if layout.with(|l| l.contains(column)) {
-            Checked::Yes
-        } else {
-            Checked::No
-        }
-    });
+    let is_checked = Signal::derive_local(move || layout.with(|l| l.contains(column)));
     let up_disabled = required || index <= min_movable;
     let down_disabled = required || index + 1 >= len;
 
@@ -366,18 +359,15 @@ fn visible_column_row(
                 Icon(name = IconName::GripVertical, size = 14.0) {}
             }
             Checkbox(
-                checked = Binding::controlled(
-                    is_checked,
-                    move |next: Checked| {
-                        layout.update(|l| {
-                            l.set_visible(column, next == Checked::Yes);
-                        });
-                    }
-                ),
+                checked = bool_binding(is_checked, move |next: bool| {
+                    layout.update(|l| {
+                        l.set_visible(column, next);
+                    });
+                }),
                 disabled = Signal::stored_local(required),
-                class = "gds-files-column-check"
+                label = i18n::text(column.label_id()),
+                class = "gds-files-column-check",
             )
-            text(class = "gds-files-column-name") {{i18n::text(column.label_id())}}
             IconButton(
                 icon = IconName::ArrowUp,
                 label = i18n::text("columns-move-up"),
@@ -405,30 +395,19 @@ fn visible_column_row(
 }
 
 fn hidden_column_row(column: Column, layout: RwSignal<Layout, LocalStorage>) -> AnyView {
-    let is_checked = Signal::derive_local(move || {
-        if layout.with(|l| l.contains(column)) {
-            Checked::Yes
-        } else {
-            Checked::No
-        }
-    });
+    let is_checked = Signal::derive_local(move || layout.with(|l| l.contains(column)));
     AnyView::new(view! {
         row(class = "gds-files-column-option") {
             box(class = "gds-files-column-spacer") {}
             Checkbox(
-                checked = Binding::controlled(
-                    is_checked,
-                    move |next: Checked| {
-                        layout.update(|l| {
-                            l.set_visible(column, next == Checked::Yes);
-                        });
-                    }
-                ),
-                class = "gds-files-column-check"
+                checked = bool_binding(is_checked, move |next: bool| {
+                    layout.update(|l| {
+                        l.set_visible(column, next);
+                    });
+                }),
+                label = i18n::text(column.label_id()),
+                class = "gds-files-column-check gds-files-column-check--hidden",
             )
-            text(class = "gds-files-column-name gds-files-column-name--hidden") {
-                {i18n::text(column.label_id())}
-            }
         }
     })
 }
@@ -453,6 +432,12 @@ pub(super) fn columns_dialog(ctx: &Context) -> AnyView {
     let confirm = ctx.clone();
 
     let scope_value = Signal::derive_local(move || scope.get().as_value().to_owned());
+    let scope_options = Signal::derive_local(|| {
+        vec![
+            SelectOption::new("location", i18n::text("columns-scope-folder")),
+            SelectOption::new("default", i18n::text("columns-scope-global")),
+        ]
+    });
     let folder_name = Rows(ctx).location_title(&location);
     let full_address = location.display_address();
     let has_override = Signal::derive_local(move || {
@@ -475,33 +460,23 @@ pub(super) fn columns_dialog(ctx: &Context) -> AnyView {
             row(class = "gds-files-columns-target-bar") {
                 box(class = "gds-files-columns-folder-wrap") {
                     HintTooltip(text = full_address) {
-                        row(class = "gds-files-columns-folder-badge") {
-                            Icon(name = IconName::Folder, size = 14.0) {}
-                            text(class = "gds-files-columns-folder-label") {{folder_name}}
+                        Tag(icon = IconName::Folder, size = TagSize::Md) {
+                            {folder_name}
                         }
                     }
                 }
                 row(class = "gds-files-columns-scope-group") {
                     text(class = "gds-files-columns-scope-label") {{i18n::text("columns-scope")}}
-                    Select(
-                        value = Binding::controlled(
-                            scope_value,
-                            move |next: String| {
-                                scope.set(ColumnScope::from_value(&next));
-                            }
-                        )
-                    ) {
-                        SelectTrigger(
-                            size = SelectTriggerSize::Sm,
-                            label = i18n::text("columns-scope"),
-                        ) {
-                            SelectValue(placeholder = i18n::text("columns-scope"))
-                        }
-                        SelectContent {
-                            SelectItem(value = "location") {{i18n::text("columns-scope-folder")}}
-                            SelectItem(value = "default") {{i18n::text("columns-scope-global")}}
-                        }
-                    }
+                    SelectField(
+                        value = Binding::controlled(scope_value, move |next: String| {
+                            scope.set(ColumnScope::from_value(&next));
+                        }),
+                        options = scope_options,
+                        placeholder = i18n::text("columns-scope"),
+                        compact = true,
+                        label = i18n::text("columns-scope"),
+                        class = "gds-files-columns-scope-select",
+                    )
                 }
             }
             column(class = "gds-files-columns-list") {

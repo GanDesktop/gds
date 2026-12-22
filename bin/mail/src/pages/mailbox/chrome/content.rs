@@ -1,13 +1,15 @@
 //! The reader and composer stay mounted while a window-local page covers the mailbox.
 use super::{Mailbox, Subpage, welcome};
 use crate::pages::mailbox::{PageKey, reader};
-use gds::i18n::text_untracked as text;
+use gds::{
+    i18n::text_untracked as text,
+    ui::{ResizableHandleProps, ResizablePanelGroupProps, ResizablePanelProps},
+};
 use zgui::{
     prelude::*,
     reactive::{Memo, UnsyncCallback},
     view::Scoped,
 };
-use zgui_ui::{ResizableHandleProps, ResizablePanelGroupProps, ResizablePanelProps};
 
 pub(super) fn pages(
     mail: Mailbox,

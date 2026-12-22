@@ -4,6 +4,7 @@ use crate::features::workspace::display::{Preferences, Update};
 use gds::{
     i18n::Language,
     ui::{
+        SelectFieldProps, SelectOption,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::{FieldLabelProps, InputFieldProps},
         settings::{
@@ -16,9 +17,6 @@ use gds::{
     },
 };
 use zgui::prelude::*;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::Binding;
 
 #[derive(Clone, Copy)]
@@ -54,21 +52,21 @@ pub(super) fn select_row<T: Copy + PartialEq + 'static, const N: usize>(
     );
     let modified = Signal::derive_local(move || read() != default);
     let reset = reset_button(modified, focus, None, move || write(default));
+    let select_options: Vec<SelectOption> = options
+        .iter()
+        .map(|(_, key)| SelectOption::new(*key, text(key)))
+        .collect();
     AnyView::new(view! {
         SettingRow {
             SettingLabel { FieldLabel {{text(label)}} }
             SettingActions {
                 {reset}
                 SettingControl {
-                    Select(value = binding) {
-                        SelectTrigger(label = text(label)) { SelectValue() }
-                        SelectContent {
-                            {options.map(|(_, key)| {
-                                let title = text(key);
-                                AnyView::new(view! { SelectItem(value = key, text = title.clone()) {{title}} })
-                            }).into_iter().collect::<Vec<_>>()}
-                        }
-                    }
+                    SelectField(
+                        value = binding,
+                        options = select_options,
+                        label = text(label),
+                    )
                 }
             }
         }

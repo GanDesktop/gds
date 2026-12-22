@@ -3,15 +3,20 @@ use std::rc::Rc;
 
 use gds::i18n;
 use gds::service::remote::{Address, Credentials, Protocol};
-use gds::ui::IconButtonProps;
 use gds::ui::button::{ButtonProps, ButtonVariant};
+use gds::ui::field::PasswordFieldProps;
+use gds::ui::forms::checkbox::bool_binding;
 use gds::ui::icon::{IconName, IconProps};
+use gds::ui::{
+    CheckboxProps, FormFieldProps, IconButtonProps, ToggleGroupProps, ToggleGroupSelection,
+    ToggleOption,
+};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RenderEffect, RwSignal, Signal, on_cleanup_local};
-use zgui::view::{EventCx, current_host, events, install_stylesheet};
+use zgui::view::{EventCx, ListenerOptions, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, NamedKey};
-use zgui::{component, include_css, view};
-use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
+use zgui::{include_css, view};
+use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 use super::super::model::{DEFAULT_SFTP_PORT, DEFAULT_SMB_PORT, Details, Error, Request};
@@ -62,8 +67,13 @@ impl Authentication {
         }
     }
 
-    fn same_method(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+    const fn id(&self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Password(_) => "password",
+            Self::Key { .. } => "key",
+            Self::Guest => "guest",
+        }
     }
 
     fn scrub(&self) {
@@ -318,33 +328,27 @@ impl Fields {
             Protocol::Smb => ("SMB", "remote-share-path", "remote-smb-user"),
         };
 
-        let methods_view = self
-            .0
-            .methods
-            .iter()
-            .map(move |method| {
-                let for_click = method.clone();
-                let for_selected = method.clone();
-                let label = i18n::text(method.label(protocol));
-                let active = Signal::derive_local(move || {
-                    auth.try_with(|c| c.same_method(&for_selected))
-                        .unwrap_or(false)
-                });
-                view! {
-                    Button(
-                        variant = ButtonVariant::Outline,
-                        class = "gds-connect-form__method",
-                        active = active,
-                        a11y:selected = active,
-                        attr:data-selected = move || active.get().then(|| "true".to_owned()),
-                        on:click = move |_| {
-                            let _ = auth.try_set(for_click.clone());
-                        },
-                    ) {{label}}
+        let method_options = Signal::stored_local(
+            self.0
+                .methods
+                .iter()
+                .map(|method| ToggleOption::new(method.id(), i18n::text(method.label(protocol))))
+                .collect::<Vec<_>>(),
+        );
+        let methods_for_change = self.0.methods.clone();
+        let auth_values = Binding::controlled(
+            Signal::derive_local(move || {
+                auth.try_with(|c| vec![c.id().to_owned()])
+                    .unwrap_or_default()
+            }),
+            move |next: Vec<String>| {
+                if let Some(id) = next.first()
+                    && let Some(chosen) = methods_for_change.iter().find(|m| m.id() == id)
+                {
+                    let _ = auth.try_set(chosen.clone());
                 }
-                .into_view()
-            })
-            .collect::<Vec<_>>();
+            },
+        );
 
         let host_sig = self.0.host;
         let port_sig = self.0.port;
@@ -375,37 +379,24 @@ impl Fields {
         let on_path_key = make_enter_handler(submit.clone());
 
         let render_remember_controls = move || {
-            let box_ref = NodeRef::new();
-            let label_ref = NodeRef::new();
             let disabled =
                 Signal::derive_local(move || keyring_available.try_get().flatten() == Some(false));
-            let checked = Binding::controlled(
+            let checked = bool_binding(
                 Signal::derive_local(move || {
-                    if remember_sig.try_get().unwrap_or(false)
+                    remember_sig.try_get().unwrap_or(false)
                         && keyring_available.try_get().flatten() != Some(false)
-                    {
-                        Checked::Yes
-                    } else {
-                        Checked::No
-                    }
                 }),
-                move |next: Checked| {
-                    let _ = remember_sig.try_set(matches!(next, Checked::Yes));
+                move |next: bool| {
+                    let _ = remember_sig.try_set(next);
                 },
             );
             view! {
                 column(class = "gds-connect-form__keyring") {
-                    row(class = "gds-connect-form__remember") {
-                        Checkbox(
-                            node_ref = box_ref,
-                            checked = checked,
-                            disabled = disabled,
-                            labelled_by = label_ref,
-                        )
-                        Label(node_ref = label_ref, control = box_ref) {
-                            {i18n::text("remote-remember-credentials")}
-                        }
-                    }
+                    Checkbox(
+                        checked = checked,
+                        disabled = disabled,
+                        label = i18n::text("remote-remember-credentials"),
+                    ) {}
                     {move || {
                         (keyring_available.try_get().flatten() == Some(false)).then(|| {
                             view! {
@@ -419,6 +410,10 @@ impl Fields {
                 }
             }
         };
+
+        let host_label_ref = NodeRef::new();
+        let port_label_ref = NodeRef::new();
+        let path_label_ref = NodeRef::new();
 
         AnyView::new(view! {
             column(
@@ -438,73 +433,97 @@ impl Fields {
                 }
                 row(class = "gds-connect-form__row") {
                     box(class = "gds-connect-form__host") {
-                        FormField(label = i18n::text("remote-host")) {
+                        FormField(
+                            label = i18n::text("remote-host"),
+                            label_ref = host_label_ref,
+                        ) {
                             Input(
                                 value = safe_text_binding(host_sig),
                                 node_ref = host_node,
                                 placeholder = "server.example.com",
+                                labelled_by = host_label_ref,
                                 a11y:label = i18n::text("remote-host"),
                                 on:key_down = on_host_key,
                             )
                         }
                     }
                     box(class = "gds-connect-form__port") {
-                        FormField(label = i18n::text("remote-port")) {
+                        FormField(
+                            label = i18n::text("remote-port"),
+                            label_ref = port_label_ref,
+                        ) {
                             Input(
                                 value = safe_text_binding(port_sig),
+                                labelled_by = port_label_ref,
                                 a11y:label = i18n::text("remote-port"),
                                 on:key_down = on_port_key,
                             )
                         }
                     }
                 }
-                FormField(label = i18n::text(path_label)) {
+                FormField(
+                    label = i18n::text(path_label),
+                    label_ref = path_label_ref,
+                ) {
                     Input(
                         value = safe_text_binding(path_sig),
+                        labelled_by = path_label_ref,
                         a11y:label = i18n::text(path_label),
                         on:key_down = on_path_key,
                     )
                 }
-                column(class = "gds-connect-form__field") {
-                    text(class = "gds-connect-form__label") {{i18n::text("remote-authentication")}}
-                    row(class = "gds-connect-form__methods") {
-                        {methods_view}
-                    }
+                FormField(label = i18n::text("remote-authentication")) {
+                    ToggleGroup(
+                        values = auth_values,
+                        selection = ToggleGroupSelection::Single,
+                        disallow_empty = true,
+                        options = method_options,
+                        label = i18n::text("remote-authentication"),
+                    )
                 }
                 {move || {
                     let submit_inner = submit.clone();
-                    match auth.try_get().unwrap_or(Authentication::Guest) {
-                        Authentication::Agent => {
-                            let on_user_key = make_enter_handler(submit_inner);
-                            AnyView::new(view! {
-                                FormField(label = i18n::text(user_label)) {
-                                    Input(
-                                        value = safe_text_binding(user_sig),
-                                        a11y:label = i18n::text(user_label),
-                                        on:key_down = on_user_key,
-                                    )
-                                }
-                            })
+                    let render_user_field = |submit_for_user: Rc<dyn Fn()>| {
+                        let on_user_key = make_enter_handler(submit_for_user);
+                        let user_label_ref = NodeRef::new();
+                        view! {
+                            FormField(
+                                label = i18n::text(user_label),
+                                label_ref = user_label_ref,
+                            ) {
+                                Input(
+                                    value = safe_text_binding(user_sig),
+                                    labelled_by = user_label_ref,
+                                    a11y:label = i18n::text(user_label),
+                                    on:key_down = on_user_key,
+                                )
+                            }
                         }
+                    };
+                    match auth.try_get().unwrap_or(Authentication::Guest) {
+                        Authentication::Agent => AnyView::new(render_user_field(submit_inner)),
                         Authentication::Password(password) => {
-                            let on_user_key = make_enter_handler(submit_inner.clone());
-                            let on_pw_key = make_enter_handler(submit_inner);
+                            let user_field = render_user_field(submit_inner.clone());
+                            let pw_label_ref = NodeRef::new();
+                            let pw_input_attrs = Attrs::new().listener(
+                                events::KEY_DOWN,
+                                ListenerOptions::DEFAULT,
+                                make_enter_handler(submit_inner),
+                            );
                             let remember_controls = render_remember_controls();
                             AnyView::new(view! {
                                 column(class = "gds-connect-form") {
-                                    FormField(label = i18n::text(user_label)) {
-                                        Input(
-                                            value = safe_text_binding(user_sig),
-                                            a11y:label = i18n::text(user_label),
-                                            on:key_down = on_user_key,
-                                        )
-                                    }
-                                    FormField(label = i18n::text("remote-password")) {
-                                        Input(
+                                    {user_field}
+                                    FormField(
+                                        label = i18n::text("remote-password"),
+                                        label_ref = pw_label_ref,
+                                    ) {
+                                        PasswordField(
                                             value = safe_text_binding(password),
-                                            secure = true,
-                                            a11y:label = i18n::text("remote-password"),
-                                            on:key_down = on_pw_key,
+                                            leading_icon = None,
+                                            label = i18n::text("remote-password"),
+                                            labelled_by = pw_label_ref,
+                                            input_attrs = pw_input_attrs,
                                         )
                                     }
                                     {remember_controls}
@@ -512,33 +531,41 @@ impl Fields {
                             })
                         }
                         Authentication::Key { path, passphrase } => {
-                            let on_user_key = make_enter_handler(submit_inner.clone());
+                            let user_field = render_user_field(submit_inner.clone());
                             let on_path_key = make_enter_handler(submit_inner.clone());
-                            let on_pass_key = make_enter_handler(submit_inner);
+                            let key_label_ref = NodeRef::new();
+                            let pass_label_ref = NodeRef::new();
+                            let pass_input_attrs = Attrs::new().listener(
+                                events::KEY_DOWN,
+                                ListenerOptions::DEFAULT,
+                                make_enter_handler(submit_inner),
+                            );
                             let remember_controls = render_remember_controls();
                             AnyView::new(view! {
                                 column(class = "gds-connect-form") {
-                                    FormField(label = i18n::text(user_label)) {
-                                        Input(
-                                            value = safe_text_binding(user_sig),
-                                            a11y:label = i18n::text(user_label),
-                                            on:key_down = on_user_key,
-                                        )
-                                    }
-                                    FormField(label = i18n::text("remote-auth-key")) {
+                                    {user_field}
+                                    FormField(
+                                        label = i18n::text("remote-auth-key"),
+                                        label_ref = key_label_ref,
+                                    ) {
                                         Input(
                                             value = safe_text_binding(path),
                                             placeholder = "/home/user/.ssh/id_ed25519",
+                                            labelled_by = key_label_ref,
                                             a11y:label = i18n::text("remote-auth-key"),
                                             on:key_down = on_path_key,
                                         )
                                     }
-                                    FormField(label = i18n::text("remote-passphrase")) {
-                                        Input(
+                                    FormField(
+                                        label = i18n::text("remote-passphrase"),
+                                        label_ref = pass_label_ref,
+                                    ) {
+                                        PasswordField(
                                             value = safe_text_binding(passphrase),
-                                            secure = true,
-                                            a11y:label = i18n::text("remote-passphrase"),
-                                            on:key_down = on_pass_key,
+                                            leading_icon = None,
+                                            label = i18n::text("remote-passphrase"),
+                                            labelled_by = pass_label_ref,
+                                            input_attrs = pass_input_attrs,
                                         )
                                     }
                                     {remember_controls}
@@ -565,16 +592,6 @@ impl Fields {
                 }}
             }
         })
-    }
-}
-
-#[component]
-fn FormField(#[prop(into)] label: String, children: Children) -> impl IntoView {
-    view! {
-        column(class = "gds-connect-form__field") {
-            text(class = "gds-connect-form__label") {{label}}
-            {children.into_view_once()}
-        }
     }
 }
 

@@ -56,8 +56,9 @@
     white-space: nowrap;
 }
 
-.gds-files-picker-filter-trigger.gds-files-picker-filter-trigger,
-.gds-files-picker-filter-trigger.gds-files-picker-filter-trigger[data-size="sm"] {
+.gds-select-field.zui-select.gds-files-picker-filter-trigger,
+.gds-select-field.zui-select.zui-select--sm.gds-files-picker-filter-trigger {
+    width: auto;
     height: 24px;
     min-height: 24px;
     max-height: 24px;

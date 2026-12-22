@@ -19,10 +19,10 @@ use gds::{
     appearance::theme::Mode as ThemeMode,
     i18n::text_untracked as text,
     ui::{
-        BannerTone, IconButtonProps, IconName, IconProps, InlineBannerProps, SegmentedControlProps,
-        SegmentedOption, SegmentedSize, ToggleSwitchProps, ToggleSwitchSize,
+        AnchoredPopoverProps, BannerTone, IconButtonProps, IconName, IconProps, InlineBannerProps,
+        SegmentedControlProps, SegmentedOption, SegmentedSize, SeparatorOrientation,
+        SeparatorProps, ToggleSwitchProps, ToggleSwitchSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        dialog::register_transient_overlay,
         menu::{AnchoredMenuProps, MenuModel, render_entries},
         page::{PageHeaderProps, PageTitleProps},
     },
@@ -32,7 +32,6 @@ use zgui::{
     reactive::{Memo, UnsyncCallback},
     view::Scoped,
 };
-use zgui_ui::{PopoverContentProps, overlay::OverlayState};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::compose::Response;
@@ -95,10 +94,6 @@ impl Mailbox {
                 Signal::derive_local(move || open.get()),
                 move |next: bool| open.set(next),
             );
-            let overlay = OverlayState::new(open_binding, false, None)
-                .anchored_to(anchor)
-                .provide();
-            register_transient_overlay(overlay);
 
             let mode_options = Signal::derive_local(move || {
                 vec![
@@ -170,8 +165,12 @@ impl Mailbox {
                             Icon(name = IconName::ChevronDown, size = 12.0)
                         }
                     }
-                    PopoverContent(
+                    AnchoredPopover(
+                        anchor = anchor,
+                        open = open_binding,
                         placement = Placement::new(Side::Bottom, Align::End),
+                        focus_trap = false,
+                        label = text("mail-reader-view"),
                         class = "mail-reader-view-popover",
                     ) {
                         column(class = "mail-reader-view-panel") {
@@ -294,7 +293,7 @@ impl Mailbox {
                 }
                 {move || (has_remote && self.folder.epoch.get().is_some()).then(|| view! {
                     row(class = "mail-reader-action-group") {
-                        box(class = "mail-document-tool-divider", a11y:hidden = true) {}
+                        Separator(orientation = SeparatorOrientation::Vertical, class = "mail-document-tool-divider")
                         IconButton(
                             icon = IconName::Archive,
                             size = ButtonSize::IconSm,

@@ -2,13 +2,13 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
+use gds::ui::field::TextareaFieldProps;
 use gds::{i18n, service::file_tags};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
 use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::TextareaProps;
 use zgui_ui_primitives::Binding;
 
 #[cfg(unix)]
@@ -243,7 +243,7 @@ impl CommentEditor {
 
         AnyView::new(view! {
             column(class = "gds-files-comment-editor") {
-                Textarea(
+                TextareaField(
                     node_ref = input_ref,
                     class = "gds-files-comment-editor__textarea",
                     value = Binding::controlled(

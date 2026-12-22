@@ -2,7 +2,7 @@
     flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .mail-local-location { padding: 0 18px 10px; }
-.mail-local-picker { min-width: 0; max-width: 100%; }
+.gds-select-field.mail-local-picker { width: auto; min-width: 0; max-width: 100%; }
 .mail-local-tools { padding: 4px; }
 .mail-local-create-form { gap: 12px; width: 100%; }
 .mail-local-letter.gds-list-row { min-height: 52px; cursor: pointer; }

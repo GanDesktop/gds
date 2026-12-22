@@ -106,7 +106,7 @@
     white-space: nowrap;
 }
 
-.gds-files-status-popover.gds-files-status-popover {
+.gds-popover-surface.gds-files-status-popover.gds-files-status-popover {
     width: 320px;
     max-height: 320px;
     padding: 4px;

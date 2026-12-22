@@ -1,13 +1,11 @@
 use super::{recipients::Completion, *};
 use crate::entities::protection::{Protection, Scheme};
 use gds::ui::{
-    IconName, IconProps, SegmentedControlProps, SegmentedOption, SegmentedSize, ToggleSwitchProps,
-    ToggleSwitchSize,
+    AnchoredPopoverProps, IconName, IconProps, SegmentedControlProps, SegmentedOption,
+    SegmentedSize, SeparatorProps, ToggleSwitchProps, ToggleSwitchSize,
     button::{ButtonProps, ButtonSize, ButtonVariant},
-    dialog::register_transient_overlay,
 };
 use zgui::{reactive::UnsyncCallback, view::Scoped};
-use zgui_ui::{PopoverContentProps, overlay::OverlayState};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 const CHOICES: [(&str, Scheme, bool, bool); 7] = [
@@ -76,11 +74,6 @@ impl Draft {
                 SegmentedOption::new("smime", "S/MIME"),
             ]);
 
-            let overlay = OverlayState::new(Binding::TwoWay(open), false, None)
-                .anchored_to(anchor)
-                .provide();
-            register_transient_overlay(overlay);
-
             view! {
                 box(class = "mail-protection-anchor") {
                     Button(
@@ -106,10 +99,14 @@ impl Draft {
                             }
                         }}}
                     }
-                    PopoverContent(
-                        class = "mail-protection-popover",
+                    AnchoredPopover(
+                        anchor = anchor,
+                        open = open,
                         placement = Placement::new(Side::Top, Align::Start),
                         offset = 6.0,
+                        focus_trap = false,
+                        label = text("mail-crypto-title"),
+                        class = "mail-protection-popover",
                     ) {
                         column(class = "mail-protection-sheet") {
                             text(class = "mail-protection-heading") {{text("mail-crypto-title")}}
@@ -145,7 +142,7 @@ impl Draft {
                                     }
                                 })
                             }}
-                            box(class = "mail-protection-divider") {}
+                            Separator()
                             Button(
                                 size = ButtonSize::Sm,
                                 variant = ButtonVariant::Ghost,

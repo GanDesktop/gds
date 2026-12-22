@@ -18,16 +18,14 @@ use discovery::{Review, Use};
 use gds::{
     i18n::text_untracked as text,
     ui::{
+        FormFieldProps, SelectFieldProps, SelectOption, TabsContentProps, TabsListProps, TabsProps,
+        TabsTriggerProps, TabsVariant,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         disclosure::DisclosureIconProps,
     },
 };
 use std::sync::Arc;
 use zgui::prelude::*;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-    TabsContentProps, TabsListProps, TabsListVariant, TabsProps, TabsTriggerProps,
-};
 use zgui_ui_primitives::Binding;
 
 #[derive(Clone, Copy)]
@@ -129,6 +127,18 @@ impl Server {
         } else {
             "smtp.gmail.com"
         };
+        let security_label = NodeRef::new();
+        let security_options: Vec<SelectOption> = choices
+            .into_iter()
+            .map(|(value, key)| {
+                let title = if value == Security::PlainLocal {
+                    text(key)
+                } else {
+                    key.to_owned()
+                };
+                SelectOption::new(value.wire(), title)
+            })
+            .collect();
         AnyView::new(view! {
             column(class="mail-account-section-box") {
                 {self.choices(form,protocol)}
@@ -136,17 +146,18 @@ impl Server {
                     column(class="mail-account-host") {{field("mail-account-server",self.host,false)}}
                     column(class="mail-account-port") {{field("mail-account-port",self.port,false)}}
                 }
-                column(class="mail-account-field") {
-                    text(class="mail-account-field-label") {{text("mail-account-security")}}
-                    Select(value=selected) {
-                        SelectTrigger(class="mail-account-select",label=text("mail-account-security")) {SelectValue()}
-                        SelectContent {
-                            {choices.into_iter().map(|(value,key)|{
-                                let title=if value==Security::PlainLocal{text(key)}else{key.to_owned()};
-                                view!{ SelectItem(value=value.wire(),text=title.clone()) {{title}} }.into_view()
-                            }).collect::<Vec<_>>()}
-                        }
-                    }
+                FormField(
+                    label = text("mail-account-security"),
+                    label_ref = security_label,
+                    class = "mail-account-field",
+                ) {
+                    SelectField(
+                        value = selected,
+                        options = security_options,
+                        labelled_by = security_label,
+                        label = text("mail-account-security"),
+                        class = "mail-account-select",
+                    )
                 }
                 {field("mail-account-username",self.user,false)}
                 {password_login.then(||field("mail-account-password",self.password,true))}
@@ -438,7 +449,7 @@ fn connection_fields(page: Page, form: Form) -> AnyView {
         column(class="mail-account-section-box") {
             {field("mail-account-name",form.name,false)}
             Tabs(value=tab,class="mail-account-tabs"){
-                TabsList(variant=TabsListVariant::Line,class="mail-account-tab-list"){
+                TabsList(variant=TabsVariant::Underline,class="mail-account-tab-list"){
                     TabsTrigger(value="imap",a11y:label=text("mail-account-incoming")){{text("mail-account-incoming")}}
                     TabsTrigger(value="smtp",a11y:label=text("mail-account-outgoing")){{text("mail-account-outgoing")}}
                     TabsTrigger(value="oauth",a11y:label=text("mail-oauth-tab")){{text("mail-oauth-tab")}}

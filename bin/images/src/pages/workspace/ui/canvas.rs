@@ -763,7 +763,7 @@ pub(super) fn CanvasView(page: Page) -> impl IntoView {
             {move || image_tiles(page, &surfaces)}
             {move || overlays(page, hover)}
             {move || eyedropper_loupe(page, is_eyedropper, pointer)}
-            {move || (!has_doc.get()).then(|| view! { EmptyState(page = page) }.into_view())}
+            {move || (!has_doc.get()).then(|| view! { CanvasEmptyState(page = page) }.into_view())}
             {move || {
                 (page.is_loading() && has_doc.get()).then(|| {
                     view! {
@@ -840,71 +840,74 @@ fn eyedropper_loupe(
 
 pub(super) fn external_file_banner(page: Page) -> Option<AnyView> {
     use gds::ui::{
-        IconButtonProps, IconName, IconProps,
+        BannerTone, IconButtonProps, IconName, InlineBannerProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
     };
 
     let notice = page.window().external_notice.get();
     match notice {
         ExternalFileNotice::None => None,
-        ExternalFileNotice::Modified { .. } => Some(AnyView::new(view! {
-            row(class = "images-empty-banner-slot") {
-                row(
-                    class = "images-banner",
-                    a11y:role = Role::Status,
-                    a11y:label = move || gds::i18n::text("external-banner-modified"),
+        ExternalFileNotice::Modified { .. } => {
+            let actions = AnyView::new(view! {
+                Button(
+                    size = ButtonSize::Sm,
+                    variant = ButtonVariant::Outline,
+                    on:click = move |_| {
+                        if let Some(path) = page.path() {
+                            page.open_path(path);
+                        }
+                    },
                 ) {
-                    Icon(name = IconName::RefreshCw, size = 16.0) {}
-                    text(class = "images-banner-text") {
-                        {move || gds::i18n::text("external-banner-modified")}
-                    }
-                    Button(
-                        size = ButtonSize::Sm,
-                        variant = ButtonVariant::Outline,
-                        on:click = move |_| {
-                            if let Some(path) = page.path() {
-                                page.open_path(path);
-                            }
-                        },
-                    ) {
-                        {move || gds::i18n::text("external-banner-reload")}
-                    }
-                    IconButton(
-                        icon = IconName::X,
-                        size = ButtonSize::IconSm,
-                        label = Signal::derive_local(|| gds::i18n::text("close")),
-                        on:click = move |_| page.dismiss_external_notice(),
+                    {move || gds::i18n::text("external-banner-reload")}
+                }
+                IconButton(
+                    icon = IconName::X,
+                    size = ButtonSize::IconSm,
+                    label = Signal::derive_local(|| gds::i18n::text("close")),
+                    on:click = move |_| page.dismiss_external_notice(),
+                )
+            });
+            Some(AnyView::new(view! {
+                row(class = "images-empty-banner-slot") {
+                    InlineBanner(
+                        compact = true,
+                        floating = true,
+                        tone = BannerTone::Info,
+                        icon = IconName::RefreshCw,
+                        summary = Signal::derive_local(|| gds::i18n::text("external-banner-modified")),
+                        actions = actions,
                     )
                 }
-            }
-        })),
-        ExternalFileNotice::Deleted => Some(AnyView::new(view! {
-            row(class = "images-empty-banner-slot") {
-                row(
-                    class = "images-banner",
-                    a11y:role = Role::Status,
-                    a11y:label = move || gds::i18n::text("external-banner-deleted"),
-                ) {
-                    Icon(name = IconName::Info, size = 16.0) {}
-                    text(class = "images-banner-text") {
-                        {move || gds::i18n::text("external-banner-deleted")}
-                    }
-                    IconButton(
-                        icon = IconName::X,
-                        size = ButtonSize::IconSm,
-                        label = Signal::derive_local(|| gds::i18n::text("close")),
-                        on:click = move |_| page.dismiss_external_notice(),
+            }))
+        }
+        ExternalFileNotice::Deleted => {
+            let actions = AnyView::new(view! {
+                IconButton(
+                    icon = IconName::X,
+                    size = ButtonSize::IconSm,
+                    label = Signal::derive_local(|| gds::i18n::text("close")),
+                    on:click = move |_| page.dismiss_external_notice(),
+                )
+            });
+            Some(AnyView::new(view! {
+                row(class = "images-empty-banner-slot") {
+                    InlineBanner(
+                        compact = true,
+                        floating = true,
+                        tone = BannerTone::Warning,
+                        summary = Signal::derive_local(|| gds::i18n::text("external-banner-deleted")),
+                        actions = actions,
                     )
                 }
-            }
-        })),
+            }))
+        }
     }
 }
 
 fn clipboard_banner(page: Page) -> Option<AnyView> {
     use crate::shared::clipboard::ClipboardOfferKind;
     use gds::ui::{
-        IconButtonProps, IconName, IconProps,
+        BannerTone, IconButtonProps, IconName, InlineBannerProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
     };
 
@@ -925,47 +928,49 @@ fn clipboard_banner(page: Page) -> Option<AnyView> {
         }
         ClipboardOfferKind::RawImageMime(_) => gds::i18n::text("clipboard-banner-image"),
     };
+    let actions = AnyView::new(view! {
+        Button(
+            size = ButtonSize::Sm,
+            variant = ButtonVariant::Outline,
+            on:click = move |_| {
+                page.window().clipboard.replace(ClipboardBannerState::Idle);
+                page.changed();
+                page.open_clipboard();
+            },
+        ) {
+            {move || gds::i18n::text("clipboard-banner-open")}
+        }
+        IconButton(
+            icon = IconName::X,
+            size = ButtonSize::IconSm,
+            label = Signal::derive_local(|| gds::i18n::text("close")),
+            on:click = move |_| {
+                page.window()
+                    .clipboard
+                    .replace(ClipboardBannerState::Dismissed);
+                page.changed();
+            },
+        )
+    });
     Some(AnyView::new(view! {
         row(class = "images-empty-banner-slot") {
-            row(
-                class = "images-banner",
-                a11y:role = Role::Status,
-                a11y:label = message.clone(),
-            ) {
-                Icon(name = IconName::Clipboard, size = 16.0) {}
-                text(class = "images-banner-text") { {message} }
-                Button(
-                    size = ButtonSize::Sm,
-                    variant = ButtonVariant::Outline,
-                    on:click = move |_| {
-                        page.window().clipboard.replace(ClipboardBannerState::Idle);
-                        page.changed();
-                        page.open_clipboard();
-                    },
-                ) {
-                    {move || gds::i18n::text("clipboard-banner-open")}
-                }
-                IconButton(
-                    icon = IconName::X,
-                    size = ButtonSize::IconSm,
-                    label = Signal::derive_local(|| gds::i18n::text("close")),
-                    on:click = move |_| {
-                        page.window()
-                            .clipboard
-                            .replace(ClipboardBannerState::Dismissed);
-                        page.changed();
-                    },
-                )
-            }
+            InlineBanner(
+                compact = true,
+                floating = true,
+                tone = BannerTone::Info,
+                icon = IconName::Clipboard,
+                summary = Signal::stored_local(message),
+                actions = actions,
+            )
         }
     }))
 }
 
 #[component]
-fn EmptyState(page: Page) -> impl IntoView {
+fn CanvasEmptyState(page: Page) -> impl IntoView {
     use super::commands::Command;
     use gds::ui::{
-        IconName, IconProps,
+        EmptyStateProps, IconName,
         button::{ButtonProps, ButtonVariant},
     };
 
@@ -978,39 +983,41 @@ fn EmptyState(page: Page) -> impl IntoView {
                 }
             })
         } else {
+            let actions = AnyView::new(view! {
+                Button(
+                    icon = Command::Open.icon(),
+                    shortcut = Command::Open.shortcut(),
+                    on:click = move |_| page.action(Command::Open),
+                ) {
+                    {move || Command::Open.label()}
+                }
+                Button(
+                    variant = ButtonVariant::Outline,
+                    icon = Command::OpenFolder.icon(),
+                    shortcut = Command::OpenFolder.shortcut(),
+                    on:click = move |_| page.action(Command::OpenFolder),
+                ) {
+                    {move || Command::OpenFolder.label()}
+                }
+                Button(
+                    variant = ButtonVariant::Outline,
+                    icon = Command::Paste.icon(),
+                    shortcut = Command::Paste.shortcut(),
+                    on:click = move |_| page.action(Command::Paste),
+                ) {
+                    {move || Command::Paste.label()}
+                }
+            });
             Either::Right(view! {
                 column(class = "images-empty") {
                     {move || clipboard_banner(page)}
-                    box(class = "images-empty-icon") {
-                        Icon(name = IconName::Image, size = 48.0) {}
-                    }
-                    text(class = "images-empty-title") { {move || gds::i18n::text("empty-title")} }
-                    text(class = "images-empty-help") { {move || gds::i18n::text("empty-subtitle")} }
-                    row(class = "images-empty-actions") {
-                        Button(
-                            icon = Command::Open.icon(),
-                            shortcut = Command::Open.shortcut(),
-                            on:click = move |_| page.action(Command::Open),
-                        ) {
-                            {move || Command::Open.label()}
-                        }
-                        Button(
-                            variant = ButtonVariant::Outline,
-                            icon = Command::OpenFolder.icon(),
-                            shortcut = Command::OpenFolder.shortcut(),
-                            on:click = move |_| page.action(Command::OpenFolder),
-                        ) {
-                            {move || Command::OpenFolder.label()}
-                        }
-                        Button(
-                            variant = ButtonVariant::Outline,
-                            icon = Command::Paste.icon(),
-                            shortcut = Command::Paste.shortcut(),
-                            on:click = move |_| page.action(Command::Paste),
-                        ) {
-                            {move || Command::Paste.label()}
-                        }
-                    }
+                    EmptyState(
+                        icon = IconName::Image,
+                        icon_size = 48.0,
+                        title = Signal::derive_local(|| gds::i18n::text("empty-title")),
+                        description = Signal::derive_local(|| gds::i18n::text("empty-subtitle")),
+                        action = actions,
+                    )
                 }
             })
         }

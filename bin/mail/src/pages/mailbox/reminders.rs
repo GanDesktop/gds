@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Local, Utc};
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconName,
+        IconName, SegmentedControlProps, SegmentedOption, SegmentedSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
         field::InputFieldProps,
@@ -19,7 +19,10 @@ use gds::{
     },
 };
 use std::time::Duration as StdDuration;
-use zgui::{prelude::*, reactive::on_cleanup_local};
+use zgui::{
+    prelude::*,
+    reactive::{UnsyncCallback, on_cleanup_local},
+};
 use zgui_ui_primitives::Binding;
 
 #[derive(Clone)]
@@ -267,13 +270,32 @@ impl Panel {
         on_cleanup_local(move || drop(interval));
     }
     fn form(self, mail: Mailbox) -> AnyView {
+        let kind_options = vec![
+            SegmentedOption::new("later", text("mail-reminder-later")),
+            SegmentedOption::new("follow", text("mail-reminder-follow")),
+        ];
+        let kind_value = Signal::derive_local(move || {
+            match self.kind.get() {
+                Kind::Later => "later",
+                Kind::FollowUp => "follow",
+            }
+            .to_owned()
+        });
         AnyView::new(view! {column(class="mail-folder-dialog"){
             text {{move ||self.target.with(|t|t.as_ref().map(|v|v.title.clone()).unwrap_or_default())}}
             row(class="mail-schedule-actions"){
-                {[(Kind::Later,"mail-reminder-later"),(Kind::FollowUp,"mail-reminder-follow")].map(|(kind,key)|view!{
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move||self.kind.get()==kind),
-                        on:click=move |_|self.kind.set(kind)){{text(key)}}
-                }.into_view()).into_iter().collect::<Vec<_>>()}
+                SegmentedControl(
+                    options = kind_options,
+                    value = kind_value,
+                    size = SegmentedSize::Sm,
+                    on_change = UnsyncCallback::new(move |next: String| {
+                        self.kind.set(if next == "follow" {
+                            Kind::FollowUp
+                        } else {
+                            Kind::Later
+                        });
+                    }),
+                )
             }
             text(class="mail-search-status") {{move ||text(if self.kind.get()==Kind::Later {"mail-reminder-hide"} else {"mail-reminder-clear"})}}
             InputField(value=self.at,label=text("mail-reminder-when"),placeholder="YYYY-MM-DD HH:MM") {}

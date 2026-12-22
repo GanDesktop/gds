@@ -1,12 +1,10 @@
 use super::*;
 use crate::features::identities::book;
 use gds::ui::{
+    FormFieldProps, SelectFieldProps, SelectOption,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     field::{InputFieldProps, TextareaFieldProps},
     page::{ContentPageProps, PageHeaderProps, PageTitleProps},
-};
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
 };
 
 impl Draft {
@@ -51,22 +49,28 @@ impl Draft {
                 }
             },
         );
+        let options = Signal::derive_local(move || {
+            let mut rows = self.identities.get();
+            if let Some(saved) = self.form.selected_identity.get() {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == saved.id) {
+                    *row = saved;
+                } else {
+                    rows.push(saved);
+                }
+            }
+            rows.into_iter()
+                .map(|i| SelectOption::new(i.id.to_string(), i.from))
+                .collect::<Vec<_>>()
+        });
         AnyView::new(view! {
             row(class="mail-compose-row mail-compose-identity") {
                 text(class="mail-compose-label") {{text("mail-from")}}
-                Select(value=selected) {
-                    SelectTrigger(class="mail-identity-trigger",label=text("mail-from")) {SelectValue()}
-                    SelectContent {
-                        {move || {
-                            let mut rows=self.identities.get();
-                            if let Some(saved)=self.form.selected_identity.get() {
-                                if let Some(row)=rows.iter_mut().find(|row| row.id==saved.id) { *row=saved; }
-                                else {rows.push(saved);}
-                            }
-                            rows.into_iter().map(|i|view!{SelectItem(value=i.id.to_string(),text=i.from.clone()) {{i.from}}}.into_view()).collect::<Vec<_>>()
-                        }}
-                    }
-                }
+                SelectField(
+                    value = selected,
+                    options = options,
+                    label = text("mail-from"),
+                    class = "mail-identity-trigger",
+                )
             }
         })
     }
@@ -153,26 +157,52 @@ impl Manager {
             locked: bool,
         ) -> AnyView {
             let title = text(label);
+            let input = NodeRef::new();
+            let label_ref = NodeRef::new();
             let value =
                 Binding::controlled(Signal::derive_local(move || value.get()), move |next| {
                     value.set(next)
                 });
-            AnyView::new(view! {column(class="mail-identity-field"){
-                text(class="mail-compose-label") {{title.clone()}}
-                InputField(label=title,value=value,read_only=locked)
-            }})
+            AnyView::new(view! {
+                FormField(
+                    label = title.clone(),
+                    label_ref = label_ref,
+                    for_control = input,
+                    class = "mail-identity-field",
+                ) {
+                    InputField(
+                        node_ref = input,
+                        labelled_by = label_ref,
+                        label = title,
+                        value = value,
+                        read_only = locked,
+                    )
+                }
+            })
         }
         let signature_value =
             Binding::controlled(Signal::derive_local(move || signature.get()), move |next| {
                 signature.set(next)
             });
+        let sig_input = NodeRef::new();
+        let sig_label = NodeRef::new();
         AnyView::new(view! {column(class="mail-identity-form") {
             {line("mail-from",from,primary)}
             {line("mail-identity-reply-to",reply,false)}
             {line("mail-identity-envelope",envelope,false)}
-            column(class="mail-identity-field"){
-                text(class="mail-compose-label") {{text("mail-identity-signature")}}
-                TextareaField(label=text("mail-identity-signature"),value=signature_value,class="mail-identity-signature")
+            FormField(
+                label = text("mail-identity-signature"),
+                label_ref = sig_label,
+                for_control = sig_input,
+                class = "mail-identity-field",
+            ) {
+                TextareaField(
+                    node_ref = sig_input,
+                    labelled_by = sig_label,
+                    label = text("mail-identity-signature"),
+                    value = signature_value,
+                    class = "mail-identity-signature",
+                )
             }
             row(class="mail-identity-actions"){
                 Button(size=ButtonSize::Sm,disabled=busy,on:click=move |_|{

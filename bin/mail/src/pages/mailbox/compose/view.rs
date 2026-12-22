@@ -2,7 +2,7 @@ mod drafts;
 mod tools;
 use super::*;
 use gds::ui::{
-    BannerTone, InlineBannerProps,
+    BannerTone, InlineBannerProps, SeparatorOrientation, SeparatorProps,
     button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps},
     dialog::{ConfirmDialogProps, DialogDecision, DialogSize},
     field::{InputFieldProps, TextareaFieldProps},
@@ -197,7 +197,7 @@ impl Draft {
                             }
                             row(class = "mail-compose-writing-tools", a11y:label = text("mail-compose-tools")) {
                                 {rich.launcher()}
-                                box(class = "mail-compose-divider") {}
+                                Separator(orientation = SeparatorOrientation::Vertical, class = "mail-compose-divider") {}
                                 {tools::writing_tools(snippets, spelling)}
                             }
                             {rich.toolbar()}

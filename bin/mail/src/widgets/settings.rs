@@ -3,7 +3,7 @@ use gds::{
     i18n,
     i18n::text_untracked as text,
     ui::{
-        IconName,
+        IconName, SeparatorProps,
         settings::{self, SettingsCategoryProps, SettingsNavigationProps},
         sidebar::SidebarPresentation,
     },
@@ -112,11 +112,10 @@ pub(crate) fn navigation(
                 }));
             } else if active_group.is_some() {
                 entries.push(AnyView::new(view! {
-                    box(
+                    Separator(
                         class = "mail-settings-nav-divider",
                         class:mail-hidden = move || collapsed.get(),
-                        a11y:hidden = true,
-                    ) {}
+                    )
                 }));
             }
             active_group = group;

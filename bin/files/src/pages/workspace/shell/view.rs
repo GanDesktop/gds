@@ -28,7 +28,7 @@ use gds::ui::page::{
     PageTableAreaProps, PageTitleProps,
 };
 use gds::ui::window::{HeightTier, WindowControlsProps};
-use gds::ui::{IconName, SpinnerProps};
+use gds::ui::{EmptyStateProps, IconName, SpinnerProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, enter_non_reactive_zone, on_cleanup_local};
 use zgui::view::time::{FrameHandle, Timers};
@@ -1059,13 +1059,12 @@ impl WorkspaceView<'_> {
         });
         AnyView::new(view! {
             PageTableArea(class = "gds-files-table-area") {
-                column(
+                EmptyState(
+                    description = i18n::text(message),
+                    action = jump_action,
                     class = "gds-files-state-center",
-                    attr:data-focus-visible = move || focus_visible.get().then(|| "true".to_owned())
-                ) {
-                    text {{i18n::text(message)}}
-                    {jump_action}
-                }
+                    attr:data-focus-visible = move || focus_visible.get().then(|| "true".to_owned()),
+                )
             }
         })
     }

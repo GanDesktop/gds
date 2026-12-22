@@ -6,9 +6,9 @@ use std::{
     rc::Rc,
 };
 
-use gds::ui::IconName;
 use gds::ui::capacity::CapacityBarProps;
 use gds::ui::time::Timestamp;
+use gds::ui::{DescriptionListProps, DescriptionSize, DescriptionValueAlign, IconName};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{RwSignal, on_cleanup_local};
@@ -50,9 +50,10 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 &location.label(),
                 true,
             );
+            let location_row = text_row("place-location", location.display_address());
             let body = AnyView::new(view! {
-                column(class = "gds-files-details__rows") {
-                    {text_row("place-location", location.display_address())}
+                DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
+                    {location_row}
                 }
             });
             AnyView::new(view! {
@@ -74,11 +75,20 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 &title,
                 true,
             );
+            let orig_row = text_row(
+                "recycle-original-location",
+                entry.original_path.display().to_string(),
+            );
+            let deleted_row = metadata_row(
+                "recycle-deleted-at",
+                AnyView::new(view! { {Timestamp::new(entry.deleted_at)} }),
+            );
+            let size_row = text_row("size", size);
             let body = AnyView::new(view! {
-                column(class = "gds-files-details__rows") {
-                    {text_row("recycle-original-location", entry.original_path.display().to_string())}
-                    {metadata_row("recycle-deleted-at", AnyView::new(view! { {Timestamp::new(entry.deleted_at)} }))}
-                    {text_row("size", size)}
+                DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
+                    {orig_row}
+                    {deleted_row}
+                    {size_row}
                 }
             });
             AnyView::new(view! {
@@ -94,9 +104,10 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 &title,
                 true,
             );
+            let tag_row = text_row("tags-title", tag.clone());
             let body = AnyView::new(view! {
-                column(class = "gds-files-details__rows") {
-                    {text_row("tags-title", tag.clone())}
+                DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
+                    {tag_row}
                 }
             });
             AnyView::new(view! {
@@ -116,11 +127,17 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 &entry.name,
                 true,
             );
+            let loc_row = text_row("place-location", entry.address.uri().to_owned());
+            let modified_row = metadata_row(
+                "modified",
+                AnyView::new(view! { {Timestamp::new(entry.modified)} }),
+            );
+            let size_row = text_row("size", size);
             let body = AnyView::new(view! {
-                column(class = "gds-files-details__rows") {
-                    {text_row("place-location", entry.address.uri().to_owned())}
-                    {metadata_row("modified", AnyView::new(view! { {Timestamp::new(entry.modified)} }))}
-                    {text_row("size", size)}
+                DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
+                    {loc_row}
+                    {modified_row}
+                    {size_row}
                 }
             });
             AnyView::new(view! {
@@ -172,10 +189,12 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 &volume.name,
                 true,
             );
+            let fs_row = text_row("volume-format", fs);
+            let mounts_row = text_row("volume-default-mount", mounts);
             let body = AnyView::new(view! {
-                column(class = "gds-files-details__rows") {
-                    {text_row("volume-format", fs)}
-                    {text_row("volume-default-mount", mounts)}
+                DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
+                    {fs_row}
+                    {mounts_row}
                 }
                 CapacityBar(label = cap_label, fraction = fraction, unavailable = unavailable)
             });
@@ -330,7 +349,7 @@ impl Inspection<'_> {
                         metadata_row(
                             "size",
                             AnyView::new(view! {
-                                text(class = "gds-files-details__value") {
+                                text {
                                     {move || {
                                         let state = multi_dir_sig.try_get().unwrap_or(
                                             MultiDirSizeState::Measured(
@@ -382,7 +401,7 @@ impl Inspection<'_> {
                         true,
                     );
                     let body = AnyView::new(view! {
-                        column(class = "gds-files-details__rows") {
+                        DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
                             {rows}
                         }
                     });

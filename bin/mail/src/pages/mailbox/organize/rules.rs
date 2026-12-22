@@ -5,6 +5,7 @@ use crate::features::transport::{
     rules::{self, Definition, Effect, Preview, Rule, Run},
 };
 use gds::ui::{
+    FormFieldOrientation, FormFieldProps,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
     field::InputFieldProps,
@@ -39,10 +40,24 @@ fn small_variant(
 }
 fn field(key: &str, value: RwSignal<String, LocalStorage>) -> AnyView {
     let label = text(key);
-    AnyView::new(view! {row(class="mail-rule-field"){
-        text(class="mail-rule-field-label"){{label.clone()}}
-        box(class="mail-rule-field-input"){ InputField(label=label,value=Binding::controlled(Signal::derive_local(move||value.get()),move|v|value.set(v))) {} }
-    }})
+    let input = NodeRef::new();
+    let label_ref = NodeRef::new();
+    AnyView::new(view! {
+        FormField(
+            label = label.clone(),
+            orientation = FormFieldOrientation::Horizontal,
+            label_ref = label_ref,
+            for_control = input,
+            class = "mail-rule-field",
+        ) {
+            InputField(
+                node_ref = input,
+                labelled_by = label_ref,
+                label = label,
+                value = Binding::controlled(Signal::derive_local(move || value.get()), move |v| value.set(v)),
+            ) {}
+        }
+    })
 }
 fn toggle(
     value: RwSignal<bool, LocalStorage>,

@@ -10,15 +10,14 @@ use gds::appearance::tokens::ICON_SIZE;
 use gds::i18n;
 use gds::ui::button::{ButtonSize, IconButtonProps};
 use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
-use gds::ui::{IconName, IconProps};
+use gds::ui::{AnchoredPopoverProps, IconName, IconProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::task::spawn_local;
 use zgui::view::{Scoped, current_host, install_stylesheet};
 use zgui::vocab::{Role, SharedString};
 use zgui::{include_css, view};
-use zgui_ui::overlay::OverlayState;
-use zgui_ui::{PopoverContentProps, VirtualListProps};
+use zgui_ui::VirtualListProps;
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 pub(in crate::pages::workspace) use super::super::state::ui_flags::StatusKind as Kind;
@@ -507,17 +506,11 @@ impl StatusBar<'_> {
             let close_ctx = ctx.clone();
             let details_ctx = ctx.clone();
 
-            let _overlay = OverlayState::new(
-                Binding::controlled(open, move |next: bool| {
-                    if !next {
-                        close_ctx.services().menus.close();
-                    }
-                }),
-                false,
-                None,
-            )
-            .anchored_to(anchor)
-            .provide();
+            let open_binding = Binding::controlled(open, move |next: bool| {
+                if !next {
+                    close_ctx.services().menus.close();
+                }
+            });
 
             let title = Signal::derive_local(move || i18n::text(kind.title()));
 
@@ -612,9 +605,13 @@ impl StatusBar<'_> {
             view! {
                 box(class = "gds-files-status-slot") {
                     {button}
-                    PopoverContent(
+                    AnchoredPopover(
+                        anchor = anchor,
+                        open = open_binding,
                         placement = Placement::new(Side::Top, Align::Start),
-                        class = "gds-files-status-popover"
+                        focus_trap = false,
+                        label = title,
+                        class = "gds-files-status-popover",
                     ) {
                         {{
                             let c = details_ctx.clone();

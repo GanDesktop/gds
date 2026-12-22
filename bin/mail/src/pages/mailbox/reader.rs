@@ -4,11 +4,14 @@ pub(super) use crate::shared::clipboard::copy;
 pub(super) use crate::widgets::message_body::{plain, simplified};
 use gds::{
     i18n::text_untracked as text,
-    ui::button::{ButtonProps, ButtonSize, ButtonVariant},
+    ui::{
+        BannerTone, CopyButtonProps, InlineBannerProps,
+        button::{ButtonProps, ButtonSize, ButtonVariant},
+    },
 };
 use std::rc::Rc;
 use url::Url;
-use zgui::prelude::*;
+use zgui::{prelude::*, reactive::UnsyncCallback};
 pub(super) type LinkTarget = RwSignal<Option<String>>;
 
 pub(super) fn link_bar(
@@ -36,18 +39,33 @@ pub(super) fn link_bar(
             follow(url);
         }
     };
+    let tone = if notice.is_some() {
+        BannerTone::Warning
+    } else {
+        BannerTone::Info
+    };
+    let actions = AnyView::new(view! {
+        Button(size = ButtonSize::Sm, on:click = open) {{text("mail-open")}}
+        CopyButton(
+            value = copying,
+            label = text("mail-copy-link"),
+            variant = ButtonVariant::Ghost,
+            size = ButtonSize::Sm,
+            on_copied = UnsyncCallback::new(move |_| status.set(text("mail-copied"))),
+            on_error = UnsyncCallback::new(move |()| status.set(text("mail-clipboard-error"))),
+        )
+        Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
+            on:click = move |_| reading.target.set(None)) {{text("mail-close")}}
+    });
     view! {
-        column(class = "mail-link-review") {
-            {notice.map(|reason| view! {
-                text(class = "mail-link-reason", a11y:role = zgui::vocab::Role::Status) {{reason}}
-            })}
-            row(class = "mail-target") {
+        box(class = "mail-link-review") {
+            InlineBanner(
+                tone = tone,
+                compact = true,
+                summary = notice.map(Signal::stored_local),
+                actions = actions,
+            ) {
                 text(class = "mail-url") {{url}}
-                Button(size = ButtonSize::Sm, on:click = open) {{text("mail-open")}}
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| copy(copying.clone(), status)) {{text("mail-copy-link")}}
-                Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                    on:click = move |_| reading.target.set(None)) {{text("mail-close")}}
             }
         }
     }

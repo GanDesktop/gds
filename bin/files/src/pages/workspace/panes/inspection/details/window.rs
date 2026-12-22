@@ -17,7 +17,10 @@ use gds::ui::button::{ButtonProps, ButtonVariant};
 use gds::ui::file_inspection::{Cache, Options, State as InspectionState};
 use gds::ui::frame::FrameProps;
 use gds::ui::window::{TitleBarProps, workspace_options};
-use gds::ui::{IconName, Shortcut, SpinnerProps};
+use gds::ui::{
+    DescriptionListProps, DescriptionSize, DescriptionValueAlign, EmptyStateProps, IconName,
+    Shortcut, SpinnerProps,
+};
 #[cfg(test)]
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
@@ -644,11 +647,15 @@ impl Properties {
                             &fallback_name,
                             panel_chrome,
                         );
+                        let loading_text = i18n::text("loading");
                         let body = AnyView::new(view! {
-                            column(class = "gds-files-properties-state") {
-                                Spinner(size = 24.0, label = i18n::text("loading"))
-                                text(class = "gds-files-details__empty-text") {{i18n::text("loading")}}
-                            }
+                            EmptyState(
+                                media = AnyView::new(view! {
+                                    Spinner(size = 24.0, label = loading_text.clone())
+                                }),
+                                description = loading_text,
+                                class = "gds-files-properties-state",
+                            )
                         });
                         Either::Left(Either::Left(details_content_view(hero, body)))
                     }
@@ -664,13 +671,16 @@ impl Properties {
                             panel_chrome,
                         );
                         let body = AnyView::new(view! {
-                            column(class = "gds-files-properties-state") {
-                                text(class = "gds-files-details__empty-text") {{message}}
-                                Button(
-                                    variant = ButtonVariant::Outline,
-                                    on:click = move |_| retry_props.reload(),
-                                ) {{i18n::text("retry")}}
-                            }
+                            EmptyState(
+                                description = message,
+                                action = AnyView::new(view! {
+                                    Button(
+                                        variant = ButtonVariant::Outline,
+                                        on:click = move |_| retry_props.reload(),
+                                    ) {{i18n::text("retry")}}
+                                }),
+                                class = "gds-files-properties-state",
+                            )
                         });
                         Either::Left(Either::Right(details_content_view(hero, body)))
                     }
@@ -712,7 +722,7 @@ impl Properties {
                         let tags_view =
                             tags_section(props.0.tags_enabled, entry.kind, props.0.tags);
                         let body = AnyView::new(view! {
-                            column(class = "gds-files-details__rows") {
+                            DescriptionList(size = DescriptionSize::Sm, align = DescriptionValueAlign::End) {
                                 {all_rows}
                             }
                             {comment_view}

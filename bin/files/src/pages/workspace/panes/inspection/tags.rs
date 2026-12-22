@@ -6,11 +6,10 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gds::i18n;
 use gds::service::file_tags;
-use gds::ui::button::ButtonSize;
 use gds::ui::feedback::tooltip::HintTooltipProps;
-use gds::ui::{IconButtonProps, IconName};
+use gds::ui::{TagProps, TagSize};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
+use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal, UnsyncCallback};
 use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
@@ -459,25 +458,21 @@ impl TagEditor {
         AnyView::new(view! {
             box(class = "gds-files-tag-chip-wrap") {
                 HintTooltip(text = tooltip_tag) {
-                    row(
+                    Tag(
+                        size = TagSize::Sm,
+                        closable = true,
+                        disabled = disabled,
+                        close_label = Signal::derive_local(|| i18n::text("tags-remove")),
                         class = "gds-files-tag-chip",
+                        on_close = UnsyncCallback::new(move |()| {
+                            remove_editor.remove(&remove_tag);
+                            remove_editor.focus();
+                        }),
                         on:click = |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
                             ev.stop_propagation();
                         },
                     ) {
-                        text(class = "gds-files-tag-chip__label") {{display}}
-                        IconButton(
-                            icon = IconName::X,
-                            label = i18n::text("tags-remove"),
-                            size = ButtonSize::IconXs,
-                            disabled = disabled,
-                            class = "gds-files-tag-chip__remove",
-                            on:click = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
-                                ev.stop_propagation();
-                                remove_editor.remove(&remove_tag);
-                                remove_editor.focus();
-                            },
-                        )
+                        {display}
                     }
                 }
             }

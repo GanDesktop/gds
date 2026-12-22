@@ -482,7 +482,7 @@ impl Draft {
                                         row(class = "mail-toolbar") {
                                             text(class = "mail-toolbar-compose-title") {{move || standalone.compose_heading()}}
                                             {move || standalone.save_badge().map(|badge| view! {
-                                                text(class = "mail-toolbar-autosave-badge") {{badge}}
+                                                gds::ui::Tag(pill = true, size = gds::ui::TagSize::Sm, outline = true) {{badge}}
                                             }.into_view())}
                                             gds::ui::WindowDragArea(class = "mail-toolbar-space") {}
                                         }

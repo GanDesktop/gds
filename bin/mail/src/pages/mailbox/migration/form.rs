@@ -3,10 +3,10 @@ use anyhow::Context;
 use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use gds::{
     app::Gds,
-    ui::field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
-};
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
+    ui::{
+        FormFieldProps, SelectFieldProps, SelectOption,
+        field::{InputFieldProps, TextareaFieldProps},
+    },
 };
 
 const KINDS: [Kind; 4] = [Kind::Maildir, Kind::Thunderbird, Kind::Vcard, Kind::Csv];
@@ -86,10 +86,24 @@ impl Migration {
         });
         let input = NodeRef::new();
         let label_ref = NodeRef::new();
-        AnyView::new(view! {column(class="mail-migration-field"){
-            FieldLabel(class="mail-migration-label",node_ref=label_ref,on:click=move |_|input.focus()) {{text(label)}}
-            InputField(class="mail-migration-input",compact=true,label=text(label),labelled_by=label_ref,node_ref=input,value=value,placeholder=text(hint))
-        }})
+        AnyView::new(view! {
+            FormField(
+                label = text(label),
+                label_ref = label_ref,
+                for_control = input,
+                class = "mail-migration-field",
+            ) {
+                InputField(
+                    class = "mail-migration-input",
+                    compact = true,
+                    label = text(label),
+                    labelled_by = label_ref,
+                    node_ref = input,
+                    value = value,
+                    placeholder = text(hint),
+                )
+            }
+        })
     }
     fn source_kind(self) -> AnyView {
         let binding = Binding::controlled(
@@ -108,24 +122,49 @@ impl Migration {
                 }
             },
         );
-        AnyView::new(view! {column(class="mail-migration-field"){
-            text(class="mail-migration-label") {{text("mail-migration-kind")}}
-            Select(value=binding){
-                SelectTrigger(class="mail-migration-input",label=text("mail-migration-kind")){SelectValue()}
-                SelectContent{
-                    {KINDS.into_iter().map(|k|view!{SelectItem(value=kind_key(k).to_owned(),text=text(kind_key(k))) {{text(kind_key(k))}}}.into_view()).collect::<Vec<_>>()}
-                }
+        let label_ref = NodeRef::new();
+        let options: Vec<SelectOption> = KINDS
+            .into_iter()
+            .map(|k| {
+                let key = kind_key(k);
+                SelectOption::new(key, text(key))
+            })
+            .collect();
+        AnyView::new(view! {
+            FormField(
+                label = text("mail-migration-kind"),
+                label_ref = label_ref,
+                class = "mail-migration-field",
+            ) {
+                SelectField(
+                    value = binding,
+                    options = options,
+                    labelled_by = label_ref,
+                    label = text("mail-migration-kind"),
+                    class = "mail-migration-input",
+                )
             }
-        }})
+        })
     }
     fn csv_fields(self) -> AnyView {
         let input = NodeRef::new();
         let label = NodeRef::new();
         AnyView::new(view! {column(class="mail-migration-body"){
             {self.field("mail-migration-csv-name","mail-migration-name-placeholder",self.name,false)}
-            column(class="mail-migration-field"){
-                FieldLabel(class="mail-migration-label",node_ref=label,on:click=move |_|input.focus()) {{text("mail-migration-csv-emails")}}
-                TextareaField(class="mail-migration-textarea",label=text("mail-migration-csv-emails"),labelled_by=label,node_ref=input,value=self.emails,placeholder=text("mail-migration-email-placeholder"))
+            FormField(
+                label = text("mail-migration-csv-emails"),
+                label_ref = label,
+                for_control = input,
+                class = "mail-migration-field",
+            ) {
+                TextareaField(
+                    class = "mail-migration-textarea",
+                    label = text("mail-migration-csv-emails"),
+                    labelled_by = label,
+                    node_ref = input,
+                    value = self.emails,
+                    placeholder = text("mail-migration-email-placeholder"),
+                )
             }
             text(class="mail-migration-hint") {{text("mail-migration-csv-help")}}
         }})

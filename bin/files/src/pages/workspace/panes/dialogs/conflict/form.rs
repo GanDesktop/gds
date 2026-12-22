@@ -6,15 +6,15 @@ use std::{
     rc::Rc,
 };
 
-use gds::ui::IconName;
 use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
 use gds::ui::feedback::dialog::{DialogDecision, handle_dialog_key_down};
+use gds::ui::forms::checkbox::bool_binding;
+use gds::ui::{CheckboxProps, IconName};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view;
 use zgui::vocab::{Key, NamedKey, Role};
-use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
-use zgui_ui_primitives::Binding;
+use zgui_ui::InputProps;
 
 use crate::{
     features::file_operations::{
@@ -268,18 +268,9 @@ pub(super) fn render_apply_all_section(
         if !has_more_conflicts_possible || (can_return_from_rename && rename_mode.get()) {
             return None;
         }
-        let box_ref = NodeRef::new();
-        let lbl_ref = NodeRef::new();
-        let checked = Binding::controlled(
-            Signal::derive_local(move || {
-                if apply_all.get() {
-                    Checked::Yes
-                } else {
-                    Checked::No
-                }
-            }),
-            move |next: Checked| {
-                let is_checked = matches!(next, Checked::Yes);
+        let checked = bool_binding(
+            Signal::derive_local(move || apply_all.get()),
+            move |is_checked: bool| {
                 apply_all.set(is_checked);
                 if is_checked && can_return_from_rename {
                     rename_mode.set(false);
@@ -288,16 +279,10 @@ pub(super) fn render_apply_all_section(
         );
         Some(AnyView::new(view! {
             column(node_ref = batch_node, class = "gds-files-conflict__batch") {
-                row(class = "gds-files-conflict__apply-all") {
-                    Checkbox(
-                        node_ref = box_ref,
-                        checked = checked,
-                        labelled_by = lbl_ref,
-                    )
-                    Label(node_ref = lbl_ref, control = box_ref) {
-                        {i18n::text(apply_all_label_key)}
-                    }
-                }
+                Checkbox(
+                    checked = checked,
+                    label = i18n::text(apply_all_label_key),
+                )
             }
         }))
     }

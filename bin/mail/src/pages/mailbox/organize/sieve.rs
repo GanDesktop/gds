@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::Result;
 use gds::ui::{
+    FormFieldOrientation, FormFieldProps,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
     field::{InputFieldProps, TextareaFieldProps},
@@ -38,9 +39,20 @@ fn button(key: &'static str, action: impl Fn() + 'static) -> AnyView {
     )
 }
 fn field(key: &'static str, value: RwSignal<String, LocalStorage>) -> AnyView {
-    AnyView::new(
-        view! {row(class="mail-rule-field"){text(class="mail-rule-field-label"){{text(key)}} box(class="mail-rule-field-input"){InputField(label=text(key),value=value)}}},
-    )
+    let label = text(key);
+    let input = NodeRef::new();
+    let label_ref = NodeRef::new();
+    AnyView::new(view! {
+        FormField(
+            label = label.clone(),
+            orientation = FormFieldOrientation::Horizontal,
+            label_ref = label_ref,
+            for_control = input,
+            class = "mail-rule-field",
+        ) {
+            InputField(node_ref = input, labelled_by = label_ref, label = label, value = value)
+        }
+    })
 }
 impl Organize {
     fn sieve_task(
@@ -193,11 +205,24 @@ impl Organize {
             editor.source = source.get_untracked();
             editor
         };
+        let source_input = NodeRef::new();
+        let source_label = NodeRef::new();
         AnyView::new(view! {column(class="mail-org-dialog-content"){
             DialogTitle{{text("mail-sieve-edit")}}
             {field("mail-sieve-name",label)}
-            text{{text("mail-sieve-source")}}
-            TextareaField(class="mail-template-editor",label=text("mail-sieve-source"),value=Binding::controlled(Signal::derive_local(move||source.get()),move|v|source.set(v)))
+            FormField(
+                label = text("mail-sieve-source"),
+                label_ref = source_label,
+                for_control = source_input,
+            ) {
+                TextareaField(
+                    node_ref = source_input,
+                    labelled_by = source_label,
+                    class = "mail-template-editor",
+                    label = text("mail-sieve-source"),
+                    value = Binding::controlled(Signal::derive_local(move || source.get()), move |v| source.set(v)),
+                )
+            }
             row(class="mail-org-controls"){
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,disabled=Signal::derive_local(move||mail.offline.get()),on:click=move |_|{
                     let mut editor=capture();let fallback=Panel::Editor(Box::new(editor.clone()));

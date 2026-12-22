@@ -13,7 +13,8 @@ use crate::{
     },
 };
 use gds::ui::{
-    IconName, IconProps,
+    DescriptionListProps, DescriptionRowProps, DescriptionSize, IconName, IconProps, TagProps,
+    TagSize,
     button::{ButtonProps, ButtonSize, ButtonVariant},
 };
 use zgui::prelude::*;
@@ -35,8 +36,7 @@ pub(super) fn note(value: String) -> AnyView {
 
 pub(super) fn meta_row(label: &'static str, value: AnyView) -> AnyView {
     AnyView::new(view! {
-        row(class = "mail-calendar-row") {
-            text(class = "mail-calendar-label") {{text(label)}}
+        DescriptionRow(label = text(label)) {
             {value}
         }
     })
@@ -154,7 +154,9 @@ fn event_details(event: &Event, cancelled: bool) -> AnyView {
             AnyView::new(view! { text(class = "mail-calendar-value") {{org}} }),
         ));
     }
-    AnyView::new(view! { column(class = "mail-calendar-meta") {{rows}} })
+    AnyView::new(view! {
+        DescriptionList(size = DescriptionSize::Sm, class = "mail-calendar-meta") {{rows}}
+    })
 }
 
 struct File {
@@ -310,7 +312,7 @@ impl File {
                             )
                             text(class = "mail-calendar-caption") {{eyebrow}}
                             {repeats.then(|| view! {
-                                text(class = "mail-calendar-badge") {{text("mail-calendar-repeats")}}
+                                Tag(pill = true, size = TagSize::Xs, outline = true) {{text("mail-calendar-repeats")}}
                             }.into_view())}
                         }
                         text(class = "mail-calendar-title") {{title}}

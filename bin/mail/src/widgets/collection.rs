@@ -1,10 +1,6 @@
 //! Shared surfaces for the mail collections. The viewport stays addressable for row focus and history.
-use gds::ui::{IconName, IconProps, list::ListSurfaceProps};
+use gds::ui::{EmptyStateProps, IconName, list::ListSurfaceProps};
 use zgui::{component, prelude::*};
-use zgui_ui::{
-    EmptyContentProps, EmptyHeaderProps, EmptyMediaProps, EmptyMediaVariant, EmptyProps,
-    EmptyTitleProps,
-};
 
 #[component]
 pub(crate) fn MailList(
@@ -26,12 +22,12 @@ pub(crate) fn MailList(
 
 pub(crate) fn empty(icon: IconName, label: String, action: Option<AnyView>) -> AnyView {
     AnyView::new(view! {
-        Empty {
-            EmptyHeader {
-                EmptyMedia(variant = EmptyMediaVariant::Icon) { Icon(name = icon, size = 24.) }
-                EmptyTitle(a11y:role = zgui::vocab::Role::Status) {{label}}
-            }
-            {action.map(|action| view! { EmptyContent {{action}} }.into_view())}
-        }
+        EmptyState(
+            icon = icon,
+            icon_size = 24.0,
+            title = label,
+            action = action,
+            a11y:role = zgui::vocab::Role::Status,
+        )
     })
 }

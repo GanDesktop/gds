@@ -31,13 +31,16 @@
 .mail-compose-row { min-width: 0; min-height: 36px; gap: 9px; align-items: center; }
 .mail-compose-label { flex: 0 0 52px; color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); font-weight: 500; }
 .mail-compose-address { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--gds-text-sm); }
-.mail-compose-row .gds-input-field.mail-compose-input, .mail-compose-row .mail-identity-trigger {
-    flex: 1 1 0; width: auto; min-width: 0; border-color: transparent; background: transparent; padding-inline: 6px;
+.mail-compose-row .gds-input-field.mail-compose-input,
+.mail-compose-row .gds-select-field.mail-identity-trigger {
+    flex: 1 1 0; width: auto; min-width: 0; border-color: transparent; background-color: transparent; padding-inline: 6px;
     transition: border-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out),
         background-color var(--gds-motion-fast, 100ms) var(--gds-motion-ease-out, ease-out);
 }
-.mail-compose-row .gds-input-field.mail-compose-input:focus-within, .mail-compose-row .mail-identity-trigger:focus-visible {
-    border-color: var(--gds-primary); background: var(--gds-surface);
+.mail-compose-row .gds-input-field.mail-compose-input:focus-within,
+.mail-compose-row .gds-select-field.mail-identity-trigger:focus,
+.mail-compose-row .gds-select-field.mail-identity-trigger:focus-visible {
+    border-color: var(--gds-primary); background-color: var(--gds-surface);
 }
 .mail-compose-title-row { flex: none; padding-top: 12px; }
 .mail-compose-title-row .gds-input-field.mail-compose-subject {
@@ -57,7 +60,7 @@
 .mail-compose-body-label { font-size: var(--gds-text-sm); font-weight: 500; }
 .mail-compose-writing-tools { align-self: center; flex: none; width: 100%; max-width: 824px; min-width: 0; align-items: center; gap: 4px; padding: 4px 0; border-bottom: 1px solid var(--gds-border); flex-wrap: wrap; }
 .mail-editor-tool-list { align-items: center; gap: 4px; }
-.mail-compose-divider { flex: none; width: 1px; height: 18px; background: var(--gds-border); margin-inline: 3px; }
+.mail-compose-divider { flex: none; height: 18px; margin-inline: 3px; }
 .mail-compose-action-bar {
     flex: none;
     align-items: center;
@@ -101,14 +104,9 @@
 .mail-compose-reference-body { flex: 1 1 0; min-height: 0; padding: 12px 14px; }
 .mail-compose-reference-text { font-size: var(--gds-text-sm); line-height: 1.55; color: var(--gds-muted-foreground); white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-protection-anchor { position: relative; }
-.zui-popover.mail-protection-popover {
+.gds-popover-surface.mail-protection-popover {
     width: 300px;
     padding: 12px;
-    background: var(--gds-panel);
-    color: var(--gds-panel-foreground);
-    border: 1px solid var(--gds-border);
-    border-radius: 8px;
-    box-shadow: var(--gds-elevation-floating);
 }
 .mail-protection-popover .gds-segmented { width: 100%; }
 .mail-protection-popover .gds-segmented__item { flex: 1 1 0%; padding: 0 8px; }
@@ -117,7 +115,6 @@
 .mail-protection-toggle-row { align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
 .mail-protection-toggle-label { font-size: var(--gds-text-sm); color: var(--gds-foreground); }
 .mail-protection-notes { gap: 4px; padding: 8px 10px; border-radius: 6px; background: var(--gds-surface); border: 1px solid var(--gds-border); }
-.mail-protection-divider { height: 1px; width: 100%; background: var(--gds-border); }
 .mail-draft-list { flex: 1; min-height: 0; }
 .mail-draft-columns { align-items: center; min-width: 0; padding: 7px 50px 7px 52px; gap: 14px; color: var(--gds-muted-foreground); background: var(--gds-surface-container-low); border-bottom: 1px solid var(--gds-border); font-size: var(--gds-text-xs); }
 .gds-button.mail-draft-item { min-width: 0; width: 100%; min-height: 61px; height: auto; padding: 8px 18px; gap: 14px; border-radius: 0; border-bottom: 1px solid var(--gds-border); justify-content: flex-start; }
@@ -144,17 +141,7 @@
 .mail-compose-draft-summary { width: 100%; min-width: 0; flex: 1 1 0px; align-items: flex-start; text-align: left; }
 .gds-button.mail-compose-draft-row { justify-content: flex-start; padding-inline: 12px; }
 .mail-compose-attachments { flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding-block: 6px; }
-.mail-compose-file {
-    align-items: center;
-    gap: 6px;
-    padding: 3px 4px 3px 10px;
-    border-radius: 6px;
-    background: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    max-width: 100%;
-}
 .mail-compose-hint { color: var(--gds-muted-foreground); font-size: var(--gds-text-xs); }
-.mail-compose-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--gds-text-xs); }
 .mail-queue-entry { flex: none; min-width: 0; border-bottom: 1px solid var(--gds-border); }
 .mail-queue-info { gap: 5px; min-width: 0; padding: 4px 12px 12px; overflow-wrap: anywhere; }
 
@@ -168,7 +155,6 @@
 .mail-identity-list, .mail-identity-form { align-self: center; width: 100%; max-width: 640px; gap: 12px; }
 .mail-identity-entry { justify-content: flex-start; }
 .mail-identity-field { gap: 4px; }
-.mail-identity-field .mail-compose-label { flex: none; }
 .mail-identity-signature { min-height: 84px; }
 .mail-identity-actions { align-items: center; flex-wrap: wrap; gap: 8px; }
 

@@ -13,7 +13,7 @@ use anyhow::Result;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        BannerTone, InlineBannerProps, ToggleSwitchProps,
+        BannerTone, InlineBannerProps, TagProps, TagSize, ToggleSwitchProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         field::FieldLabelProps,
         icon::IconName,
@@ -273,7 +273,7 @@ impl Page {
             SettingLabel{
                 row(class="mail-account-title-line") {
                     FieldLabel {{name}}
-                    text(class="mail-account-provider-pill") {{provider}}
+                    Tag(pill = true, size = TagSize::Xs, outline = true) {{provider}}
                 }
                 SettingDescription {{address}}
             }

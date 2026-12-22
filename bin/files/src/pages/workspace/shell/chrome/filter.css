@@ -91,12 +91,10 @@
     flex: none;
 }
 
-.gds-files-scope-bar__sep {
-    width: 1px;
+.gds-separator.gds-files-scope-bar__sep {
     height: 14px;
     margin: 0px 2px;
     flex: none;
-    background-color: var(--gds-border);
 }
 
 .gds-files-micro-filter.gds-files-micro-filter {

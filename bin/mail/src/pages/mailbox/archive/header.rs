@@ -1,7 +1,7 @@
 //! Local folder navigation and file operations within the suite page header.
 use super::{commands::Task, *};
 use gds::ui::{
-    IconButtonProps, IconName,
+    IconButtonProps, IconName, SelectFieldProps, SelectOption,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::{DialogFooterProps, DialogSize, DialogTitleProps, ModalDialogProps},
     field::InputFieldProps,
@@ -9,9 +9,6 @@ use gds::ui::{
     page::{PageActionsProps, PageHeaderProps, PageTitleProps},
 };
 use zgui::reactive::UnsyncCallback;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 impl LocalFolders {
@@ -62,15 +59,21 @@ impl LocalFolders {
                 }
             },
         );
-        AnyView::new(view! {Select(value=selected){
-            SelectTrigger(class="mail-local-picker",label=text("mail-local-choose-folder")){SelectValue()}
-            SelectContent{
-                {move ||self.folders.get().into_iter().map(|f| {
-                    let label = f.name;
-                    view! {SelectItem(value=f.id,text=label.clone()) {{label}}}.into_view()
-                }).collect::<Vec<_>>()}
-            }
-        }})
+        let options = Signal::derive_local(move || {
+            self.folders
+                .get()
+                .into_iter()
+                .map(|f| SelectOption::new(f.id, f.name))
+                .collect::<Vec<_>>()
+        });
+        AnyView::new(view! {
+            SelectField(
+                value = selected,
+                options = options,
+                label = text("mail-local-choose-folder"),
+                class = "mail-local-picker",
+            )
+        })
     }
 
     pub(super) fn header(self, mail: Mailbox) -> AnyView {

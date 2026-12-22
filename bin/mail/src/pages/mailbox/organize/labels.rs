@@ -1,14 +1,12 @@
 use super::{Dialog, Mailbox, Organize, Targets, actions, text};
-use crate::entities::inbox::labels::{COLORS, Choices, Scope, Tag, change};
+use crate::entities::inbox::labels::{COLORS, Choices, Scope, Tag as LabelTag, change};
 use gds::ui::{
+    SelectFieldProps, SelectOption, TagProps, TagSize,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::DialogTitleProps,
     field::InputFieldProps,
 };
 use zgui::prelude::*;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::Binding;
 
 pub(super) fn scope_name(scope: Scope) -> String {
@@ -21,8 +19,19 @@ pub(super) fn scope_name(scope: Scope) -> String {
 fn color_name(color: &str) -> String {
     text(&format!("mail-label-color-{color}"))
 }
+fn label_color_css(color: &str) -> &'static str {
+    match color {
+        "red" => "var(--gds-error)",
+        "orange" => "color-mix(in srgb, var(--gds-warning) 60%, var(--gds-error) 40%)",
+        "yellow" => "var(--gds-warning)",
+        "green" => "var(--gds-success)",
+        "blue" => "var(--gds-primary)",
+        "purple" => "color-mix(in srgb, var(--gds-primary) 55%, var(--gds-error) 45%)",
+        _ => "var(--gds-muted-foreground)",
+    }
+}
 
-pub(in crate::pages::mailbox) fn chips(tags: &[Tag], show_scope: bool) -> Option<AnyView> {
+pub(in crate::pages::mailbox) fn chips(tags: &[LabelTag], show_scope: bool) -> Option<AnyView> {
     if tags.is_empty() {
         return None;
     }
@@ -35,7 +44,6 @@ pub(in crate::pages::mailbox) fn chips(tags: &[Tag], show_scope: bool) -> Option
                 scope_name(tag.scope),
                 color_name(&tag.color)
             );
-            let class = format!("mail-label-dot mail-label-{}", tag.color);
             let mut name = tag.name.clone();
             if show_scope {
                 name.push_str(" · ");
@@ -44,9 +52,15 @@ pub(in crate::pages::mailbox) fn chips(tags: &[Tag], show_scope: bool) -> Option
             if tag.pending {
                 name.push_str(" …");
             }
-            AnyView::new(view! {row(class="mail-label-chip",a11y:label=label){
-                box(class=class,a11y:hidden=true){} text(class="mail-label-name") {{name}}
-            }})
+            AnyView::new(view! {
+                Tag(
+                    size = TagSize::Xs,
+                    outline = true,
+                    dot_color = Signal::stored_local(Some(label_color_css(&tag.color).to_owned())),
+                    class = "mail-label-chip",
+                    a11y:label = label,
+                ) {{name}}
+            })
         })
         .collect::<Vec<_>>();
     Some(AnyView::new(
@@ -54,13 +68,14 @@ pub(in crate::pages::mailbox) fn chips(tags: &[Tag], show_scope: bool) -> Option
     ))
 }
 
-fn picker(label: &'static str, value: RwSignal<String>, options: Vec<(String, String)>) -> AnyView {
-    AnyView::new(
-        view! {Select(value=Binding::controlled(Signal::derive_local(move ||value.get()),move|v|value.set(v))){
-            SelectTrigger(label=text(label)){SelectValue()}
-            SelectContent{{options.iter().cloned().map(|(v,label)|view!{SelectItem(value=v,text=label.clone()) {{label}}}.into_view()).collect::<Vec<_>>()}}
-        }},
-    )
+fn picker(label: &'static str, value: RwSignal<String>, options: Vec<SelectOption>) -> AnyView {
+    AnyView::new(view! {
+        SelectField(
+            value = Binding::controlled(Signal::derive_local(move || value.get()), move |v| value.set(v)),
+            options = options,
+            label = text(label),
+        )
+    })
 }
 
 impl Organize {
@@ -87,8 +102,12 @@ impl Organize {
         let name = RwSignal::new(String::new());
         let color = RwSignal::new("blue".to_owned());
         let all = [Scope::Local, Scope::Keyword, Scope::Gmail];
-        let scopes = all.map(|s| (s.key().to_owned(), scope_name(s))).to_vec();
-        let colors = COLORS.map(|c| (c.to_owned(), color_name(c))).to_vec();
+        let scopes: Vec<SelectOption> = all
+            .map(|s| SelectOption::new(s.key(), scope_name(s)))
+            .to_vec();
+        let colors: Vec<SelectOption> = COLORS
+            .map(|c| SelectOption::new(c, color_name(c)).swatch(label_color_css(c)))
+            .to_vec();
         let caps = match choices.policy {
             None => text("mail-label-unknown"),
             Some(p) => {
@@ -121,18 +140,18 @@ impl Organize {
             }
         };
         let selected = target.clone();
-        let rows=choices.labels.into_iter().map(|choice|{
-            let tag=choice.tag;
-            let label=format!("{} · {} ({}/{})",tag.name,scope_name(tag.scope),choice.selected,count);
-            let class=format!("mail-label-dot mail-label-{}",tag.color);
-            let s=tag.scope;
-            let title=tag.name.clone();
-            let c=tag.color.clone();
-            let editable=s.name(&title).is_ok();
-            view!{row(class="mail-label-choice"){
-                box(class=class,a11y:hidden=true){}
-                Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,disabled=!editable,
-                    on:click=move |_|{scope.set(s.key().to_owned());color.set(c.clone());name.set(title.clone());}) {{label}}
+        let rows = choices.labels.into_iter().map(|choice| {
+            let tag = choice.tag;
+            let label = format!("{} · {} ({}/{})", tag.name, scope_name(tag.scope), choice.selected, count);
+            let dot_css = label_color_css(&tag.color);
+            let s = tag.scope;
+            let title = tag.name.clone();
+            let c = tag.color.clone();
+            let editable = s.name(&title).is_ok();
+            view! {row(class="mail-label-choice") {
+                box(class="gds-select-option__swatch", style:background-color=dot_css, a11y:hidden=true) {}
+                Button(size=ButtonSize::Sm, variant=ButtonVariant::Ghost, disabled=!editable,
+                    on:click=move |_| { scope.set(s.key().to_owned()); color.set(c.clone()); name.set(title.clone()); }) {{label}}
             }}.into_view()
         }).collect::<Vec<_>>();
         let apply = move |add: bool| {

@@ -140,21 +140,22 @@ fn parse_gps_pair_and_format_gps_coord_validate_ranges_and_pairs() {
 }
 
 #[test]
-fn parse_tags_input_deduplicates_and_rejects_control_characters() {
-    assert_eq!(super::parse_tags_input("  "), Ok(Vec::new()));
+fn merge_and_validate_tags_flushes_draft_deduplicates_and_rejects_control_characters() {
+    assert_eq!(super::merge_and_validate_tags(&[], "  "), Ok(Vec::new()));
     assert_eq!(
-        super::parse_tags_input("travel, sunset, travel,  night "),
+        super::merge_and_validate_tags(
+            &["travel".to_owned(), "sunset".to_owned()],
+            "Travel,  night ; dusk"
+        ),
         Ok(vec![
             "travel".to_owned(),
             "sunset".to_owned(),
-            "night".to_owned()
+            "night".to_owned(),
+            "dusk".to_owned(),
         ])
     );
-    assert!(super::parse_tags_input("bad\ntag").is_err());
-    assert_eq!(
-        super::format_tags_input(&["travel".to_owned(), "sunset".to_owned()]),
-        "travel, sunset"
-    );
+    assert!(super::merge_and_validate_tags(&[], "bad\ntag").is_err());
+    assert!(super::merge_and_validate_tags(&["bad\ntag".to_owned()], "").is_err());
 }
 
 #[test]

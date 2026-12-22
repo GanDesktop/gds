@@ -1,17 +1,15 @@
 //! Native chooser controls integrated into the 36px workspace footer.
 
 use gds::ui::button::{ButtonProps as GdsButtonProps, ButtonSize, ButtonVariant};
+use gds::ui::forms::checkbox::bool_binding;
 use gds::ui::keytips::{HintPlacement, KeytipRegistry};
-use gds::ui::{IconName, Shortcut};
+use gds::ui::{CheckboxProps, IconName, SelectFieldProps, SelectOption, Shortcut};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, Signal, on_cleanup_local};
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::{
-    CheckboxProps, Checked, InputProps, LabelProps, SelectContentProps, SelectItemProps,
-    SelectProps, SelectTriggerProps, SelectTriggerSize, SelectValueProps,
-};
+use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 use super::super::{
@@ -112,32 +110,22 @@ impl PickerView<'_> {
                     let write_ctx = ctx_choice_bool.clone();
                     let read_id = choice_id.clone();
                     let write_id = choice_id;
-                    let checked = Binding::controlled(
+                    let checked = bool_binding(
                         Signal::derive_local(move || {
-                            let active = read_ctx.read(|state| {
+                            read_ctx.read(|state| {
                                 state.picker.as_ref().is_some_and(|picker| {
                                     picker.choice_selected(&read_id) == Some("true")
                                 })
-                            });
-                            if active { Checked::Yes } else { Checked::No }
+                            })
                         }),
-                        move |next: Checked| {
-                            PickerOps(&write_ctx).set_picker_choice(
-                                &write_id,
-                                if next == Checked::Yes {
-                                    "true"
-                                } else {
-                                    "false"
-                                },
-                            );
+                        move |next: bool| {
+                            PickerOps(&write_ctx)
+                                .set_picker_choice(&write_id, if next { "true" } else { "false" });
                         },
                     );
-                    let box_ref = NodeRef::new();
-                    let lbl_ref = NodeRef::new();
                     AnyView::new(view! {
                         row(class = "gds-files-picker-control-item") {
-                            Checkbox(node_ref = box_ref, checked = checked, labelled_by = lbl_ref)
-                            Label(node_ref = lbl_ref, control = box_ref) {{label}}
+                            Checkbox(checked = checked, label = label)
                         }
                     })
                 } else {
@@ -160,26 +148,25 @@ impl PickerView<'_> {
                             PickerOps(&write_ctx).set_picker_choice(&write_id, &next);
                         },
                     );
-                    let options = Signal::stored_local(choice.options);
+                    let options = Signal::stored_local(
+                        choice
+                            .options
+                            .into_iter()
+                            .map(|(val, opt_label)| {
+                                SelectOption::new(val, Mnemonic::parse(&opt_label).label)
+                            })
+                            .collect::<Vec<_>>(),
+                    );
                     AnyView::new(view! {
                         row(class = "gds-files-picker-control-item") {
                             text(class = "gds-files-picker-label") {{label.clone()}}
-                            Select(value = selected_binding) {
-                                SelectTrigger(
-                                    size = SelectTriggerSize::Sm,
-                                    label = label,
-                                    class = "gds-files-picker-filter-trigger",
-                                ) {
-                                    SelectValue {}
-                                }
-                                SelectContent {
-                                    for opt in move || options.get(), key = |opt| opt.0.clone() {
-                                        SelectItem(value = opt.0) {
-                                            {Mnemonic::parse(&opt.1).label}
-                                        }
-                                    }
-                                }
-                            }
+                            SelectField(
+                                value = selected_binding,
+                                options = options,
+                                compact = true,
+                                label = label,
+                                class = "gds-files-picker-filter-trigger",
+                            )
                         }
                     })
                 }
@@ -337,22 +324,16 @@ impl PickerView<'_> {
 
         let ro_read_ctx = self.0.clone();
         let ro_write_ctx = self.0.clone();
-        let read_only_binding = Binding::controlled(
+        let read_only_binding = bool_binding(
             Signal::derive_local(move || {
-                if ro_read_ctx
-                    .read(|state| state.picker.as_ref().is_some_and(Session::is_read_only))
-                {
-                    Checked::Yes
-                } else {
-                    Checked::No
-                }
+                ro_read_ctx.read(|state| state.picker.as_ref().is_some_and(Session::is_read_only))
             }),
-            move |checked: Checked| {
+            move |checked: bool| {
                 let _ = ro_write_ctx.update(|state| {
                     state
                         .picker
                         .as_mut()
-                        .is_some_and(|picker| picker.set_read_only(checked == Checked::Yes))
+                        .is_some_and(|picker| picker.set_read_only(checked))
                 });
             },
         );
@@ -371,8 +352,6 @@ impl PickerView<'_> {
         let confirm_enabled_sig = Signal::derive_local(move || !disabled_confirm.get());
 
         let filter_node = NodeRef::new();
-        let ro_node = NodeRef::new();
-        let ro_lbl_node = NodeRef::new();
         let ro_wrap_node = NodeRef::new();
         let confirm_node = NodeRef::new();
 
@@ -411,7 +390,12 @@ impl PickerView<'_> {
             }
         }
 
-        let filters_signal = Signal::stored_local(filters);
+        let filters_signal = Signal::stored_local(
+            filters
+                .into_iter()
+                .map(|(val, lbl)| SelectOption::new(val, lbl))
+                .collect::<Vec<_>>(),
+        );
         let file_type_label = i18n::text_untracked("picker-file-type");
         let read_only_label = i18n::text_untracked("picker-read-only");
         let ctx_cancel_btn = self.0.clone();
@@ -424,32 +408,21 @@ impl PickerView<'_> {
             row(class = "gds-files-picker-controls-slot") {
                 {show_filters.then(|| view! {
                     box(node_ref = filter_node, class = "gds-files-picker-control-item") {
-                        Select(value = active_filter_value) {
-                            SelectTrigger(
-                                size = SelectTriggerSize::Sm,
-                                label = file_type_label.clone(),
-                                class = "gds-files-picker-filter-trigger",
-                            ) {
-                                SelectValue {}
-                            }
-                            SelectContent {
-                                for item in move || filters_signal.get(), key = |item| item.0.clone() {
-                                    SelectItem(value = item.0) {
-                                        {item.1}
-                                    }
-                                }
-                            }
-                        }
+                        SelectField(
+                            value = active_filter_value,
+                            options = filters_signal,
+                            compact = true,
+                            label = file_type_label.clone(),
+                            class = "gds-files-picker-filter-trigger",
+                        )
                     }
                 })}
                 {show_read_only.then(|| view! {
                     row(node_ref = ro_wrap_node, class = "gds-files-picker-control-item") {
                         Checkbox(
-                            node_ref = ro_node,
                             checked = read_only_binding,
-                            labelled_by = ro_lbl_node,
+                            label = read_only_label,
                         )
-                        Label(node_ref = ro_lbl_node, control = ro_node) {{read_only_label}}
                     }
                 })}
                 GdsButton(

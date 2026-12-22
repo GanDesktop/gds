@@ -147,28 +147,27 @@ pub fn format_gps_coord(value: f64) -> String {
     }
 }
 
-/// Parses and validates comma-separated `user.xdg.tags` input, deduplicating in order.
-pub fn parse_tags_input(raw: &str) -> Result<Vec<String>, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let parts = file_tags::decode(trimmed.as_bytes()).map_err(|err| err.to_string())?;
-    let mut parsed = Vec::with_capacity(parts.len());
-    for part in parts {
-        let candidate = part.trim();
+/// Merges committed tags with any uncommitted draft text, validating every tag for
+/// `user.xdg.tags` storage and deduplicating in order.
+pub fn merge_and_validate_tags(existing: &[String], draft: &str) -> Result<Vec<String>, String> {
+    let mut merged = Vec::with_capacity(existing.len());
+    for raw in existing {
+        let candidate = raw.trim();
         if candidate.is_empty() {
             continue;
         }
-        file_tags::validate(candidate).map_err(|err| err.to_string())?;
-        if !parsed.iter().any(|existing| existing == candidate) {
-            parsed.push(candidate.to_owned());
+        if !merged
+            .iter()
+            .any(|item: &String| item.eq_ignore_ascii_case(candidate))
+        {
+            merged.push(candidate.to_owned());
         }
     }
-    Ok(parsed)
-}
-
-/// Formats desktop file tags for single-line editing in the metadata dialog.
-pub fn format_tags_input(tags: &[String]) -> String {
-    tags.join(", ")
+    if !draft.trim().is_empty() {
+        gds::ui::field::append_tags_from_text(&mut merged, draft, None);
+    }
+    for tag in &merged {
+        file_tags::validate(tag).map_err(|err| err.to_string())?;
+    }
+    Ok(merged)
 }

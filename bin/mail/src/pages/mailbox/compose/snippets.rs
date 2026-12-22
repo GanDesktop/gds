@@ -5,7 +5,7 @@ use crate::{
     features::{draft::text::selection, snippets},
 };
 use gds::ui::{
-    IconName,
+    FormFieldProps, IconName,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
     field::{InputFieldProps, TextareaFieldProps},
@@ -183,9 +183,20 @@ impl Picker {
             {has_slots.then(||view!{text(class="mail-compose-hint"){{text("mail-template-fill-hint")}}})}
             {names.into_iter().map(|name|{
                 let key=name.clone();let update=name.clone();
+                let input = NodeRef::new();
+                let label_ref = NodeRef::new();
                 let value=Binding::controlled(Signal::derive_local(move||self.values.with(|values|values.get(&key).cloned().unwrap_or_default())),
                     move|value|self.values.update(|values|{values.insert(update.clone(),value);}));
-                view!{column(class="mail-template-field"){text{{name.clone()}} InputField(label=name,value=value)}}.into_view()
+                view!{
+                    FormField(
+                        label = name.clone(),
+                        label_ref = label_ref,
+                        for_control = input,
+                        class = "mail-template-field",
+                    ) {
+                        InputField(node_ref = input, labelled_by = label_ref, label = name, value = value)
+                    }
+                }.into_view()
             }).collect::<Vec<_>>()}
             text(class="mail-template-preview"){{move||self.values.with(|v|snippets::fill(&pattern,v))}}
             row(class="mail-template-actions"){
@@ -197,12 +208,40 @@ impl Picker {
         }})
     }
     fn edit_view(self, item: Snippet) -> AnyView {
+        let name_input = NodeRef::new();
+        let name_label = NodeRef::new();
+        let body_input = NodeRef::new();
+        let body_label = NodeRef::new();
         AnyView::new(view! {column(class="mail-template-pane"){
-            text{{text("mail-template-name")}}
-            InputField(label=text("mail-template-name"),value=self.title,disabled=Signal::derive_local(move||self.busy.get()))
-            text{{text("mail-template-text")}}
-            TextareaField(class="mail-template-editor",label=text("mail-template-text"),value=self.body,
-                disabled=Signal::derive_local(move||self.busy.get()))
+            FormField(
+                label = text("mail-template-name"),
+                label_ref = name_label,
+                for_control = name_input,
+                class = "mail-template-field",
+            ) {
+                InputField(
+                    node_ref = name_input,
+                    labelled_by = name_label,
+                    label = text("mail-template-name"),
+                    value = self.title,
+                    disabled = Signal::derive_local(move || self.busy.get()),
+                )
+            }
+            FormField(
+                label = text("mail-template-text"),
+                label_ref = body_label,
+                for_control = body_input,
+                class = "mail-template-field",
+            ) {
+                TextareaField(
+                    node_ref = body_input,
+                    labelled_by = body_label,
+                    class = "mail-template-editor",
+                    label = text("mail-template-text"),
+                    value = self.body,
+                    disabled = Signal::derive_local(move || self.busy.get()),
+                )
+            }
             text(class="mail-compose-hint"){{text("mail-template-edit-hint")}}
             row(class="mail-template-actions"){
                 Button(size=ButtonSize::Sm,disabled=Signal::derive_local(move||self.busy.get() || self.title.with(|s|s.trim().is_empty()) || self.body.with(|s|s.trim().is_empty())),

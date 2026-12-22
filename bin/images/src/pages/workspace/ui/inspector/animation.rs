@@ -1,9 +1,12 @@
 //! Animated image playback transport, speed control, timeline scrubber, and thumbnail frame picker.
 
 use gds::{
-    i18n::text,
+    i18n::{text, text_untracked},
     t,
-    ui::{IconButtonProps, IconName, button::ButtonVariant},
+    ui::{
+        IconButtonProps, IconName, ToggleGroupProps, ToggleGroupSelection, ToggleOption,
+        button::ButtonVariant,
+    },
 };
 use zgui::{component, prelude::*, view};
 use zgui_ui::SliderProps;
@@ -73,26 +76,24 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
         )
     });
 
-    let speed_controls = PlaybackSpeed::ALL
-        .into_iter()
-        .map(|preset| {
-            let selected = move || speed.get() == preset;
-            let label = preset.label();
-            AnyView::new(view! {
-                control(
-                    class = "images-chip images-speed-chip",
-                    class:images-chip-selected = selected,
-                    tabindex = Focus::Sequential,
-                    a11y:role = Role::Button,
-                    a11y:toggled_on = selected,
-                    a11y:label = label,
-                    on:click = move |_| page.set_playback_speed(preset),
-                ) {
-                    text { {label} }
-                }
-            })
-        })
-        .collect::<Vec<_>>();
+    let speed_options = Signal::stored_local(
+        PlaybackSpeed::ALL
+            .into_iter()
+            .map(|preset| ToggleOption::new(preset.label(), preset.label()))
+            .collect::<Vec<_>>(),
+    );
+    let speed_values = Binding::controlled(
+        Signal::derive_local(move || vec![speed.get().label().to_owned()]),
+        move |next: Vec<String>| {
+            if let Some(selected) = next.first()
+                && let Some(preset) = PlaybackSpeed::ALL
+                    .into_iter()
+                    .find(|candidate| candidate.label() == selected)
+            {
+                page.set_playback_speed(preset);
+            }
+        },
+    );
 
     let scrubber = move || {
         let total = status.get().frame_count();
@@ -205,13 +206,16 @@ pub(super) fn AnimationInspector(page: Page) -> impl IntoView {
                     {button(page, Command::NextFrame)}
                 }
                 {scrubber}
-                row(
-                    class = "images-speed-row",
-                    a11y:role = Role::Group,
-                    a11y:label = move || text("inspector-playback-speed"),
-                ) {
-                    {speed_controls}
-                }
+                ToggleGroup(
+                    values = speed_values,
+                    options = speed_options,
+                    selection = ToggleGroupSelection::Single,
+                    compact = true,
+                    stretch = true,
+                    disallow_empty = true,
+                    label = text_untracked("inspector-playback-speed"),
+                    class = "images-speed-group",
+                )
             }
             column(class = "images-inspector-group images-frames-panel") {
                 SectionHeading(label = Signal::derive_local(|| text("inspector-frames")))

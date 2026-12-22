@@ -1,8 +1,8 @@
 //! Search scope and structured filters share the query that drives the offline index.
 use super::*;
-use gds::ui::field::FieldLabelProps;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
+use gds::ui::{
+    FormFieldProps, SelectFieldProps, SelectOption, ToggleGroupProps, ToggleGroupSelection,
+    ToggleOption,
 };
 
 impl Search {
@@ -29,17 +29,17 @@ impl Search {
                 }
             },
         );
+        let options: Vec<SelectOption> = choices
+            .into_iter()
+            .map(|(_, key, label)| SelectOption::new(key, text(label)))
+            .collect();
         AnyView::new(view! {
             box(class="mail-search-scope",class:mail-hidden=move || self.unified.get()) {
-                Select(value=scope) {
-                    SelectTrigger(label=text("mail-search-scope")) { SelectValue() }
-                    SelectContent {
-                        {choices.map(|(_,key,label)| {
-                            let title=text(label);
-                            view!{SelectItem(value=key,text=title.clone()) {{title}}}.into_view()
-                        }).into_iter().collect::<Vec<_>>()}
-                    }
-                }
+                SelectField(
+                    value = scope,
+                    options = options,
+                    label = text("mail-search-scope"),
+                )
             }
         })
     }
@@ -51,6 +51,7 @@ impl Search {
         write: fn(&mut Criteria) -> &mut String,
     ) -> AnyView {
         let input = NodeRef::new();
+        let label_ref = NodeRef::new();
         let title = text(label);
         let accessible = title.clone();
         let value = Binding::controlled(
@@ -58,14 +59,48 @@ impl Search {
             move |value| self.criteria.update(|values| *write(values) = value),
         );
         AnyView::new(view! {
-            column(class="mail-search-field") {
-                FieldLabel(on:click=move |_|input.focus()) {{title.clone()}}
-                InputField(node_ref=input,compact=true,label=accessible,value=value)
+            FormField(
+                label = title,
+                label_ref = label_ref,
+                for_control = input,
+                class = "mail-search-field",
+            ) {
+                InputField(
+                    node_ref = input,
+                    labelled_by = label_ref,
+                    compact = true,
+                    label = accessible,
+                    value = value,
+                )
             }
         })
     }
 
     pub(super) fn filter_panel(self, mail: Mailbox) -> AnyView {
+        let filter_flags = Binding::controlled(
+            Signal::derive_local(move || {
+                self.criteria.with(|f| {
+                    let mut active = Vec::new();
+                    if f.unread {
+                        active.push("unread".to_owned());
+                    }
+                    if f.attachments {
+                        active.push("attachments".to_owned());
+                    }
+                    active
+                })
+            }),
+            move |next: Vec<String>| {
+                self.criteria.update(|f| {
+                    f.unread = next.iter().any(|v| v == "unread");
+                    f.attachments = next.iter().any(|v| v == "attachments");
+                });
+            },
+        );
+        let flag_options = vec![
+            ToggleOption::new("unread", text("mail-search-unread")),
+            ToggleOption::new("attachments", text("mail-search-with-files")),
+        ];
         AnyView::new(view! {
             column(class="mail-search-filters",on:key_down=move |ev: &mut EventCx<'_, events::KeyDown>| {
                 if ev.modifiers.is_empty() && ev.key==Key::Named(NamedKey::Enter) { ev.prevent_default();self.run(mail,0,false); }
@@ -81,10 +116,12 @@ impl Search {
                 }
                 text(class="mail-search-status") {{text("mail-search-date-format")}}
                 row(class="mail-search-filter-line") {
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move||self.criteria.with(|f|f.unread)),
-                        on:click=move |_|self.criteria.update(|f|f.unread = !f.unread)) {{text("mail-search-unread")}}
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Outline,toggled=Signal::derive_local(move||self.criteria.with(|f|f.attachments)),
-                        on:click=move |_|self.criteria.update(|f|f.attachments = !f.attachments)) {{text("mail-search-with-files")}}
+                    ToggleGroup(
+                        values = filter_flags,
+                        selection = ToggleGroupSelection::Multiple,
+                        options = flag_options,
+                        compact = true,
+                    )
                     Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_| {
                         self.criteria.set(Criteria::default()); self.run(mail,0,false);
                     }) {{text("mail-search-clear")}}

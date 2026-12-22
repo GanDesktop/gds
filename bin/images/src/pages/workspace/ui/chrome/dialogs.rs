@@ -15,7 +15,8 @@ use gds::{
         source::Format,
     },
     ui::{
-        IconButtonProps, IconName, SpinnerProps, ToggleSwitchProps, ToggleSwitchSize,
+        IconButtonProps, IconName, SelectFieldProps, SelectOption, SeparatorProps, SpinnerProps,
+        ToggleSwitchProps, ToggleSwitchSize,
         button::ButtonSize,
         dialog::{
             DialogActionsProps, DialogDecision, DialogDescriptionProps, DialogFooterProps,
@@ -33,7 +34,7 @@ use zgui::{
     view,
     vocab::{Key, NamedKey},
 };
-use zgui_ui::{SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SliderProps};
+use zgui_ui::SliderProps;
 use zgui_ui_primitives::Binding;
 
 use super::super::{CachedExport, Page};
@@ -141,19 +142,14 @@ fn parse_format_key(key: &str) -> Option<Format> {
         .find(|&fmt| format_key(fmt) == key)
 }
 
-fn format_option_label(format: Format, tracked: bool) -> String {
+fn format_option_label(format: Format) -> String {
     let detail_key = match format {
         Format::Png | Format::WebP | Format::Tiff | Format::Qoi => "export-format-lossless",
         Format::Jpeg => "export-format-lossy",
         Format::Bmp => "export-format-uncompressed",
         _ => return format.label().to_owned(),
     };
-    let detail = if tracked {
-        text(detail_key)
-    } else {
-        text_untracked(detail_key)
-    };
-    format!("{} — {detail}", format.label())
+    format!("{} — {}", format.label(), text(detail_key))
 }
 
 #[derive(Clone, Copy)]
@@ -807,6 +803,12 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
         Signal::derive_local(move || strip_exif.get()),
         move |next: bool| strip_exif.set(next),
     );
+    let format_options = Signal::derive_local(|| {
+        EXPORT_FORMATS
+            .into_iter()
+            .map(|fmt| SelectOption::new(format_key(fmt), format_option_label(fmt)))
+            .collect::<Vec<_>>()
+    });
     let format_label_ref = NodeRef::new();
     let strip_label_ref = NodeRef::new();
 
@@ -875,31 +877,14 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                         text(node_ref = format_label_ref, class = "images-form-label") {
                             {move || text("export-format")}
                         }
-                        box(class = "images-dialog-select") {
-                            Select(value = format_binding) {
-                                SelectTrigger(
-                                    class = "images-dialog-select-trigger",
-                                    label = text_untracked("export-format"),
-                                    labelled_by = Some(format_label_ref),
-                                ) {
-                                    text(class = "images-dialog-select-value") {
-                                        {move || format_option_label(format.get(), true)}
-                                    }
-                                }
-                                SelectContent {
-                                    {EXPORT_FORMATS.into_iter().map(|fmt| {
-                                        let key = format_key(fmt).to_owned();
-                                        let label = format_option_label(fmt, false);
-                                        view! {
-                                            SelectItem(value = key, text = label) {
-                                                {move || format_option_label(fmt, true)}
-                                            }
-                                        }
-                                        .into_view()
-                                    }).collect::<Vec<_>>()}
-                                }
-                            }
-                        }
+                        SelectField(
+                            compact = true,
+                            value = format_binding,
+                            options = format_options,
+                            label = text_untracked("export-format"),
+                            labelled_by = Some(format_label_ref),
+                            class = "images-form-control",
+                        )
                     }
                     {move || {
                         (format.get() == Format::Jpeg).then(|| {
@@ -925,9 +910,9 @@ pub(super) fn ExportDialog(page: Page) -> impl IntoView {
                         })
                     }}
                 }
-                box(class = "images-dialog-divider") {}
+                Separator()
                 DimensionsScaleFields(dims = dims, on_submit = on_submit)
-                box(class = "images-dialog-divider") {}
+                Separator()
                 row(class = "images-export-row") {
                     text(node_ref = strip_label_ref, class = "images-export-toggle-label") {
                         {move || text("export-strip-exif")}

@@ -3,7 +3,10 @@ use crate::{
     entities::calendar::scheduling::{Meeting, Method},
     features::calendar::rsvp::{self, Action, Prompt},
 };
-use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
+use gds::ui::{
+    DescriptionListProps, DescriptionSize,
+    button::{ButtonProps, ButtonSize, ButtonVariant},
+};
 use zgui::prelude::*;
 
 /// Internal default calendar bucket stored alongside RFC 6047 RSVP state; actual calendar
@@ -227,8 +230,10 @@ fn controls(mail: Mailbox, prompt: Prompt, export_actions: AnyView) -> AnyView {
 
     AnyView::new(view! {
         column(class = "mail-calendar-meta") {
-            {attendee_row}
-            {status_row}
+            DescriptionList(size = DescriptionSize::Sm) {
+                {attendee_row}
+                {status_row}
+            }
             {move || (!notice.get().is_empty()).then(|| note(notice.get()))}
             row(class = "mail-calendar-footer") {
                 {footer_left}

@@ -9,9 +9,11 @@ use anyhow::Result;
 use gds::{
     t_untracked,
     ui::{
-        IconName, IconProps,
+        AvatarProps, AvatarSize, BannerTone, CardProps, DescriptionListProps, DescriptionRowProps,
+        DescriptionSize, FormFieldProps, IconName, IconProps, InlineBannerProps, TagProps, TagSize,
+        TagTone,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
+        field::{InputFieldProps, TextareaFieldProps},
     },
 };
 use std::sync::Arc;
@@ -144,17 +146,21 @@ impl Panel {
                             self.open(Screen::Book(id.clone()));
                         },
                     ) {
-                        box(class = "mail-contact-avatar", a11y:hidden = true) {
+                        Avatar(
+                            size = AvatarSize::Md,
+                            class = "mail-contact-avatar",
+                            a11y:hidden = true,
+                        ) {
                             Icon(name = IconName::Globe, size = 16.0) {}
                         }
                         column(class = "mail-contact-row-body") {
                             row(class = "mail-contact-row-head") {
                                 text(class = "mail-contact-row-name") {{label}}
                                 {paused.then(|| view! {
-                                    text(class = "mail-contact-pill mail-contact-pill-warn") {{text("mail-dav-paused")}}
+                                    Tag(pill = true, size = TagSize::Xs, outline = true, tone = TagTone::Warning) {{text("mail-dav-paused")}}
                                 }.into_view())}
                                 {(!paused && readonly).then(|| view! {
-                                    text(class = "mail-contact-pill") {{text("mail-dav-readonly")}}
+                                    Tag(pill = true, size = TagSize::Xs, outline = true) {{text("mail-dav-readonly")}}
                                 }.into_view())}
                             }
                             text(class = "mail-contact-row-sub") {{format!("{login} · {count}")}}
@@ -169,7 +175,7 @@ impl Panel {
                 text(class = "mail-contact-card-title") {{text("mail-dav-sources")}}
                 {add_btn}
             }
-            column(class = "mail-contact-card") {
+            Card(class = "mail-contact-card") {
                 column(class = "mail-contact-card-list") {{cards}}
             }
         })
@@ -199,7 +205,7 @@ impl Panel {
             text("mail-dav-add")
         };
         AnyView::new(view! {
-            column(class = "mail-contact-card mail-contact-editor-card") {
+            Card(class = "mail-contact-card mail-contact-editor-card") {
                 row(class = "mail-contact-editor-head") {
                     text(class = "mail-contact-editor-title", a11y:role = Role::Heading) {{heading}}
                 }
@@ -252,7 +258,7 @@ impl Panel {
     fn confirm_forget(self, c: Contacts, mail: Mailbox, s: Source) -> AnyView {
         let back = self.back(Screen::Book(s.id.clone()));
         AnyView::new(view! {
-            column(class = "mail-contact-card mail-contact-editor-card") {
+            Card(class = "mail-contact-card mail-contact-editor-card") {
                 text(class = "mail-contact-editor-title") {{s.label.clone()}}
                 text(class = "mail-contacts-hint-copy") {{text("mail-dav-forget-hint")}}
                 row(class = "mail-contacts-controls") {
@@ -286,7 +292,7 @@ impl Panel {
         let add = s.clone();
         let rows_id = id.clone();
         AnyView::new(view! {
-            column(class = "mail-contact-hero") {
+            Card(class = "mail-contact-hero") {
                 row(class = "mail-contact-hero-top") {
                     {self.back(Screen::Sources)}
                     column(class = "mail-contact-hero-meta") {
@@ -295,9 +301,11 @@ impl Panel {
                     }
                 }
                 {(s.blocked || s.read_only).then(|| view! {
-                    text(class = "mail-contact-status-banner", a11y:role = Role::Status) {
-                        {text(if s.blocked { "mail-dav-paused" } else { "mail-dav-readonly" })}
-                    }
+                    InlineBanner(
+                        tone = BannerTone::Warning,
+                        compact = true,
+                        summary = text(if s.blocked { "mail-dav-paused" } else { "mail-dav-readonly" }),
+                    )
                 }.into_view())}
                 row(class = "mail-contact-actions") {
                     Button(
@@ -344,7 +352,7 @@ impl Panel {
                     value = binding(c.filter),
                 ) {}
             }
-            column(class = "mail-contact-card") {
+            Card(class = "mail-contact-card") {
                 column(class = "mail-contact-card-list") {{move || self.rows(c, &rows_id)}}
             }
         })
@@ -398,15 +406,21 @@ impl Panel {
                         a11y:label = format!("{name} · {emails}"),
                         on:click = move |_| self.open_form(source.clone(), Some(card.clone())),
                     ) {
-                        box(class = "mail-contact-avatar-sm", a11y:hidden = true) {
-                            text {{initial}}
-                        }
+                        Avatar(
+                            size = AvatarSize::Sm,
+                            fallback = initial,
+                            class = "mail-contact-avatar-sm",
+                            a11y:hidden = true,
+                        )
                         column(class = "mail-contact-row-body") {
                             row(class = "mail-contact-row-head") {
                                 text(class = "mail-contact-row-name") {{name}}
-                                {badge.map(|(label, warn)| view! {
-                                    text(class = if warn { "mail-contact-pill mail-contact-pill-warn" } else { "mail-contact-pill" }) {{label}}
-                                }.into_view())}
+                                {badge.map(|(label, warn)| {
+                                    let tone = if warn { TagTone::Warning } else { TagTone::Default };
+                                    view! {
+                                        Tag(pill = true, size = TagSize::Xs, outline = true, tabular = true, tone = tone) {{label}}
+                                    }.into_view()
+                                })}
                             }
                             {(!emails.is_empty()).then(|| view! {
                                 text(class = "mail-contact-row-sub") {{emails}}
@@ -453,7 +467,7 @@ impl Panel {
         let emails_node = NodeRef::new();
         let emails_label = NodeRef::new();
         AnyView::new(view! {
-            column(class = "mail-contact-card mail-contact-editor-card") {
+            Card(class = "mail-contact-card mail-contact-editor-card") {
                 row(class = "mail-contact-editor-head") {
                     text(class = "mail-contact-editor-title", a11y:role = Role::Heading) {{s.label.clone()}}
                 }
@@ -461,7 +475,7 @@ impl Panel {
                     AnyView::new(view! {
                         column(class = "mail-contacts-inner") {
                             text(class = "mail-contacts-section-title") {{text("mail-dav-conflict")}}
-                            column(class = "mail-contacts-comparison") {
+                            DescriptionList(size = DescriptionSize::Sm, bordered = true) {
                                 {server}
                                 {local}
                             }
@@ -471,10 +485,12 @@ impl Panel {
                     AnyView::new(view! {
                         column(class = "mail-contacts-inner") {
                             {field("mail-contacts-name", self.name, false)}
-                            column(class = "mail-contact-field-group") {
-                                FieldLabel(node_ref = emails_label, on:click = move |_| emails_node.focus()) {
-                                    {text("mail-contacts-emails")}
-                                }
+                            FormField(
+                                label = text("mail-contacts-emails"),
+                                label_ref = emails_label,
+                                for_control = emails_node,
+                                class = "mail-contact-field-group",
+                            ) {
                                 TextareaField(
                                     node_ref = emails_node,
                                     labelled_by = emails_label,
@@ -486,7 +502,11 @@ impl Panel {
                         }
                     })
                 } else {
-                    server
+                    AnyView::new(view! {
+                        DescriptionList(size = DescriptionSize::Sm, bordered = true) {
+                            {server}
+                        }
+                    })
                 }}
                 row(class = "mail-contact-editor-footer") {
                     row(class = "mail-contacts-controls") {
@@ -570,7 +590,7 @@ impl Panel {
             .unwrap_or_else(|| card.href.clone());
         let prompt = t_untracked!("mail-contacts-delete-prompt", name = name);
         AnyView::new(view! {
-            column(class = "mail-contact-card mail-contact-editor-card") {
+            Card(class = "mail-contact-card mail-contact-editor-card") {
                 text(class = "mail-contact-delete-text") {{prompt}}
                 row(class = "mail-contacts-controls") {
                     Button(
@@ -608,8 +628,7 @@ fn contact_version(key: &'static str, fields: Option<&Fields>) -> AnyView {
         .map(|f| f.emails.join(", "))
         .filter(|s| !s.is_empty());
     AnyView::new(view! {
-        row(class = "mail-contacts-version") {
-            text(class = "mail-contacts-version-label") {{text(key)}}
+        DescriptionRow(label = text(key)) {
             column(class = "mail-contacts-version-value") {
                 text {{name}}
                 {addresses.map(|list| view! { text(class = "mail-contacts-version-address") {{list}} })}

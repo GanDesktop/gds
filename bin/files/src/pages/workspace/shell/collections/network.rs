@@ -9,7 +9,7 @@ use gds::ui::page::{
     ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageNoticeProps,
     PageTitleProps,
 };
-use gds::ui::{IconButtonProps, IconName, IconProps, SpinnerProps};
+use gds::ui::{EmptyStateProps, IconButtonProps, IconName, IconProps, SpinnerProps};
 use zgui::prelude::*;
 use zgui::reactive::enter_non_reactive_zone;
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
@@ -484,14 +484,12 @@ fn render_network_body(ctx: &Context, state: NetworkBodyState) -> AnyView {
             i18n::text("remote-network-empty")
         };
         AnyView::new(view! {
-            column(class = "gds-files-network-empty") {
-                Icon(
-                    name = IconName::Network,
-                    size = 32.0,
-                    class = "gds-files-network-empty__icon",
-                )
-                text(class = "gds-files-network-empty__text") {{empty_msg}}
-            }
+            EmptyState(
+                icon = IconName::Network,
+                icon_size = 32.0,
+                description = empty_msg,
+                class = "gds-files-network-empty",
+            )
         })
     } else {
         AnyView::new(view! {

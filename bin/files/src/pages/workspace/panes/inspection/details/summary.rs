@@ -9,7 +9,7 @@ use gds::ui::feedback::tooltip::HintTooltipProps;
 use gds::ui::file_inspection::Cache;
 use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
 use gds::ui::time::Timestamp;
-use gds::ui::{IconName, IconProps, ThemedIconProps};
+use gds::ui::{DescriptionRowProps, EmptyStateProps, IconName, TagProps, TagSize, ThemedIconProps};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 use zgui::prelude::*;
@@ -29,11 +29,8 @@ use super::super::info;
 
 pub(super) fn metadata_row(label_key: &'static str, value: AnyView) -> AnyView {
     AnyView::new(view! {
-        row(class = "gds-files-details__row") {
-            text(class = "gds-files-details__label") {{i18n::text(label_key)}}
-            box(class = "gds-files-details__value") {
-                {value}
-            }
+        DescriptionRow(label = Signal::derive_local(move || i18n::text(label_key))) {
+            {value}
         }
     })
 }
@@ -42,7 +39,7 @@ pub(super) fn text_row(label_key: &'static str, value: String) -> AnyView {
     metadata_row(
         label_key,
         AnyView::new(view! {
-            text(class = "gds-files-details__value") {{value}}
+            text {{value}}
         }),
     )
 }
@@ -206,10 +203,12 @@ pub(super) fn details_content_view(hero: AnyView, body: AnyView) -> AnyView {
 
 pub(super) fn empty_details_state(icon: IconName, text: String) -> AnyView {
     AnyView::new(view! {
-        column(class = "gds-files-details__empty") {
-            Icon(name = icon, class = "gds-files-details__empty-icon")
-            text(class = "gds-files-details__empty-text") {{text}}
-        }
+        EmptyState(
+            icon = icon,
+            icon_size = 28.0,
+            description = text,
+            class = "gds-files-details__empty",
+        )
     })
 }
 
@@ -557,7 +556,9 @@ pub(super) fn tags_section(
                 .into_iter()
                 .map(|tag| {
                     AnyView::new(view! {
-                        text(class = "gds-files-details__tag-chip") {{tag}}
+                        Tag(pill = true, outline = true, size = TagSize::Sm) {
+                            {tag}
+                        }
                     })
                 })
                 .collect();

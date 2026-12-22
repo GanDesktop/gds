@@ -4,8 +4,9 @@ use crate::{
     entities::accounts::oauth::{Provider, Registration},
     features::accounts::oauth::{Flow, Revoked},
 };
-use gds::app::Gds;
+use gds::{app::Gds, ui::LinkProps};
 use std::sync::atomic::{AtomicBool, Ordering};
+use zgui::reactive::UnsyncCallback;
 
 #[derive(Clone, Copy)]
 pub(super) struct Browser {
@@ -278,16 +279,20 @@ impl Browser {
             .previous
             .get_value()
             .filter(|p| p.settings.oauth.is_some() && !p.credential.is_nil());
+        let provider_options = vec![
+            SelectOption::new("google", "Gmail / Google Workspace"),
+            SelectOption::new("graph", "Exchange Online · Microsoft Graph"),
+            SelectOption::new("microsoft", "Microsoft 365 / Outlook.com"),
+            SelectOption::new("custom", text("mail-oauth-custom")),
+        ];
         AnyView::new(view! {column(class="mail-account-section-box"){
             text(class="mail-account-secondary"){{text("mail-oauth-intro")}}
-            Select(value=provider){SelectTrigger(class="mail-account-select",label=text("mail-oauth-service")){SelectValue()}
-                SelectContent{
-                    SelectItem(value="google",text="Gmail / Google Workspace"){"Gmail / Google Workspace"}
-                    SelectItem(value="graph",text="Exchange Online · Microsoft Graph"){"Exchange Online · Microsoft Graph"}
-                    SelectItem(value="microsoft",text="Microsoft 365 / Outlook.com"){"Microsoft 365 / Outlook.com"}
-                    SelectItem(value="custom",text=text("mail-oauth-custom")){{text("mail-oauth-custom")}}
-                }
-            }
+            SelectField(
+                value = provider,
+                options = provider_options,
+                label = text("mail-oauth-service"),
+                class = "mail-account-select",
+            ) {}
             {move||{
                 let provider=match self.kind.get().as_str(){
                     "custom"=>{let issuer=self.issuer.get(); if issuer.trim().is_empty(){return None} Provider::Custom{issuer:issuer.trim().to_owned(),scope:String::new()}},
@@ -341,10 +346,18 @@ impl Browser {
             {move||(self.kind.get()=="custom" || (self.kind.get()=="google" && self.custom_registration.get())).then(||field("mail-oauth-secret",self.secret,true))}
             {move||(self.kind.get()=="microsoft").then(||AnyView::new(view!{row(class="mail-accounts-actions"){
                 {move||(self.tenant.get()!="organizations").then(||AnyView::new(view!{
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|Gds::current().ui().open_url("https://account.live.com/consent/Manage")){{text("mail-oauth-personal-permissions")}}
+                    Link(
+                        href = "https://account.live.com/consent/Manage",
+                        external = true,
+                        on_open = UnsyncCallback::new(|url: String| Gds::current().ui().open_url(url)),
+                    ) {{text("mail-oauth-personal-permissions")}}
                 }))}
                 {move||(self.tenant.get()!="consumers").then(||AnyView::new(view!{
-                    Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,on:click=move |_|Gds::current().ui().open_url("https://myapplications.microsoft.com/")){{text("mail-oauth-work-permissions")}}
+                    Link(
+                        href = "https://myapplications.microsoft.com/",
+                        external = true,
+                        on_open = UnsyncCallback::new(|url: String| Gds::current().ui().open_url(url)),
+                    ) {{text("mail-oauth-work-permissions")}}
                 }))}
             }}))}
             {prior.map(|p|{let prior=StoredValue::new_local(p);

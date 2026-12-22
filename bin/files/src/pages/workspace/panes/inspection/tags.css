@@ -46,34 +46,7 @@
 }
 
 .gds-files-tag-chip {
-    display: inline-flex;
-    flex-direction: row;
-    align-items: center;
-    height: 24px;
     max-width: 240px;
-    gap: 4px;
-    padding: 0 3px 0 8px;
-    border-radius: 4px;
-    background: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    font-size: var(--gds-text-xs, 12px);
-    color: var(--gds-foreground);
-    box-sizing: border-box;
-}
-
-.gds-files-tag-chip__label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-}
-
-.gds-files-tag-chip__remove.zui-button.gds-icon-button {
-    width: 18px;
-    height: 18px;
-    min-width: 18px;
-    min-height: 18px;
-    padding: 0;
 }
 
 .gds-files-tag-editor__inline-input.zui-input,

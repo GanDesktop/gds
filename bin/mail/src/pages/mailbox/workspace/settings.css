@@ -33,9 +33,8 @@
     color: var(--gds-muted-foreground);
 }
 .mail-settings-nav-divider {
-    height: 1px;
+    width: auto;
     margin: 6px 10px;
-    background: var(--gds-border);
 }
 .mail-settings-nav-item {
     display: flex;

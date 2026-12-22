@@ -149,12 +149,24 @@ impl Fields {
                 }
             },
         );
+        let route_label = NodeRef::new();
+        let route_options: Vec<SelectOption> = MODES
+            .into_iter()
+            .map(|(_, key, label)| SelectOption::new(key, text(label)))
+            .collect();
         AnyView::new(view! {column(class="mail-account-section-box"){
-            text(class="mail-account-field-label"){{text("mail-network-route")}}
-            Select(value=select){SelectTrigger(class="mail-account-select",label=text("mail-network-route")){SelectValue()}
-                SelectContent{{MODES.into_iter().map(|(_,key,label)|{
-                    let title=text(label);view!{SelectItem(value=key,text=title.clone()){{title}}}.into_view()
-                }).collect::<Vec<_>>()}}
+            FormField(
+                label = text("mail-network-route"),
+                label_ref = route_label,
+                class = "mail-account-field",
+            ) {
+                SelectField(
+                    value = select,
+                    options = route_options,
+                    labelled_by = route_label,
+                    label = text("mail-network-route"),
+                    class = "mail-account-select",
+                )
             }
             {move||(!matches!(self.mode.get(),Mode::Direct|Mode::System)).then(||AnyView::new(view!{column(class="mail-account-section-box"){
                 row(class="mail-account-pair"){

@@ -7,12 +7,12 @@ use gds::ui::feedback::dialog::{
     DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
     handle_dialog_key_down,
 };
+use gds::ui::field::{InputFieldProps, PasswordFieldProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
-use zgui::view::install_stylesheet;
+use zgui::view::{EventCx, ListenerOptions, events, install_stylesheet};
 use zgui::vocab::{Key, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::InputProps;
 
 use crate::pages::workspace::{
     panes::ImeComposition,
@@ -144,9 +144,72 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
     let key_submit = submit_action;
     let key_cancel = Rc::clone(&cancel_action);
     let key_ime = ime.clone();
-    let ime_attrs = ime.attrs();
+    let input_attrs = ime.attrs().listener(
+        events::KEY_DOWN,
+        ListenerOptions::DEFAULT,
+        move |event: &mut EventCx<'_, events::KeyDown>| {
+            if key_ime.is_active() {
+                return;
+            }
+            if event.key == Key::Named(NamedKey::Enter)
+                && !event.modifiers.control()
+                && !event.modifiers.alt()
+                && !event.modifiers.meta()
+            {
+                event.prevent_default();
+                event.stop_propagation();
+                key_submit();
+            } else if event.key == Key::Named(NamedKey::Escape) {
+                event.prevent_default();
+                event.stop_propagation();
+                key_cancel();
+            } else {
+                handle_dialog_key_down(false, decision_cb, event);
+            }
+        },
+    );
     let dialog_cancel = cancel_action;
     let dialog_ime = ime;
+
+    let field_view = if password {
+        match placeholder {
+            Some(ph) => AnyView::new(view! {
+                PasswordField(
+                    value = value,
+                    placeholder = ph,
+                    leading_icon = None,
+                    node_ref = input_node,
+                    input_attrs = input_attrs,
+                )
+            }),
+            None => AnyView::new(view! {
+                PasswordField(
+                    value = value,
+                    leading_icon = None,
+                    node_ref = input_node,
+                    input_attrs = input_attrs,
+                )
+            }),
+        }
+    } else {
+        match placeholder {
+            Some(ph) => AnyView::new(view! {
+                InputField(
+                    value = value,
+                    placeholder = ph,
+                    node_ref = input_node,
+                    input_attrs = input_attrs,
+                )
+            }),
+            None => AnyView::new(view! {
+                InputField(
+                    value = value,
+                    node_ref = input_node,
+                    input_attrs = input_attrs,
+                )
+            }),
+        }
+    };
 
     AnyView::new(view! {
         column(
@@ -170,33 +233,7 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
             {message.map(|text| view! {
                 text(class = "gds-files-plugin-input__message") { {text} }
             })}
-            Input(
-                value = value,
-                placeholder = placeholder,
-                secure = password,
-                node_ref = input_node,
-                {..ime_attrs},
-                on:key_down = move |event| {
-                    if key_ime.is_active() {
-                        return;
-                    }
-                    if event.key == Key::Named(NamedKey::Enter)
-                        && !event.modifiers.control()
-                        && !event.modifiers.alt()
-                        && !event.modifiers.meta()
-                    {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_submit();
-                    } else if event.key == Key::Named(NamedKey::Escape) {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_cancel();
-                    } else {
-                        handle_dialog_key_down(false, decision_cb, event);
-                    }
-                },
-            ) {}
+            {field_view}
             DialogFooter {
                 DialogActions(
                     primary_label = confirm_label,

@@ -4,13 +4,14 @@ use gds::{
     i18n::{text, text_untracked},
     service::image::metadata::EditableFields,
     ui::{
-        IconButtonProps, IconName,
+        BannerTone, FormFieldOrientation, FormFieldProps, IconButtonProps, IconName,
+        InlineBannerProps, SegmentedControlProps, SegmentedOption, SegmentedSize, SeparatorProps,
         button::ButtonSize,
         dialog::{
             DialogActionsProps, DialogDecision, DialogDescriptionProps, DialogFooterProps,
             DialogHeaderProps, DialogSize, DialogTitleProps, ModalDialogProps,
         },
-        field::{InputFieldProps, TextareaFieldProps},
+        field::{InputFieldProps, TagsInputFieldProps, TextareaFieldProps},
     },
 };
 use zgui::{
@@ -24,8 +25,8 @@ use zgui_ui_primitives::Binding;
 
 use super::super::Page;
 use crate::features::metadata_edit::{
-    CapturedAtError, GpsParseError, format_gps_coord, format_tags_input, parse_captured_at,
-    parse_gps_pair, parse_tags_input,
+    CapturedAtError, GpsParseError, format_gps_coord, merge_and_validate_tags, parse_captured_at,
+    parse_gps_pair,
 };
 
 #[derive(Clone, Copy)]
@@ -39,7 +40,8 @@ struct MetadataFormSignals {
     captured_at: RwSignal<String, LocalStorage>,
     latitude: RwSignal<String, LocalStorage>,
     longitude: RwSignal<String, LocalStorage>,
-    tags: RwSignal<String, LocalStorage>,
+    tags: RwSignal<Vec<String>, LocalStorage>,
+    tags_draft: RwSignal<String, LocalStorage>,
     is_local_file: RwSignal<bool, LocalStorage>,
     can_write_exif_in_place: RwSignal<bool, LocalStorage>,
     privacy_staged: RwSignal<bool, LocalStorage>,
@@ -57,7 +59,8 @@ impl MetadataFormSignals {
             captured_at: RwSignal::new_local(String::new()),
             latitude: RwSignal::new_local(String::new()),
             longitude: RwSignal::new_local(String::new()),
-            tags: RwSignal::new_local(String::new()),
+            tags: RwSignal::new_local(Vec::new()),
+            tags_draft: RwSignal::new_local(String::new()),
             is_local_file: RwSignal::new_local(false),
             can_write_exif_in_place: RwSignal::new_local(true),
             privacy_staged: RwSignal::new_local(false),
@@ -103,7 +106,8 @@ impl MetadataFormSignals {
             self.latitude.set(String::new());
             self.longitude.set(String::new());
         }
-        self.tags.set(format_tags_input(&tags));
+        self.tags.set(tags);
+        self.tags_draft.set(String::new());
         self.is_local_file.set(is_local);
         self.can_write_exif_in_place.set(can_write_in_place);
         self.privacy_staged.set(privacy_staged);
@@ -117,7 +121,14 @@ impl MetadataFormSignals {
         )
         .ok()?;
         let tags = if self.is_local_file.get_untracked() {
-            parse_tags_input(&self.tags.get_untracked()).ok()?
+            let committed = self.tags.get_untracked();
+            let raw_draft = self.tags_draft.get_untracked();
+            let validated = merge_and_validate_tags(&committed, &raw_draft).ok()?;
+            if !raw_draft.trim().is_empty() {
+                self.tags.set(validated.clone());
+                self.tags_draft.set(String::new());
+            }
+            validated
         } else {
             Vec::new()
         };
@@ -180,7 +191,7 @@ pub(super) fn MetadataDialog(page: Page) -> impl IntoView {
         if !form.is_local_file.get() {
             return None;
         }
-        parse_tags_input(&form.tags.get()).err()
+        merge_and_validate_tags(&form.tags.get(), &form.tags_draft.get()).err()
     });
 
     let captured_at_invalid = Signal::derive_local(move || captured_at_error.get().is_some());
@@ -197,6 +208,14 @@ pub(super) fn MetadataDialog(page: Page) -> impl IntoView {
         )
     });
     let tags_invalid = Signal::derive_local(move || tags_error.get().is_some());
+
+    let captured_error_text = Signal::derive_local(move || captured_at_error.get().map(text));
+    let gps_error_text = Signal::derive_local(move || gps_error.get().map(text));
+    let tags_error_text = Signal::derive_local(move || {
+        tags_error
+            .get()
+            .map(|_| text("metadata-error-tags-invalid"))
+    });
 
     let confirm_disabled = Signal::derive_local(move || {
         captured_at_error.get().is_some() || gps_error.get().is_some() || tags_error.get().is_some()
@@ -225,90 +244,90 @@ pub(super) fn MetadataDialog(page: Page) -> impl IntoView {
         }
     };
 
-    let build_rating_choices = move || -> Vec<AnyView> {
+    let rating_options = Signal::derive_local(|| {
         [None, Some(1u8), Some(2), Some(3), Some(4), Some(5)]
             .into_iter()
-            .map(|choice| {
-                let selected = move || form.rating.get() == choice;
-                let text_label = match choice {
-                    None => "—".to_owned(),
-                    Some(n) => format!("{n}★"),
-                };
-                let a11y_label = move || match choice {
-                    None => text("metadata-rating-none"),
-                    Some(n) => gds::t!("metadata-rating-stars", count = i64::from(n)),
-                };
-                AnyView::new(view! {
-                    control(
-                        class = "images-chip images-rating-chip",
-                        class:images-chip-selected = selected,
-                        tabindex = Focus::Sequential,
-                        a11y:role = Role::Button,
-                        a11y:toggled_on = selected,
-                        a11y:label = a11y_label,
-                        on:click = move |_| form.rating.set(choice),
-                    ) {
-                        text { {text_label} }
-                    }
-                })
+            .map(|choice| match choice {
+                None => SegmentedOption::new("0", "—").a11y_label(text("metadata-rating-none")),
+                Some(n) => SegmentedOption::new(n.to_string(), format!("{n}★"))
+                    .a11y_label(gds::t!("metadata-rating-stars", count = i64::from(n))),
             })
-            .collect()
-    };
+            .collect::<Vec<_>>()
+    });
+    let rating_value = Signal::derive_local(move || {
+        form.rating
+            .get()
+            .map_or_else(|| "0".to_owned(), |n| n.to_string())
+    });
 
     let has_gps_input = Memo::new(move |_| {
         !form.latitude.get().trim().is_empty() || !form.longitude.get().trim().is_empty()
     });
 
     let notice_banner = move || {
-        if form.privacy_staged.get() {
-            Either::Left(view! {
-                box(class = "images-metadata-note images-metadata-note-warning") {
-                    text { {move || text("metadata-notice-privacy-staged")} }
+        let privacy_staged = form.privacy_staged.get();
+        let export_only = !form.can_write_exif_in_place.get();
+        if privacy_staged || export_only {
+            let tone = if privacy_staged {
+                BannerTone::Warning
+            } else {
+                BannerTone::Muted
+            };
+            let key = if privacy_staged {
+                "metadata-notice-privacy-staged"
+            } else {
+                "metadata-notice-export-only"
+            };
+            Either::Left(
+                view! {
+                    InlineBanner(
+                        compact = true,
+                        tone = tone,
+                        summary = Signal::derive_local(move || text(key)),
+                    )
                 }
-            })
-        } else if !form.can_write_exif_in_place.get() {
-            Either::Left(view! {
-                box(class = "images-metadata-note") {
-                    text { {move || text("metadata-notice-export-only")} }
-                }
-            })
+                .into_view(),
+            )
         } else {
             Either::Right(())
         }
     };
 
+    let title_label = NodeRef::new();
+    let desc_label = NodeRef::new();
+    let artist_label = NodeRef::new();
+    let copyright_label = NodeRef::new();
+    let captured_label = NodeRef::new();
+    let tags_label = NodeRef::new();
+
     let tags_section = move || {
         form.is_local_file.get().then(|| {
+            let tags_binding = Binding::controlled(
+                Signal::derive_local(move || form.tags.get()),
+                move |next: Vec<String>| form.tags.set(next),
+            );
             view! {
-                box(class = "images-dialog-divider") {}
+                Separator()
                 column(class = "images-export-section") {
-                    row(class = "images-form-row") {
-                        text(class = "images-metadata-label") {
-                            {move || text("metadata-field-tags")}
-                        }
-                        InputField(
-                            class = "images-form-control",
+                    FormField(
+                        orientation = FormFieldOrientation::Horizontal,
+                        label = Signal::derive_local(|| text("metadata-field-tags")),
+                        label_ref = tags_label,
+                        description = Signal::derive_local(|| text("metadata-tags-hint")),
+                        error = tags_error_text,
+                    ) {
+                        TagsInputField(
                             attr:data-testid = "metadata-tags-input",
-                            value = controlled_text(form.tags),
+                            values = tags_binding,
+                            draft = controlled_text(form.tags_draft),
                             compact = true,
                             placeholder = Signal::derive_local(|| text("metadata-tags-placeholder")),
                             invalid = tags_invalid,
                             label = Signal::derive_local(|| text("metadata-field-tags")),
+                            labelled_by = Some(tags_label),
                             on:key_down = submit_on_enter,
                         )
                     }
-                    {move || match tags_error.get() {
-                        Some(_) => Either::Left(view! {
-                            text(class = "images-field-error") {
-                                {move || text("metadata-error-tags-invalid")}
-                            }
-                        }),
-                        None => Either::Right(view! {
-                            text(class = "images-metadata-hint") {
-                                {move || text("metadata-tags-hint")}
-                            }
-                        }),
-                    }}
                 }
             }
         })
@@ -333,96 +352,105 @@ pub(super) fn MetadataDialog(page: Page) -> impl IntoView {
                 }
             }
             scroll(class = "images-metadata-scroll") {
-                column(class = "images-dialog-body") {
+                column(class = "images-dialog-body images-metadata-form") {
                     {notice_banner}
                     column(class = "images-export-section") {
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-title")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-title")),
+                            label_ref = title_label,
+                        ) {
                             InputField(
-                                class = "images-form-control",
                                 attr:data-testid = "metadata-title-input",
                                 value = controlled_text(form.title),
                                 compact = true,
                                 label = Signal::derive_local(|| text("metadata-field-title")),
+                                labelled_by = Some(title_label),
                                 on:key_down = submit_on_enter,
                             )
                         }
-                        row(class = "images-form-row images-form-row-top") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-description")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-description")),
+                            label_ref = desc_label,
+                        ) {
                             TextareaField(
-                                class = "images-form-control images-metadata-textarea",
+                                class = "images-metadata-textarea",
                                 attr:data-testid = "metadata-description-input",
                                 value = controlled_text(form.description),
                                 label = text_untracked("metadata-field-description"),
+                                labelled_by = Some(desc_label),
                             )
                         }
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-artist")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-artist")),
+                            label_ref = artist_label,
+                        ) {
                             InputField(
-                                class = "images-form-control",
                                 attr:data-testid = "metadata-artist-input",
                                 value = controlled_text(form.artist),
                                 compact = true,
                                 label = Signal::derive_local(|| text("metadata-field-artist")),
+                                labelled_by = Some(artist_label),
                                 on:key_down = submit_on_enter,
                             )
                         }
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-copyright")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-copyright")),
+                            label_ref = copyright_label,
+                        ) {
                             InputField(
-                                class = "images-form-control",
                                 attr:data-testid = "metadata-copyright-input",
                                 value = controlled_text(form.copyright),
                                 compact = true,
                                 label = Signal::derive_local(|| text("metadata-field-copyright")),
+                                labelled_by = Some(copyright_label),
                                 on:key_down = submit_on_enter,
                             )
                         }
                     }
-                    box(class = "images-dialog-divider") {}
+                    Separator()
                     column(class = "images-export-section") {
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-rating")}
-                            }
-                            row(
-                                class = "images-rating-row",
-                                a11y:role = Role::Group,
-                                a11y:label = move || text("metadata-field-rating"),
-                            ) {
-                                {build_rating_choices()}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-rating")),
+                        ) {
+                            SegmentedControl(
+                                class = "images-rating-control",
+                                size = SegmentedSize::Sm,
+                                options = rating_options,
+                                value = rating_value,
+                                label = Signal::derive_local(|| text("metadata-field-rating")),
+                                on_change = UnsyncCallback::new(move |next: String| {
+                                    form.rating
+                                        .set(next.parse::<u8>().ok().filter(|&n| (1..=5).contains(&n)));
+                                }),
+                            )
                         }
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-captured")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-captured")),
+                            label_ref = captured_label,
+                            error = captured_error_text,
+                        ) {
                             InputField(
-                                class = "images-form-control",
                                 attr:data-testid = "metadata-captured-input",
                                 value = controlled_text(form.captured_at),
                                 compact = true,
                                 placeholder = Signal::stored_local("YYYY:MM:DD HH:MM:SS".to_owned()),
                                 invalid = captured_at_invalid,
                                 label = Signal::derive_local(|| text("metadata-field-captured")),
+                                labelled_by = Some(captured_label),
                                 on:key_down = submit_on_enter,
                             )
                         }
-                        {move || captured_at_error.get().map(|key| view! {
-                            text(class = "images-field-error") { {move || text(key)} }
-                        })}
-                        row(class = "images-form-row") {
-                            text(class = "images-metadata-label") {
-                                {move || text("metadata-field-gps")}
-                            }
+                        FormField(
+                            orientation = FormFieldOrientation::Horizontal,
+                            label = Signal::derive_local(|| text("metadata-field-gps")),
+                            error = gps_error_text,
+                        ) {
                             row(class = "images-gps-row") {
                                 InputField(
                                     class = "images-form-control",
@@ -457,9 +485,6 @@ pub(super) fn MetadataDialog(page: Page) -> impl IntoView {
                                 }.into_view())}
                             }
                         }
-                        {move || gps_error.get().map(|key| view! {
-                            text(class = "images-field-error") { {move || text(key)} }
-                        })}
                     }
                     {tags_section}
                 }

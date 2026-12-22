@@ -6,7 +6,7 @@ use gds::{
     app::Gds,
     i18n::text_untracked as text,
     ui::{
-        IconName,
+        IconName, LinkProps, SelectFieldProps, SelectOption,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         help::{HelpPageProps, ShortcutHeadingProps, ShortcutSectionProps},
         settings::{SettingsCategoryProps, SettingsNavigationProps},
@@ -14,9 +14,6 @@ use gds::{
     },
 };
 use zgui::{prelude::*, vocab::Role};
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::Binding;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,31 +198,39 @@ impl View {
                 }
             },
         );
-        let entries = || {
-            CATEGORIES
-                .iter()
-                .map(|group| {
-                    let title = text(group.label);
-                    AnyView::new(
-                        view! { SelectItem(value=group.label,text=title.clone()) {{title}} },
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        AnyView::new(view! {box(class="mail-guide-compact-categories"){
-            Select(value=selected) {
-                SelectTrigger(label=text("mail-guide-categories")) { SelectValue() }
-                SelectContent {{entries()}}
+        let options: Vec<SelectOption> = CATEGORIES
+            .iter()
+            .map(|group| SelectOption::new(group.label, text(group.label)))
+            .collect();
+        AnyView::new(view! {
+            box(class = "mail-guide-compact-categories") {
+                SelectField(
+                    value = selected,
+                    options = options,
+                    label = text("mail-guide-categories"),
+                )
             }
-        }})
+        })
     }
 
     fn article(self, topic: Topic, actions: Vec<AnyView>) -> AnyView {
-        let sources=topic.sources().iter().map(|&(label,url)|AnyView::new(view!{
-            Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,icon=IconName::ExternalLink,on:click=move |_|{
-                if let Ok(url)=url::Url::parse(url) { Gds::current().ui().open_url(url); }
-            }) {{text(label)}}
-        })).collect::<Vec<_>>();
+        let sources = topic
+            .sources()
+            .iter()
+            .map(|&(label, url)| {
+                AnyView::new(view! {
+                    Link(
+                        href = url,
+                        external = true,
+                        on_open = UnsyncCallback::new(|target: String| {
+                            if let Ok(parsed) = url::Url::parse(&target) {
+                                Gds::current().ui().open_url(parsed);
+                            }
+                        }),
+                    ) {{text(label)}}
+                })
+            })
+            .collect::<Vec<_>>();
         let related = Page::Article(topic).category().topics.iter().copied()
             .filter(|other| *other != topic)
             .map(|other| AnyView::new(view! {

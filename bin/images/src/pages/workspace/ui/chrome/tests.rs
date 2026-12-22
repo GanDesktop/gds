@@ -1044,8 +1044,8 @@ fn animated_images_show_playback_controls_and_disable_editing_and_annotations() 
             .clone();
         let speed_2x_btn = nodes
             .iter()
-            .find(|n| n.role == Role::Button && n.label == "2×")
-            .expect("inspector should render 2× playback speed button")
+            .find(|n| n.role == Role::RadioButton && n.label == "2×")
+            .expect("inspector should render 2× playback speed toggle")
             .clone();
         assert!(
             nodes
@@ -1914,9 +1914,84 @@ fn metadata_dialog_help_fullscreen_quit_copy_and_animation_fallback_workflows() 
 
         // 3. `EditMetadata` opens modal, applying edits dirties draft, and `Ctrl+S` writes EXIF losslessly.
         page.action(Command::EditMetadata);
-        harness.pump();
+        harness.settle(12);
         assert!(page.window().metadata_dialog.is_open_untracked());
-        page.window().metadata_dialog.open_signal().set(false);
+        let meta_nodes = collect_live_nodes(&surface);
+        assert!(
+            meta_nodes
+                .iter()
+                .any(|n| n.role == Role::RadioButton && n.label == "No rating"),
+            "metadata rating segmented control must preserve No rating a11y label"
+        );
+        assert!(
+            meta_nodes
+                .iter()
+                .any(|n| n.role == Role::RadioButton && n.label == "1 star"),
+            "metadata rating segmented control must preserve 1 star a11y label"
+        );
+        let four_stars = meta_nodes
+            .iter()
+            .find(|n| n.role == Role::RadioButton && n.label == "4 stars")
+            .expect("metadata rating 4 stars option")
+            .clone();
+        pointer_click(
+            &mut harness,
+            four_stars.center_x(),
+            four_stars.center_y(),
+            100,
+        );
+        let tags_input = meta_nodes
+            .iter()
+            .find(|n| n.role == Role::TextInput && n.label == "Tags")
+            .expect("metadata tags input field")
+            .clone();
+        pointer_click(
+            &mut harness,
+            tags_input.center_x(),
+            tags_input.center_y(),
+            160,
+        );
+        for ch in ["s", "u", "n"] {
+            harness.deliver_to_first(SurfaceEvent::Key {
+                state: KeyState::Pressed,
+                event: KeyEvent::character(ch),
+                modifiers: Modifiers::NONE,
+                timestamp: Timestamp::ORIGIN,
+            });
+            harness.deliver_to_first(SurfaceEvent::Key {
+                state: KeyState::Released,
+                event: KeyEvent::character(ch),
+                modifiers: Modifiers::NONE,
+                timestamp: Timestamp::ORIGIN,
+            });
+        }
+        harness.settle(8);
+        // Submit via Alt+A without pressing Enter first; uncommitted tag draft must flush cleanly.
+        harness.deliver_to_first(SurfaceEvent::Key {
+            state: KeyState::Pressed,
+            event: KeyEvent::character("a"),
+            modifiers: Modifiers::ALT,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.deliver_to_first(SurfaceEvent::Key {
+            state: KeyState::Released,
+            event: KeyEvent::character("a"),
+            modifiers: Modifiers::ALT,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.settle(12);
+        assert!(
+            !page.window().metadata_dialog.is_open_untracked(),
+            "Alt+A must confirm and close metadata dialog"
+        );
+        assert_eq!(
+            page.read(|s| s
+                .metadata
+                .as_ref()
+                .map(|m| (m.draft.rating, m.tags.clone()))),
+            Some((Some(4), vec!["sun".to_owned()])),
+            "Alt+A must commit rating and flush uncommitted tag draft"
+        );
         page.apply_metadata_edit(
             gds::service::image::metadata::EditableFields {
                 title: Some("Harbor Light".to_owned()),

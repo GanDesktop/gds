@@ -10,7 +10,8 @@ use animation::AnimationInspectorProps;
 use gds::{
     i18n::text,
     ui::{
-        IconButtonProps, IconName,
+        DescriptionListProps, DescriptionRowProps, DescriptionSize, DescriptionValueAlign,
+        IconButtonProps, IconName, TagProps, TagSize, TagTone,
         button::{ButtonProps, ButtonSize, ButtonVariant},
     },
 };
@@ -94,12 +95,7 @@ pub(super) fn SectionHeading(#[prop(into)] label: Signal<String, LocalStorage>) 
 fn fact_row(key: &'static str, value: String) -> AnyView {
     let a11y_value = value.clone();
     AnyView::new(view! {
-        row(class = "images-field-row") {
-            text(
-                class = "images-field-label",
-                a11y:role = Role::Label,
-                a11y:label = move || text(key),
-            ) {{move || text(key)}}
+        DescriptionRow(label = Signal::derive_local(move || text(key))) {
             text(
                 class = "images-value",
                 a11y:role = Role::Label,
@@ -109,11 +105,11 @@ fn fact_row(key: &'static str, value: String) -> AnyView {
     })
 }
 
-fn build_fact_rows(
+fn build_facts_sections(
     dimensions: Option<(u32, u32)>,
     metadata: Option<&MetadataState>,
 ) -> Vec<AnyView> {
-    let mut rows = Vec::new();
+    let mut sections = Vec::new();
     if let Some(metadata) = metadata {
         let technical = &metadata.bundle.technical;
         let exif = &metadata.bundle.exif;
@@ -124,7 +120,7 @@ fn build_fact_rows(
                 "sRGB".to_owned()
             }
         });
-        let technical_fields = [
+        let technical_rows: Vec<AnyView> = [
             ("field-format", Some(technical.format.label().to_owned())),
             (
                 "field-dimensions",
@@ -151,14 +147,22 @@ fn build_fact_rows(
                 "field-orientation",
                 (technical.orientation > 1).then(|| technical.orientation.to_string()),
             ),
-        ];
-        for (key, value) in technical_fields {
-            if let Some(value) = value {
-                rows.push(fact_row(key, value));
-            }
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| fact_row(key, v)))
+        .collect();
+        if !technical_rows.is_empty() {
+            sections.push(AnyView::new(view! {
+                DescriptionList(
+                    size = DescriptionSize::Sm,
+                    align = DescriptionValueAlign::End,
+                ) {
+                    {technical_rows}
+                }
+            }));
         }
         if !exif.is_empty() {
-            rows.push(AnyView::new(view! {
+            sections.push(AnyView::new(view! {
                 SectionHeading(label = Signal::derive_local(|| text("inspector-camera")))
             }));
             let camera = [exif.camera_make.as_deref(), exif.camera_model.as_deref()]
@@ -171,26 +175,34 @@ fn build_fact_rows(
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" · ");
-            let exif_fields = [
+            let exif_rows: Vec<AnyView> = [
                 ("field-camera", (!camera.is_empty()).then_some(camera)),
                 ("field-lens", exif.lens_model.clone()),
                 ("field-iso", exif.iso.map(|iso| iso.to_string())),
                 ("field-exposure", (!exposure.is_empty()).then_some(exposure)),
                 ("field-focal-length", exif.focal_length.clone()),
-            ];
-            for (key, value) in exif_fields {
-                if let Some(value) = value {
-                    rows.push(fact_row(key, value));
-                }
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|v| fact_row(key, v)))
+            .collect();
+            if !exif_rows.is_empty() {
+                sections.push(AnyView::new(view! {
+                    DescriptionList(
+                        size = DescriptionSize::Sm,
+                        align = DescriptionValueAlign::End,
+                    ) {
+                        {exif_rows}
+                    }
+                }));
             }
         }
     }
     if dimensions.is_none() {
-        rows.push(AnyView::new(view! {
+        sections.push(AnyView::new(view! {
             text(class = "images-muted") {{move || text("empty-title")}}
         }));
     }
-    rows
+    sections
 }
 
 fn build_metadata_summary_rows(metadata: Option<&MetadataState>) -> Vec<AnyView> {
@@ -205,44 +217,68 @@ fn build_metadata_summary_rows(metadata: Option<&MetadataState>) -> Vec<AnyView>
             "metadata-field-rating",
             meta.draft.rating.map(|r| format!("{r}★")),
         ),
-        (
-            "metadata-field-tags",
-            (!meta.tags.is_empty()).then(|| meta.tags.join(", ")),
-        ),
     ];
     for (key, value) in fields {
         if let Some(value) = value {
             rows.push(fact_row(key, value));
         }
     }
+    if !meta.tags.is_empty() {
+        let tag_pills: Vec<AnyView> = meta
+            .tags
+            .iter()
+            .cloned()
+            .map(|tag| {
+                AnyView::new(view! {
+                    Tag(size = TagSize::Xs, tone = TagTone::Secondary) { {tag} }
+                })
+            })
+            .collect();
+        rows.push(AnyView::new(view! {
+            DescriptionRow(label = Signal::derive_local(|| text("metadata-field-tags"))) {
+                {tag_pills}
+            }
+        }));
+    }
     rows
 }
 
 #[component]
 fn MetadataSummary(page: Page) -> impl IntoView {
-    let rows = move || {
+    let content = move || {
         page.window().version.track();
-        page.read(|state| build_metadata_summary_rows(state.metadata.as_ref()))
-    };
-    view! {
-        column(class = "images-fields") {
-            {rows}
+        let rows = page.read(|state| build_metadata_summary_rows(state.metadata.as_ref()));
+        if rows.is_empty() {
+            Either::Left(())
+        } else {
+            Either::Right(
+                view! {
+                    DescriptionList(
+                        size = DescriptionSize::Sm,
+                        align = DescriptionValueAlign::End,
+                    ) {
+                        {rows}
+                    }
+                }
+                .into_view(),
+            )
         }
-    }
+    };
+    view! { {content} }
 }
 
 #[component]
 fn FactsList(page: Page) -> impl IntoView {
-    let rows = move || {
+    let sections = move || {
         page.window().version.track();
         page.read(|state| {
             let dimensions = state.doc.as_ref().map(|doc| doc.output_dimensions());
-            build_fact_rows(dimensions, state.metadata.as_ref())
+            build_facts_sections(dimensions, state.metadata.as_ref())
         })
     };
     view! {
-        column(class = "images-fields") {
-            {rows}
+        column(class = "images-facts-sections") {
+            {sections}
         }
     }
 }

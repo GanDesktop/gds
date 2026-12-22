@@ -7,7 +7,7 @@ use gds::ui::interaction::keytips::{self, HintPlacement};
 use gds::ui::page::PageNoticeProps;
 use gds::ui::segmented::{SegmentedControlProps, SegmentedOption, SegmentedSize};
 use gds::ui::window::{HeightTier, WidthTier};
-use gds::ui::{IconName, IconProps, SpinnerProps};
+use gds::ui::{IconName, IconProps, SeparatorOrientation, SeparatorProps, SpinnerProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::view::{events, install_stylesheet as install_sheet};
@@ -391,7 +391,10 @@ impl Chrome<'_> {
                                     }}
                                 }
                                 Show(when = move || show_sep.get()) {
-                                    box(class = "gds-files-scope-bar__sep", a11y:hidden = true) {}
+                                    Separator(
+                                        orientation = SeparatorOrientation::Vertical,
+                                        class = "gds-files-scope-bar__sep",
+                                    )
                                 }
                                 IconButton(
                                     icon = IconName::X,

@@ -47,13 +47,6 @@
     min-width: 0;
 }
 
-.gds-files-permissions-check {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-}
-
 .gds-files-permissions-recursive {
     display: flex;
     flex-direction: column;

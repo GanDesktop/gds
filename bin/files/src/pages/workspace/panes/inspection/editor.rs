@@ -3,15 +3,15 @@
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc};
 
 use gds::i18n;
-use gds::ui::{IconName, IconProps};
+use gds::ui::{
+    IconName, TabsActivation, TabsContentProps, TabsListProps, TabsProps, TabsTriggerProps,
+    TabsVariant,
+};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::SharedString;
 use zgui::{include_css, view};
-use zgui_ui::{
-    TabsActivation, TabsContentProps, TabsListProps, TabsListVariant, TabsProps, TabsTriggerProps,
-};
 use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::Entry;
@@ -814,13 +814,9 @@ impl ItemEditor {
                 AnyView::new(view! {
                     TabsTrigger(
                         value = id,
+                        icon = icon,
                         a11y:label = move || SharedString::from(i18n::text(label_key)),
                     ) {
-                        Icon(
-                            name = icon,
-                            size = 14.0,
-                            a11y:hidden = true,
-                        )
                         text {{move || i18n::text(label_key)}}
                     }
                 })
@@ -900,10 +896,7 @@ impl ItemEditor {
                 class = "gds-files-item-editor__tabs",
             ) {
                 box(class = "gds-files-item-editor__tabs-header") {
-                    TabsList(
-                        variant = TabsListVariant::Line,
-                        class = "gds-tab-bar",
-                    ) {
+                    TabsList(variant = TabsVariant::Underline) {
                         {triggers}
                     }
                 }

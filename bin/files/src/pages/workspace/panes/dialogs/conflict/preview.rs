@@ -3,7 +3,7 @@
 use std::{path::Path, time::UNIX_EPOCH};
 
 use gds::ui::time::{Format as TimeFormat, Presentation as TimePresentation, now as clock_now};
-use gds::ui::{IconName, IconProps};
+use gds::ui::{IconName, IconProps, TagProps, TagSize, TagTone};
 use zgui::prelude::*;
 use zgui::view;
 
@@ -211,11 +211,17 @@ fn render_entry_card(
     let badge_views = badges
         .into_iter()
         .map(|badge| {
-            let tone = badge.muted.then(|| "muted".to_owned());
+            let tone = if badge.muted {
+                TagTone::Default
+            } else {
+                TagTone::Primary
+            };
             view! {
-                text(
-                    class = "gds-files-conflict__badge",
-                    attr:data-tone = tone,
+                Tag(
+                    pill = true,
+                    outline = true,
+                    size = TagSize::Xs,
+                    tone = tone,
                 ) {
                     {badge.label}
                 }

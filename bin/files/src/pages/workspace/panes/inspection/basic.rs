@@ -9,14 +9,16 @@ use std::{
 
 use gds::i18n;
 use gds::ui::feedback::tooltip::HintTooltipProps;
+use gds::ui::forms::checkbox::bool_binding;
+use gds::ui::{CheckboxProps, FormFieldProps};
+#[cfg(unix)]
+use gds::ui::{SelectFieldProps, SelectOption};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal};
 use zgui::view::{FrameHandle, current_host, events, install_stylesheet, request_frame};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
-#[cfg(unix)]
-use zgui_ui::{SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps};
+use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::Entry;
@@ -59,47 +61,42 @@ fn ownership_select_field(
             .map(|id| id.to_string())
             .unwrap_or_default()
     });
-    let display = Signal::derive_local(move || {
+    let select_options = Signal::derive_local(move || {
         let current = selected.try_get().flatten();
-        options
+        let mut list: Vec<SelectOption> = options
             .try_with(|opts| {
-                current
-                    .and_then(|id| opts.iter().find(|opt| opt.id == id))
-                    .map(|opt| opt.label.clone())
-                    .or_else(|| current.map(|id| id.to_string()))
-                    .unwrap_or_else(|| "—".to_owned())
+                opts.iter()
+                    .map(|opt| SelectOption::new(opt.id.to_string(), opt.label.clone()))
+                    .collect()
             })
-            .unwrap_or_else(|| "—".to_owned())
+            .unwrap_or_default();
+        if let Some(id) = current {
+            let id_str = id.to_string();
+            if !list.iter().any(|opt| opt.value == id_str) {
+                list.insert(0, SelectOption::new(id_str.clone(), id_str));
+            }
+        }
+        list
     });
 
     AnyView::new(view! {
-        column(class = "gds-files-basic-field") {
-            Label(
-                node_ref = label_ref,
-                class = "gds-files-basic-label",
-            ) {{move || i18n::text(label_key)}}
-            Select(
+        FormField(
+            label = Signal::derive_local(move || i18n::text(label_key)),
+            label_ref = label_ref,
+        ) {
+            SelectField(
                 value = Binding::controlled(value, move |next: String| {
                     if let Ok(id) = next.parse::<u32>() {
                         let _ = selected.try_set(Some(id));
                         let _ = phase_sig.try_set(TabPhase::Ready { error: None });
                     }
-                })
-            ) {
-                SelectTrigger(
-                    class = "gds-files-basic-select",
-                    disabled = disabled,
-                    label = i18n::text_untracked(label_key),
-                    labelled_by = Some(label_ref),
-                ) {
-                    text(class = "gds-files-basic-select-value") {{move || display.get()}}
-                }
-                SelectContent {
-                    for opt in move || options.try_get().unwrap_or_default(), key = |opt| (opt.id, opt.label.clone()) {
-                        SelectItem(value = opt.id.to_string()) {{opt.label}}
-                    }
-                }
-            }
+                }),
+                options = select_options,
+                placeholder = "—",
+                disabled = disabled,
+                label = i18n::text_untracked(label_key),
+                labelled_by = label_ref,
+            )
         }
     })
 }
@@ -787,18 +784,10 @@ impl BasicEditor {
         let ownership_view: Option<AnyView> = None;
 
         let fav_sig = self.0.favorite;
-        let fav_ref = NodeRef::new();
-        let fav_label_ref = NodeRef::new();
-        let fav_checked = Binding::controlled(
-            Signal::derive_local(move || {
-                if fav_sig.try_get().unwrap_or(false) {
-                    Checked::Yes
-                } else {
-                    Checked::No
-                }
-            }),
-            move |next| {
-                let _ = fav_sig.try_set(matches!(next, Checked::Yes));
+        let fav_checked = bool_binding(
+            Signal::derive_local(move || fav_sig.try_get().unwrap_or(false)),
+            move |next: bool| {
+                let _ = fav_sig.try_set(next);
             },
         );
         let name_value = Signal::derive_local(move || name_draft.try_get().unwrap_or_default());
@@ -807,16 +796,15 @@ impl BasicEditor {
 
         AnyView::new(view! {
             column(class = "gds-files-basic-editor") {
-                column(class = "gds-files-basic-field") {
-                    Label(
-                        node_ref = name_label_ref,
-                        control = name_input_ref,
-                        class = "gds-files-basic-label",
-                    ) {{move || i18n::text("details-basic-name")}}
+                FormField(
+                    label = Signal::derive_local(|| i18n::text("details-basic-name")),
+                    label_ref = name_label_ref,
+                ) {
                     Input(
                         node_ref = name_input_ref,
                         class = "gds-files-basic-input",
                         label = i18n::text_untracked("details-basic-name"),
+                        labelled_by = name_label_ref,
                         disabled = name_disabled,
                         invalid = name_invalid,
                         value = Binding::controlled(name_value, move |next: String| {
@@ -845,17 +833,13 @@ impl BasicEditor {
                         }
                     }
                 }
-                row(class = "gds-files-basic-favorite") {
-                    Checkbox(
-                        node_ref = fav_ref,
-                        checked = fav_checked,
-                        disabled = saving_sig,
-                        labelled_by = fav_label_ref,
-                    )
-                    Label(node_ref = fav_label_ref, control = fav_ref) {{move || i18n::text("details-basic-favorite")}}
-                }
+                Checkbox(
+                    checked = fav_checked,
+                    disabled = saving_sig,
+                    label = Signal::derive_local(|| i18n::text("details-basic-favorite")),
+                ) {}
                 {(!can_rename).then(|| AnyView::new(view! {
-                    text(class = "gds-files-basic-label") {{move || i18n::text("details-basic-non-utf8-name")}}
+                    text(class = "gds-files-basic-note") {{move || i18n::text("details-basic-non-utf8-name")}}
                 }))}
                 {move || {
                     phase_sig

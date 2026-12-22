@@ -8,16 +8,16 @@ use gds::ui::feedback::dialog::{
     DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
     handle_dialog_key_down,
 };
-use gds::ui::{IconName, IconProps};
+use gds::ui::field::PasswordFieldProps;
+use gds::ui::forms::checkbox::bool_binding;
+use gds::ui::{CheckboxProps, IconName, IconProps};
 use zgui::prelude::*;
 use zgui::reactive::{
     RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local, spawn_local,
 };
-use zgui::view::install_stylesheet;
+use zgui::view::{EventCx, ListenerOptions, events, install_stylesheet};
 use zgui::vocab::{Key, NamedKey, Role};
 use zgui::{include_css, view};
-use zgui_ui::{CheckboxProps, Checked, InputProps, LabelProps};
-use zgui_ui_primitives::Binding;
 
 use crate::pages::workspace::{
     panes::ImeComposition,
@@ -51,8 +51,6 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     let settled = Rc::new(Cell::new(false));
     let alive = Rc::new(Cell::new(true));
     let input_node = NodeRef::new();
-    let checkbox_ref = NodeRef::new();
-    let checkbox_label_ref = NodeRef::new();
 
     {
         let alive_cleanup = Rc::clone(&alive);
@@ -110,16 +108,12 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
 
     let remember_disabled =
         Signal::derive_local(move || !has_uuid || keyring_available.get() == Some(false));
-    let remember_checked = Binding::controlled(
+    let remember_checked = bool_binding(
         Signal::derive_local(move || {
-            if has_uuid && remember.get() && keyring_available.get() != Some(false) {
-                Checked::Yes
-            } else {
-                Checked::No
-            }
+            has_uuid && remember.get() && keyring_available.get() != Some(false)
         }),
-        move |next: Checked| {
-            remember.set(matches!(next, Checked::Yes));
+        move |next: bool| {
+            remember.set(next);
         },
     );
 
@@ -194,7 +188,30 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     let key_submit = submit_action;
     let key_cancel = Rc::clone(&cancel_action);
     let key_ime = ime.clone();
-    let ime_attrs = ime.attrs();
+    let input_attrs = ime.attrs().listener(
+        events::KEY_DOWN,
+        ListenerOptions::DEFAULT,
+        move |event: &mut EventCx<'_, events::KeyDown>| {
+            if key_ime.is_active() {
+                return;
+            }
+            if event.key == Key::Named(NamedKey::Enter)
+                && !event.modifiers.control()
+                && !event.modifiers.alt()
+                && !event.modifiers.meta()
+            {
+                event.prevent_default();
+                event.stop_propagation();
+                key_submit();
+            } else if event.key == Key::Named(NamedKey::Escape) {
+                event.prevent_default();
+                event.stop_propagation();
+                key_cancel();
+            } else {
+                handle_dialog_key_down(false, decision_cb, event);
+            }
+        },
+    );
 
     let dialog_cancel = cancel_action;
     let dialog_ime = ime;
@@ -226,46 +243,20 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
                 }
             }
             text(class = "gds-files-unlock-volume__message") { {message} }
-            Input(
+            PasswordField(
                 value = passphrase,
                 placeholder = placeholder,
-                secure = true,
+                leading_icon = None,
                 invalid = invalid,
                 node_ref = input_node,
-                {..ime_attrs},
-                on:key_down = move |event| {
-                    if key_ime.is_active() {
-                        return;
-                    }
-                    if event.key == Key::Named(NamedKey::Enter)
-                        && !event.modifiers.control()
-                        && !event.modifiers.alt()
-                        && !event.modifiers.meta()
-                    {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_submit();
-                    } else if event.key == Key::Named(NamedKey::Escape) {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_cancel();
-                    } else {
-                        handle_dialog_key_down(false, decision_cb, event);
-                    }
-                },
-            ) {}
+                input_attrs = input_attrs,
+            )
             column(class = "gds-files-unlock-volume__keyring") {
-                row(class = "gds-files-unlock-volume__remember") {
-                    Checkbox(
-                        node_ref = checkbox_ref,
-                        checked = remember_checked,
-                        disabled = remember_disabled,
-                        labelled_by = checkbox_label_ref,
-                    )
-                    Label(node_ref = checkbox_label_ref, control = checkbox_ref) {
-                        {i18n::text("device-unlock-remember")}
-                    }
-                }
+                Checkbox(
+                    checked = remember_checked,
+                    disabled = remember_disabled,
+                    label = i18n::text("device-unlock-remember"),
+                ) {}
                 {move || {
                     if !has_uuid {
                         Some(

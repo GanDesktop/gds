@@ -42,14 +42,25 @@ impl Fields {
             }),
             move |v: String| self.mode.set(if v == "unset" { String::new() } else { v }),
         );
+        let policy_label = NodeRef::new();
+        let policy_options: Vec<SelectOption> = choices
+            .into_iter()
+            .map(|(value, key)| SelectOption::new(value, text(key)))
+            .collect();
         AnyView::new(view! {
             column(class="mail-account-section-box") {
-                text(class="mail-account-field-label") {{text("mail-account-sent-policy")}}
-                Select(value=selected) {
-                    SelectTrigger(class="mail-account-select",label=text("mail-account-sent-policy")) { SelectValue() }
-                    SelectContent {{choices.into_iter().map(|(value,key)|{let caption=text(key);
-                        view!{SelectItem(value=value,text=caption.clone()){{caption}}}.into_view()
-                    }).collect::<Vec<_>>()}}
+                FormField(
+                    label = text("mail-account-sent-policy"),
+                    label_ref = policy_label,
+                    class = "mail-account-field",
+                ) {
+                    SelectField(
+                        value = selected,
+                        options = policy_options,
+                        labelled_by = policy_label,
+                        label = text("mail-account-sent-policy"),
+                        class = "mail-account-select",
+                    )
                 }
                 {field("mail-account-sent-folder",self.folder,false)}
                 text(class="mail-account-secondary") {{text("mail-account-sent-help")}}

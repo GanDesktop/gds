@@ -5,7 +5,8 @@ use crate::entities::message::Message;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        BannerTone, IconButtonProps, IconName, IconProps, InlineBannerProps,
+        AvatarProps, AvatarSize, BannerTone, DescriptionListProps, DescriptionRowProps,
+        DescriptionSize, IconButtonProps, IconName, IconProps, InlineBannerProps,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         time::Timestamp,
     },
@@ -78,9 +79,11 @@ pub(super) fn view(
     AnyView::new(view! {
         column(class = "mail-envelope", class:mail-envelope-expanded = move || expanded.get()) {
             row(class = "mail-envelope-top") {
-                box(class = "mail-author-mark", a11y:hidden = true) {
-                    text(class = "mail-author-initial") {{initial}}
-                }
+                Avatar(
+                    size = AvatarSize::Md,
+                    fallback = initial,
+                    a11y:hidden = true,
+                )
                 column(class = "mail-author-line") {
                     row(class = "mail-author-identity") {
                         text(class = "mail-sender") {{sender}}
@@ -158,30 +161,28 @@ pub(super) fn view(
             }))}
             {reply_to.map(|value| view! { text(class = "mail-address mail-reply-address") {{value}} })}
             column(class = "mail-envelope-details", class:mail-hidden = move || !expanded.get()) {
-                {(!from.is_empty()).then(|| view! {
-                    row(class = "mail-envelope-row") {
-                        text(class = "mail-envelope-label") {{text("mail-from")}}
-                        text(class = "mail-envelope-value") {{from}}
-                    }
-                })}
-                {recipients.map(|value| view! {
-                    row(class = "mail-envelope-row") {
-                        text(class = "mail-envelope-label") {{text("mail-to")}}
-                        text(class = "mail-envelope-value") {{value}}
-                    }
-                })}
-                {cc.map(|value| view! {
-                    row(class = "mail-envelope-row") {
-                        text(class = "mail-envelope-label") {{text("mail-reader-cc")}}
-                        text(class = "mail-envelope-value") {{value}}
-                    }
-                })}
-                {date.map(|value| view! {
-                    row(class = "mail-envelope-row") {
-                        text(class = "mail-envelope-label") {{text("mail-column-date")}}
-                        text(class = "mail-date mail-full-date") {{move || display.precise(value)}}
-                    }
-                })}
+                DescriptionList(size = DescriptionSize::Sm) {
+                    {(!from.is_empty()).then(|| view! {
+                        DescriptionRow(label = text("mail-from")) {
+                            text(class = "mail-envelope-value") {{from}}
+                        }
+                    }.into_view())}
+                    {recipients.map(|value| view! {
+                        DescriptionRow(label = text("mail-to")) {
+                            text(class = "mail-envelope-value") {{value}}
+                        }
+                    }.into_view())}
+                    {cc.map(|value| view! {
+                        DescriptionRow(label = text("mail-reader-cc")) {
+                            text(class = "mail-envelope-value") {{value}}
+                        }
+                    }.into_view())}
+                    {date.map(|value| view! {
+                        DescriptionRow(label = text("mail-column-date")) {
+                            text(class = "mail-date mail-full-date") {{move || display.precise(value)}}
+                        }
+                    }.into_view())}
+                }
                 {(!prominent).then(|| view! {
                     row(class = "mail-sender-proof") {
                         Icon(name = IconName::Shield, size = 14.)

@@ -127,20 +127,6 @@
     color: var(--gds-muted-foreground);
 }
 
-.gds-files-conflict__badge {
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--gds-border);
-    background: var(--gds-surface);
-    color: var(--gds-primary);
-    font-size: var(--gds-text-xs, 12px);
-    font-weight: 500;
-}
-
-.gds-files-conflict__badge[data-tone="muted"] {
-    color: var(--gds-muted-foreground);
-}
-
 .gds-files-conflict__card-name {
     font-size: var(--gds-text-sm, 14px);
     font-weight: 500;
@@ -214,15 +200,6 @@
     flex-direction: column;
     gap: 4px;
     min-width: 0px;
-}
-
-.gds-files-conflict__apply-all {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--gds-text-sm, 14px);
-    color: var(--gds-foreground);
 }
 
 .gds-files-conflict__actions {

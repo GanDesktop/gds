@@ -3,14 +3,15 @@
 use std::collections::HashMap;
 
 use gds::{
-    i18n::text,
+    i18n::{text, text_untracked},
+    service::image::PixelRect,
     ui::{
-        IconButtonProps, IconName, IconProps,
+        AnchoredPopoverProps, ColorSwatchGroupProps, ColorSwatchOption, IconButtonProps, IconName,
+        IconProps, RgbColor, ToggleGroupProps, ToggleGroupSelection, ToggleOption,
         field::{InputFieldProps, SearchChoiceButtonProps},
     },
 };
-use zgui::{prelude::*, reactive::RenderEffect, view::Scoped};
-use zgui_ui::{PopoverContentProps, overlay::OverlayState};
+use zgui::{prelude::*, reactive::RenderEffect};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::super::{ActivePopover, Page};
@@ -22,9 +23,7 @@ use crate::{
         STROKE_WIDTH_RANGE, ShapeFillMode, SpotlightShape, StrokeStyle, StyleApplyOutcome,
         StyleTarget, TextBackdrop, ToolMode, ToolSettings,
     },
-    widgets::color_selector::ColorSelectorProps,
 };
-use gds::service::image::PixelRect;
 
 const SIZE_EPSILON: f32 = 1e-3;
 const PRESET_LABEL_KEYS: [&str; 3] = ["size-small", "size-medium", "size-large"];
@@ -477,46 +476,43 @@ fn SizeRow(
         }
         open.write(!currently_open);
     };
-    let popup = Scoped::new(move || {
-        let overlay = OverlayState::new(open, false, None)
-            .anchored_to(anchor)
-            .provide();
-        gds::ui::dialog::register_transient_overlay(overlay);
-        view! {
-            PopoverContent(
-                placement = Placement::new(Side::Left, Align::Start),
-                class = "images-size-popover",
-            ) {
-                text(class = "images-heading") {{move || text(key)}}
-                row(class = "images-size-input") {
-                    InputField(
-                        compact = true,
-                        node_ref = input,
-                        label = Signal::derive_local(move || text(key)),
-                        value = Binding::from(draft),
-                        placeholder = format!("{}–{}", bounds.min, bounds.max),
-                        invalid = Signal::derive_local(move || {
-                            !draft.get().is_empty() && valid.get().is_none()
-                        }),
-                        on:key_down = move |event| {
-                            if event.key == Key::Named(NamedKey::Enter) {
-                                commit();
-                                event.prevent_default();
-                                event.stop_propagation();
-                            }
-                        },
-                    )
-                    IconButton(
-                        icon = IconName::Check,
-                        label = Signal::derive_local(|| text("dialog-confirm")),
-                        disabled = Signal::derive_local(move || valid.get().is_none()),
-                        on:click = move |_| commit(),
-                    )
-                }
-                text(class = "images-muted") {{format!("{}–{} px", bounds.min, bounds.max)}}
+    let popup = view! {
+        AnchoredPopover(
+            anchor = anchor,
+            open = open,
+            placement = Placement::new(Side::Left, Align::Start),
+            label = Signal::derive_local(move || text(key)),
+            class = "images-size-popover",
+        ) {
+            text(class = "images-heading") {{move || text(key)}}
+            row(class = "images-size-input") {
+                InputField(
+                    compact = true,
+                    node_ref = input,
+                    label = Signal::derive_local(move || text(key)),
+                    value = Binding::from(draft),
+                    placeholder = format!("{}–{}", bounds.min, bounds.max),
+                    invalid = Signal::derive_local(move || {
+                        !draft.get().is_empty() && valid.get().is_none()
+                    }),
+                    on:key_down = move |event| {
+                        if event.key == Key::Named(NamedKey::Enter) {
+                            commit();
+                            event.prevent_default();
+                            event.stop_propagation();
+                        }
+                    },
+                )
+                IconButton(
+                    icon = IconName::Check,
+                    label = Signal::derive_local(|| text("dialog-confirm")),
+                    disabled = Signal::derive_local(move || valid.get().is_none()),
+                    on:click = move |_| commit(),
+                )
             }
+            text(class = "images-muted") {{format!("{}–{} px", bounds.min, bounds.max)}}
         }
-    });
+    };
     let preset_buttons: Vec<_> = presets
         .into_iter()
         .zip(PRESET_LABEL_KEYS)
@@ -728,42 +724,40 @@ fn CropControls(page: Page) -> impl IntoView {
         page.window().version.track();
         page.read(|s| s.tool.settings.crop_aspect)
     });
-    let ratio_chips: Vec<_> = CropAspect::ALL
-        .into_iter()
-        .map(|aspect| {
-            let selected = move || active_aspect.get() == aspect;
-            let key = aspect.label_key();
-            view! {
-                control(
-                    class = "images-chip images-label-chip",
-                    class:images-chip-selected = selected,
-                    tabindex = Focus::Sequential,
-                    a11y:role = Role::Button,
-                    a11y:toggled_on = selected,
-                    a11y:label = move || text(key),
-                    on:click = move |_| {
-                        if page.window().busy.get_untracked() {
-                            return;
-                        }
-                        let changed = page.change(|s| {
-                            let Some(doc) = s.doc.as_ref() else {
-                                return false;
-                            };
-                            let (ow, oh) = doc.output_dimensions();
-                            s.tool.set_crop_aspect(aspect, ow, oh)
-                        });
-                        if changed {
-                            page.changed();
-                            page.repaint();
-                        }
-                    },
-                ) {
-                    text { {move || text(key)} }
-                }
+    let aspect_options = Signal::derive_local(|| {
+        CropAspect::ALL
+            .into_iter()
+            .map(|aspect| ToggleOption::new(aspect.label_key(), text(aspect.label_key())))
+            .collect::<Vec<_>>()
+    });
+    let aspect_values = Binding::controlled(
+        Signal::derive_local(move || vec![active_aspect.get().label_key().to_owned()]),
+        move |next: Vec<String>| {
+            let Some(picked_key) = next.first() else {
+                return;
+            };
+            let Some(aspect) = CropAspect::ALL
+                .into_iter()
+                .find(|candidate| candidate.label_key() == picked_key)
+            else {
+                return;
+            };
+            if page.window().busy.get_untracked() {
+                return;
             }
-            .into_view()
-        })
-        .collect();
+            let changed = page.change(|s| {
+                let Some(doc) = s.doc.as_ref() else {
+                    return false;
+                };
+                let (ow, oh) = doc.output_dimensions();
+                s.tool.set_crop_aspect(aspect, ow, oh)
+            });
+            if changed {
+                page.changed();
+                page.repaint();
+            }
+        },
+    );
 
     view! {
         column(class = "images-fields") {
@@ -772,9 +766,15 @@ fn CropControls(page: Page) -> impl IntoView {
                 a11y:role = Role::Label,
                 a11y:label = move || text("crop-aspect-label"),
             ) { {move || text("crop-aspect-label")} }
-            row(class = "images-crop-ratios") {
-                {ratio_chips}
-            }
+            ToggleGroup(
+                values = aspect_values,
+                options = aspect_options,
+                selection = ToggleGroupSelection::Single,
+                compact = true,
+                disallow_empty = true,
+                label = text_untracked("crop-aspect-label"),
+                class = "images-crop-ratios",
+            )
             column(class = "images-crop-grid") {
                 row(class = "images-crop-grid-row") {
                     {make_dim_input(x_text, x_node, 0, "X")}
@@ -810,27 +810,31 @@ fn choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
     current: Memo<PropertyValue<T>>,
     on_pick: impl Fn(T) + Copy + 'static,
 ) -> AnyView {
-    let buttons: Vec<_> = options
-        .iter()
-        .copied()
-        .map(|(val, label_key)| {
-            let selected = move || current.get() == PropertyValue::Uniform(val);
-            view! {
-                control(
-                    class = "images-chip images-label-chip",
-                    class:images-chip-selected = selected,
-                    tabindex = Focus::Sequential,
-                    a11y:role = Role::Button,
-                    a11y:toggled_on = selected,
-                    a11y:label = move || format!("{} · {}", text(heading_key), text(label_key)),
-                    on:click = move |_| on_pick(val),
-                ) {
-                    text {{move || text(label_key)}}
-                }
+    let toggle_options = Signal::derive_local(move || {
+        options
+            .iter()
+            .map(|&(_, label_key)| ToggleOption::new(label_key, text(label_key)))
+            .collect::<Vec<_>>()
+    });
+    let toggle_values = Binding::controlled(
+        Signal::derive_local(move || match current.get() {
+            PropertyValue::Uniform(active) => options
+                .iter()
+                .find(|&&(val, _)| val == active)
+                .map(|&(_, label_key)| vec![label_key.to_owned()])
+                .unwrap_or_default(),
+            PropertyValue::Mixed | PropertyValue::Unsupported => Vec::new(),
+        }),
+        move |next: Vec<String>| {
+            if let Some(picked_key) = next.first()
+                && let Some(&(val, _)) = options
+                    .iter()
+                    .find(|&&(_, label_key)| label_key == picked_key)
+            {
+                on_pick(val);
             }
-            .into_view()
-        })
-        .collect();
+        },
+    );
     AnyView::new(view! {
         row(class = "images-field-row") {
             text(
@@ -846,7 +850,14 @@ fn choice_row<T: Copy + PartialEq + Send + Sync + 'static>(
                         }
                     })
                 }}
-                {buttons}
+                ToggleGroup(
+                    values = toggle_values,
+                    options = toggle_options,
+                    selection = ToggleGroupSelection::Single,
+                    compact = true,
+                    disallow_empty = true,
+                    label = text_untracked(heading_key),
+                )
             }
         }
     })
@@ -966,6 +977,16 @@ fn NumberStepperRow(page: Page, target: StyleTarget, values: Memo<Values>) -> im
     }
 }
 
+fn palette_swatches() -> Vec<ColorSwatchOption> {
+    RgbaColor::PALETTE
+        .into_iter()
+        .map(|c| {
+            let rgb = RgbColor::new(c.r, c.g, c.b);
+            ColorSwatchOption::new(rgb, rgb.to_hex())
+        })
+        .collect()
+}
+
 #[component]
 pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
     if target == StyleTarget::Crop {
@@ -976,21 +997,31 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
         Values::read(page)
     });
     let initial = values.get_untracked();
-    let color = Signal::derive_local(move || match values.get().color {
+    let color_value = Signal::derive_local(move || match values.get().color {
         PropertyValue::Uniform(value) => Some(value),
         _ => None,
     });
-    let apply_color = UnsyncCallback::new(move |next_color| {
-        if page.window().busy.get_untracked() {
-            return;
-        }
-        let outcome = page.change(|state| {
-            state
-                .tool
-                .apply_color(next_color, state.doc.as_mut(), &mut state.history)
-        });
-        apply_style_outcome(page, outcome);
-    });
+    let color_binding = Binding::controlled(
+        Signal::derive_local(move || {
+            color_value.get().map_or(
+                RgbColor::new(RgbaColor::RED.r, RgbaColor::RED.g, RgbaColor::RED.b),
+                |c| RgbColor::new(c.r, c.g, c.b),
+            )
+        }),
+        move |next: RgbColor| {
+            if page.window().busy.get_untracked() {
+                return;
+            }
+            let outcome = page.change(|state| {
+                state.tool.apply_color(
+                    RgbaColor::rgb(next.r, next.g, next.b),
+                    state.doc.as_mut(),
+                    &mut state.history,
+                )
+            });
+            apply_style_outcome(page, outcome);
+        },
+    );
     let font_family = Binding::controlled(
         Signal::derive_local(move || match values.get().family {
             PropertyValue::Uniform(name) => name,
@@ -1110,11 +1141,25 @@ pub(super) fn StyleControls(page: Page, target: StyleTarget) -> impl IntoView {
         column(class = "images-fields") {
             {show_color.then(|| {
                 view! {
-                    ColorSelector(
-                        value = color,
-                        open = page.popover_binding(ActivePopover::ColorSelector),
-                        on_change = apply_color,
-                    )
+                    row(class = "images-field-row") {
+                        text(
+                            class = "images-field-label",
+                            a11y:role = Role::Label,
+                            a11y:label = move || text("inspector-style-color"),
+                        ) {{move || text("inspector-style-color")}}
+                        ColorSwatchGroup(
+                            compact = true,
+                            allow_custom = true,
+                            commit_on_release = true,
+                            value = color_binding,
+                            swatches = Signal::stored_local(palette_swatches()),
+                            mixed = Signal::derive_local(move || color_value.get().is_none()),
+                            open = page.popover_binding(ActivePopover::ColorSelector),
+                            placement = Signal::stored_local(Placement::new(Side::Left, Align::Start)),
+                            custom_label = Signal::derive_local(|| text("color-choose")),
+                            mixed_label = Signal::derive_local(|| text("inspector-mixed")),
+                        )
+                    }
                 }
                 .into_view()
             })}

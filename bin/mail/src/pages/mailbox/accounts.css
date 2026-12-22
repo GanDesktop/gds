@@ -8,7 +8,6 @@
 .mail-account-host { flex: 1 1 0; min-width: 0; }
 .mail-account-port { flex: 0 1 100px; min-width: 65px; }
 .mail-account-field, .mail-discovery-choice { min-width: 0; width: 100%; gap: 4px; }
-.mail-account-field-label { color: var(--gds-muted-foreground); font-size: var(--gds-text-sm); }
 .mail-account-select { width: 100%; max-width: 500px; min-width: 0; }
 .mail-accounts-actions { align-items: center; flex-wrap: wrap; gap: 6px; }
 .mail-account-action { align-self: flex-start; }
@@ -23,12 +22,3 @@
 .mail-account-navigation .gds-button { margin-bottom: 12px; }
 .mail-account-feedback { padding-bottom: 12px; overflow-wrap: anywhere; }
 .mail-account-title-line { align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.mail-account-provider-pill {
-    font-size: var(--gds-text-2xs, 11px);
-    color: var(--gds-muted-foreground);
-    padding: 1px 6px;
-    border-radius: 9999px;
-    border: 1px solid var(--gds-border);
-    background-color: var(--gds-surface);
-    white-space: nowrap;
-}

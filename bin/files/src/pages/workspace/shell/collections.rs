@@ -13,7 +13,7 @@ use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
 use gds::ui::menu::MenuFocusParkProps;
 use gds::ui::page::PageNoticeProps;
 use gds::ui::time::Timestamp;
-use gds::ui::{IconName, IconProps, SpinnerProps, ThemedIconProps};
+use gds::ui::{EmptyStateProps, IconName, IconProps, SpinnerProps, ThemedIconProps};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
@@ -180,23 +180,16 @@ impl CollectionBodyState {
         let retry_ctx = ctx.clone();
         let reconnect_ctx = ctx.clone();
         let title_for_spinner = self.title.clone();
-        let status_mark = if self.loading {
-            Some(AnyView::new(view! {
-                Spinner(size = 28.0, label = title_for_spinner)
-            }))
+        let (icon, media) = if self.loading {
+            (
+                None,
+                Some(AnyView::new(view! {
+                    Spinner(size = 28.0, label = title_for_spinner)
+                })),
+            )
         } else {
-            self.icon.map(|icon| {
-                AnyView::new(view! {
-                    Icon(name = icon, class = "gds-files-collection-state__icon")
-                })
-            })
+            (self.icon, None)
         };
-
-        let detail_view = self.detail.map(|detail| {
-            view! {
-                text(class = "gds-files-collection-state__detail") {{detail}}
-            }
-        });
 
         let action_view = if self.reconnect {
             Some(AnyView::new(view! {
@@ -216,14 +209,29 @@ impl CollectionBodyState {
             None
         };
 
-        AnyView::new(view! {
-            column(class = "gds-files-collection-state") {
-                {status_mark}
-                text(class = "gds-files-collection-state__title") {{self.title}}
-                {detail_view}
-                {action_view}
-            }
-        })
+        match self.detail {
+            Some(detail) => AnyView::new(view! {
+                EmptyState(
+                    icon = icon,
+                    icon_size = 32.0,
+                    media = media,
+                    title = self.title,
+                    description = detail,
+                    action = action_view,
+                    class = "gds-files-collection-state",
+                )
+            }),
+            None => AnyView::new(view! {
+                EmptyState(
+                    icon = icon,
+                    icon_size = 32.0,
+                    media = media,
+                    title = self.title,
+                    action = action_view,
+                    class = "gds-files-collection-state",
+                )
+            }),
+        }
     }
 }
 

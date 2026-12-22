@@ -11,7 +11,7 @@ use gds::ui::settings::{
     self, SettingActionsProps, SettingControlProps, SettingDescriptionProps, SettingLabelProps,
     SettingRowProps,
 };
-use gds::ui::{IconName, IconProps, ToggleSwitchProps};
+use gds::ui::{BannerTone, InlineBannerProps, TagProps, TagSize, TagTone, ToggleSwitchProps};
 use gds::{i18n, service::task_manager};
 use tokio_util::sync::CancellationToken;
 use zgui::prelude::*;
@@ -297,14 +297,12 @@ impl View {
                             "thumbnailers-unsandboxed-warning-non-linux"
                         };
                         AnyView::new(view! {
-                            row(class = "gds-settings-thumbnailers__warning") {
-                                box(class = "gds-settings-thumbnailers__warning-icon") {
-                                    Icon(name = IconName::TriangleAlert, size = 16.0)
-                                }
-                                text(class = "gds-settings-thumbnailers__warning-text") {
-                                    {move || i18n::text(key)}
-                                }
-                            }
+                            InlineBanner(
+                                tone = BannerTone::Warning,
+                                compact = true,
+                                summary = Signal::derive_local(move || i18n::text(key)),
+                                class = "gds-settings-thumbnailers__warning",
+                            )
                         })
                     })
                 }}
@@ -338,7 +336,14 @@ impl View {
                                         text(class = "gds-settings-thumbnailers__disclosure-title") {
                                             {move || i18n::text("thumbnailers-discovered")}
                                         }
-                                        text(class = "gds-settings-thumbnailers__count") {{count}}
+                                        Tag(
+                                            pill = true,
+                                            tabular = true,
+                                            size = TagSize::Xs,
+                                            tone = TagTone::Secondary,
+                                        ) {
+                                            {count}
+                                        }
                                         text(class = "gds-settings-thumbnailers__categories") {
                                             {move || summarize_all_categories(&header_entries)}
                                         }
@@ -360,7 +365,10 @@ impl View {
                                                         row(class = "gds-settings-thumbnailers__entry-identity") {
                                                             text(class = "gds-settings-thumbnailers__entry-name") {{name}}
                                                             {user_override.then(|| AnyView::new(view! {
-                                                                text(class = "gds-settings-thumbnailers__entry-badge") {
+                                                                Tag(
+                                                                    tone = TagTone::Primary,
+                                                                    size = TagSize::Xs,
+                                                                ) {
                                                                     {move || i18n::text("thumbnailers-user-badge")}
                                                                 }
                                                             }))}

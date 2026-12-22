@@ -5,14 +5,14 @@ use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use gds::{
     app::Gds,
     i18n::text_untracked as text,
-    ui::{button::IconButtonProps, drag::drop_target_attrs, icon::IconName},
+    ui::{TagProps, TagSize, drag::drop_target_attrs, icon::IconName},
 };
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-use zgui::prelude::*;
+use zgui::{prelude::*, reactive::UnsyncCallback};
 
 impl Draft {
     pub(super) fn drop_attrs(self) -> Attrs {
@@ -159,13 +159,20 @@ impl Draft {
                     let id=a.id;
                     let caption=format!("{} · {}",a.name,super::super::document::format_bytes(a.size));
                     let remove=format!("{} · {}",text("mail-compose-remove-attachment"),a.name);
-                    AnyView::new(view!{row(class="mail-compose-file"){
-                        gds::ui::Icon(name=IconName::Paperclip, size=14.0)
-                        text(class="mail-compose-file-name") {{caption}}
-                        IconButton(icon=IconName::X, size=gds::ui::button::ButtonSize::IconSm, label=remove,disabled=Signal::derive_local(move||self.sending.get()),on:click=move |_|{
-                            self.form.attachments.update(|items|items.retain(|item|item.id!=id));self.edited();
-                        })
-                    }})
+                    AnyView::new(view! {
+                        Tag(
+                            size = TagSize::Md,
+                            outline = true,
+                            icon = IconName::Paperclip,
+                            closable = true,
+                            close_label = remove,
+                            disabled = Signal::derive_local(move || self.sending.get()),
+                            on_close = UnsyncCallback::new(move |()| {
+                                self.form.attachments.update(|items| items.retain(|item| item.id != id));
+                                self.edited();
+                            }),
+                        ) {{caption}}
+                    })
                 }).collect::<Vec<_>>()}
                 {import.then(|| view!{text(a11y:role=Role::Status){{move||self.progress.get()}}})}
             }})

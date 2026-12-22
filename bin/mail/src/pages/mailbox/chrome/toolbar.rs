@@ -5,7 +5,7 @@ use super::Mailbox;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconButtonProps, IconName,
+        IconButtonProps, IconName, TagProps, TagSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         frame::WindowDragAreaProps,
     },
@@ -71,7 +71,7 @@ impl Mailbox {
                             ) {{text("mail-compose-back-inbox")}}
                             text(class = "mail-toolbar-compose-title") {{move || self.draft.compose_heading()}}
                             {move || self.draft.save_badge().map(|badge| view! {
-                                text(class = "mail-toolbar-autosave-badge") {{badge}}
+                                Tag(pill = true, size = TagSize::Sm, outline = true) {{badge}}
                             }.into_view())}
                             WindowDragArea(class = "mail-toolbar-space") {}
                             {move || self.draft.has_reference().then(|| view! {

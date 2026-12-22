@@ -3,15 +3,16 @@ use std::sync::Arc;
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconButtonProps, IconName,
+        CopyButtonProps, IconButtonProps, IconName, SegmentedControlProps, SegmentedOption,
+        SegmentedSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
         dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
+        field::TextareaFieldProps,
     },
 };
-use zgui::prelude::*;
-use zgui_ui::TextareaProps;
+use zgui::{prelude::*, reactive::UnsyncCallback};
 
-use crate::{entities::message::safe_name, features::message_files::Export, shared::clipboard};
+use crate::{entities::message::safe_name, features::message_files::Export};
 
 use super::files::FileActions;
 
@@ -65,15 +66,28 @@ impl Source {
                 .div_ceil(PAGE_BYTES)
                 .max(1)
         };
+        let view_options = Signal::stored_local(vec![
+            SegmentedOption::new("headers", text("mail-full-headers")),
+            SegmentedOption::new("raw", text("mail-raw-mime")),
+        ]);
+        let view_value =
+            Signal::derive_local(move || if full.get() { "raw" } else { "headers" }.to_owned());
+        let headers_copy =
+            Signal::derive_local(move || raw.with_value(|bytes| printable(&bytes[..header_len])));
         AnyView::new(view! {
             ModalDialog(open = open, size = DialogSize::Lg, class = "mail-source-dialog") {
                 column(class = "mail-source-panel") {
                     DialogTitle {{text("mail-inspect-source")}}
                     row(class = "mail-source-tools") {
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            toggled = Signal::derive_local(move || !full.get()), on:click = move |_| {page.set(0);full.set(false);}) {{text("mail-full-headers")}}
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,
-                            toggled = Signal::derive_local(move || full.get()), on:click = move |_| {page.set(0);full.set(true);}) {{text("mail-raw-mime")}}
+                        SegmentedControl(
+                            options = view_options,
+                            value = view_value,
+                            size = SegmentedSize::Sm,
+                            on_change = UnsyncCallback::new(move |next: String| {
+                                page.set(0);
+                                full.set(next == "raw");
+                            }),
+                        )
                     }
                     for slice in move || [(full.get(), page.get())], key = |p: &(bool, usize)| *p {
                         {{
@@ -81,7 +95,7 @@ impl Source {
                                 let bytes = if slice.0 { &raw[..] } else { &raw[..header_len] };
                                 printable(&bytes[edge(bytes, slice.1 * PAGE_BYTES)..edge(bytes, (slice.1 + 1) * PAGE_BYTES)])
                             });
-                            view! { Textarea(class = "mail-source-text", read_only = true, default_value = Some(content),
+                            view! { TextareaField(class = "mail-source-text", read_only = true, default_value = Some(content),
                                 label = text(if slice.0 { "mail-raw-mime" } else { "mail-full-headers" })) }
                         }}
                     }
@@ -96,8 +110,14 @@ impl Source {
                                     on:click = move |_| { if page.get_untracked() + 1 < page_count() {page.update(|p| *p += 1);} }) {}
                             }
                         })}
-                        Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
-                            on:click = move |_| raw.with_value(|bytes| clipboard::copy(printable(&bytes[..header_len]), status))) {{text("mail-copy-headers")}}
+                        CopyButton(
+                            value = headers_copy,
+                            label = text("mail-copy-headers"),
+                            variant = ButtonVariant::Outline,
+                            size = ButtonSize::Sm,
+                            on_copied = UnsyncCallback::new(move |_| status.set(text("mail-copied"))),
+                            on_error = UnsyncCallback::new(move |()| status.set(text("mail-clipboard-error"))),
+                        )
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Outline,
                             on:click = move |_| { open.set(false); files.save(file.get_value()); }) {{text("mail-save-eml")}}
                         Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost,

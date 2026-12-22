@@ -4,16 +4,13 @@ use crate::{
     features::spelling::{self, Action, Miss, Review},
 };
 use gds::ui::{
-    IconName,
+    FormFieldProps, IconName, SelectFieldProps, SelectOption,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
     field::InputFieldProps,
 };
 use std::rc::Rc;
 use zgui::prelude::*;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::Binding;
 
 #[derive(Clone, Copy)]
@@ -136,11 +133,20 @@ impl Checker {
         });
         let quotes = review.settings.clone();
         let code = review.settings.clone();
+        let lang_label = NodeRef::new();
+        let lang_options: Vec<SelectOption> = choices
+            .into_iter()
+            .map(|lang| SelectOption::new(lang.clone(), lang))
+            .collect();
         AnyView::new(view! {column(class="mail-template-pane"){
-            text{{text("mail-spell-language")}}
-            Select(value=language) {
-                SelectTrigger(label=text("mail-spell-language"),disabled=Signal::derive_local(move||self.busy.get())) {SelectValue()}
-                SelectContent {{choices.iter().cloned().map(|lang|view!{SelectItem(value=lang.clone(),text=lang.clone()){{lang.clone()}}}.into_view()).collect::<Vec<_>>()}}
+            FormField(label = text("mail-spell-language"), label_ref = lang_label) {
+                SelectField(
+                    value = language,
+                    options = lang_options,
+                    disabled = Signal::derive_local(move || self.busy.get()),
+                    labelled_by = lang_label,
+                    label = text("mail-spell-language"),
+                )
             }
             row(class="mail-template-actions"){
                 Button(size=ButtonSize::Sm,variant=ButtonVariant::Ghost,toggled=Signal::stored_local(quotes.skip_quotes),

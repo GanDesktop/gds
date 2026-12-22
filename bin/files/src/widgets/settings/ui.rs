@@ -17,21 +17,18 @@ use gds::ui::settings::{
 };
 use gds::ui::sidebar::SidebarPresentation;
 
-use gds::ui::{FrameContext, time, window::WidthTier};
+use gds::ui::{FrameContext, SeparatorProps, time, window::WidthTier};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, ReadSignal, RwSignal, UnsyncCallback};
-use zgui::view::{ShowProps, install_stylesheet};
+use zgui::view::ShowProps;
 
-use zgui::{component, include_css, view};
+use zgui::{component, view};
 
 use zgui_ui_primitives::Binding;
 
 use crate::entities::preferences::Preferences;
 
 pub use pages::Page;
-
-const SETTINGS_SHEET: &str = "gds-files-settings";
-const SETTINGS_CSS: &str = include_css!("ui.css");
 
 #[derive(Clone)]
 pub struct View {
@@ -253,7 +250,7 @@ impl View {
             Page::Extensions => AnyView::new(view! {
                 SettingsColumn {
                     {fields.tags_section()}
-                    box(class = "gds-settings-extensions__divider") {}
+                    Separator(style:margin = "24px 0px") {}
                     {fields.thumbnailers_section()}
                 }
             }),
@@ -305,7 +302,6 @@ impl View {
     }
 
     pub fn content(&self) -> AnyView {
-        install_stylesheet(SETTINGS_SHEET, SETTINGS_CSS);
         self.themes.refresh();
         let page = self.page;
         let focus = self.page_focus;
@@ -323,7 +319,6 @@ impl View {
     }
 
     pub fn footer_text(&self) -> AnyView {
-        install_stylesheet(SETTINGS_SHEET, SETTINGS_CSS);
         AnyView::new(view! {
             SettingsFooter(label = Signal::derive_local(|| i18n::text("settings-auto-apply")))
         })
@@ -332,7 +327,6 @@ impl View {
 
 #[component]
 fn SettingsSidebar(view: View, presentation: SidebarPresentation) -> impl IntoView {
-    install_stylesheet(SETTINGS_SHEET, SETTINGS_CSS);
     let frame_sidebar_width = FrameContext::current().and_then(|ctx| ctx.sidebar_width);
     let initial_frame_width = frame_sidebar_width.map(|sig| sig.get_untracked());
     let window = zgui::prelude::try_use_window();

@@ -7,12 +7,11 @@ use crate::{
 use gds::ui::{
     SegmentedControlProps, SegmentedOption, SegmentedSize,
     button::{ButtonProps, ButtonSize, ButtonVariant},
-    field::FieldLabelProps,
+    field::{FieldLabelProps, TextareaFieldProps},
     settings::{SettingActionsProps, SettingDescriptionProps, SettingLabelProps, SettingRowProps},
     spinner::SpinnerProps,
 };
 use zgui::{prelude::*, reactive::UnsyncCallback};
-use zgui_ui::TextareaProps;
 
 #[derive(Clone, Copy)]
 pub(super) struct Diagnostics {
@@ -122,7 +121,7 @@ impl Diagnostics {
                     AnyView::new(view! {
                         column(class = "mail-source-panel") {
                             SettingDescription {{text("mail-diag-preview-help")}}
-                            Textarea(default_value = Some(snapshot), read_only = true, label = text("mail-diag-preview"), class = "mail-source-text")
+                            TextareaField(default_value = Some(snapshot), read_only = true, label = text("mail-diag-preview"), class = "mail-source-text")
                             row(class = "mail-source-tools") {
                                 Button(size = ButtonSize::Sm, variant = ButtonVariant::Ghost, on:click = move |_| self.snapshot.set(None)) {{text("mail-diag-back")}}
                                 Button(size = ButtonSize::Sm, on:click = move |_| save(export.clone())) {{text("mail-diag-export")}}

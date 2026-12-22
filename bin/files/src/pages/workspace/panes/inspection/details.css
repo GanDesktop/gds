@@ -24,24 +24,8 @@
 
 .gds-files-details__empty {
     flex: 1 1 0%;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 20px;
     background: transparent;
     border-left: 1px solid var(--gds-border);
-}
-
-.gds-files-details__empty-icon {
-    width: 28px;
-    height: 28px;
-    color: var(--gds-muted-foreground);
-}
-
-.gds-files-details__empty-text {
-    font-size: var(--gds-text-sm, 14px);
-    color: var(--gds-muted-foreground);
-    text-align: center;
 }
 
 .gds-files-details__content {
@@ -145,30 +129,10 @@
     overflow: hidden;
 }
 
-.gds-files-details__rows {
-    gap: 8px;
-}
-
-.gds-files-details__row {
-    display: flex;
-    flex-direction: row;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-}
-
 .gds-files-details__label {
     font-size: var(--gds-text-xs, 12px);
     color: var(--gds-muted-foreground);
     flex-shrink: 0;
-}
-
-.gds-files-details__value {
-    font-size: var(--gds-text-xs, 12px);
-    color: var(--gds-foreground);
-    text-align: right;
-    min-width: 0;
-    overflow-wrap: anywhere;
 }
 
 .gds-files-details__tags-section {
@@ -190,15 +154,6 @@
     flex-direction: row;
     flex-wrap: wrap;
     gap: 6px;
-}
-
-.gds-files-details__tag-chip {
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: var(--gds-text-xs, 12px);
-    background: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    color: var(--gds-foreground);
 }
 
 .gds-files-properties-root {
@@ -228,8 +183,4 @@
 .gds-files-properties-state {
     flex: 1 1 0%;
     min-height: 220px;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 24px;
 }

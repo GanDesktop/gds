@@ -32,36 +32,17 @@
     max-width: 100%;
 }
 
-.gds-files-columns-folder-badge {
-    display: inline-flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: var(--gds-radius-control, 6px);
-    background: var(--gds-surface);
-    border: 1px solid var(--gds-border);
-    color: var(--gds-foreground);
-    font-size: var(--gds-text-xs, 12px);
-    min-width: 0;
-    max-width: 100%;
-    box-sizing: border-box;
-}
-
-.gds-files-columns-folder-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
-}
-
 .gds-files-columns-scope-group {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+}
+
+.gds-select-field.zui-select.gds-files-columns-scope-select,
+.gds-select-field.zui-select.zui-select--sm.gds-files-columns-scope-select {
+    width: auto;
 }
 
 .gds-files-columns-scope-label {
@@ -137,17 +118,19 @@
     flex-shrink: 0;
 }
 
-.gds-files-column-name {
+.gds-files-column-check.gds-checkbox-row {
     flex: 1 1 0%;
     min-width: 0;
+    align-items: center;
+}
+
+.gds-files-column-check.gds-checkbox-row .gds-checkbox-label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--gds-text-sm, 14px);
-    color: var(--gds-foreground);
 }
 
-.gds-files-column-name--hidden {
+.gds-files-column-check--hidden.gds-checkbox-row .gds-checkbox-label {
     color: var(--gds-muted-foreground);
 }
 

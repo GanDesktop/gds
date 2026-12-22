@@ -12,7 +12,7 @@ use crate::{
 use gds::{
     i18n::text_untracked as text,
     ui::{
-        IconName, IconProps, NavItemProps,
+        AvatarProps, AvatarSize, IconName, IconProps, NavItemProps,
         menu::{AnchoredMenuProps, MenuModel, render_entries},
         sidebar::{
             SideBarContentProps, SideBarHeaderProps, SideBarProps, SideBarSectionContentProps,
@@ -181,9 +181,12 @@ impl Mailbox {
                             }
                         },
                     ) {
-                        box(class = "mail-account-avatar", a11y:hidden = true) {
-                            text {{initial.clone()}}
-                        }
+                        Avatar(
+                            size = AvatarSize::Sm,
+                            fallback = initial.clone(),
+                            class = "mail-account-avatar",
+                            a11y:hidden = true,
+                        ) {}
                         {move || (!collapsed.get()).then(|| view! {
                             column(class = "mail-account-meta") {
                                 text(class = "mail-account-name") {{identity.clone()}}

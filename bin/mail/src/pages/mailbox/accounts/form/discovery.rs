@@ -49,17 +49,24 @@ impl Server {
                             }
                         }
                     );
+                    let select_options: Vec<SelectOption> = options
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let e = &c.endpoint;
+                            SelectOption::new(
+                                i.to_string(),
+                                format!("{}:{} · {}", e.host, e.port, e.security.wire().to_uppercase()),
+                            )
+                        })
+                        .collect();
                     view!{ column(class="mail-discovery-choice") {
-                        Select(value=selected) {
-                            SelectTrigger(label=text("mail-account-candidates"),class="mail-account-select"){SelectValue()}
-                            SelectContent {
-                                {options.iter().enumerate().map(|(i,c)| {
-                                    let e=&c.endpoint;
-                                    let title=format!("{}:{} · {}",e.host,e.port,e.security.wire().to_uppercase());
-                                    view!{SelectItem(value=i.to_string(),text=title.clone()) {{title}}}.into_view()
-                                }).collect::<Vec<_>>()}
-                            }
-                        }
+                        SelectField(
+                            value = selected,
+                            options = select_options,
+                            label = text("mail-account-candidates"),
+                            class = "mail-account-select",
+                        )
                         text(class="mail-accounts-notice") {{move ||sources.get(index.get()).map(|c|gds::t!("mail-account-source",source=c.source.clone())).unwrap_or_default()}}
                     }}
                 })

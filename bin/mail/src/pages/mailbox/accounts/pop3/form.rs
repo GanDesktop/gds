@@ -9,13 +9,10 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use gds::ui::{
+    FormFieldProps, SelectFieldProps, SelectOption,
     button::{ButtonProps, ButtonSize},
-    field::FieldLabelProps,
 };
 use zgui::prelude::*;
-use zgui_ui::{
-    SelectContentProps, SelectItemProps, SelectProps, SelectTriggerProps, SelectValueProps,
-};
 use zgui_ui_primitives::Binding;
 
 pub(super) fn view(m: Manager, previous: Option<Source>) -> AnyView {
@@ -98,18 +95,29 @@ pub(super) fn view(m: Manager, previous: Option<Source>) -> AnyView {
             }
         }
     };
+    let security_label = NodeRef::new();
+    let security_options = vec![
+        SelectOption::new("tls", "TLS"),
+        SelectOption::new("starttls", "STARTTLS"),
+        SelectOption::new("plain-local", text("mail-account-local")),
+    ];
     let body = AnyView::new(view! {column(class="mail-accounts-body"){
         {field("mail-pop-name",name,false)}
         {id.is_none().then(||AnyView::new(view!{column(class="mail-accounts-body"){
             {field("mail-pop-host",host,false)}
             row(class="mail-account-pair"){
-                column(class="mail-account-field mail-account-host"){
-                    FieldLabel(class="mail-account-field-label"){{text("mail-pop-security")}}
-                    Select(value=select){SelectTrigger(class="mail-account-select",label=text("mail-pop-security")){SelectValue()} SelectContent{
-                        SelectItem(value="tls",text="TLS") {{"TLS"}}
-                        SelectItem(value="starttls",text="STARTTLS") {{"STARTTLS"}}
-                        SelectItem(value="plain-local",text=text("mail-account-local")) {{text("mail-account-local")}}
-                    }}
+                FormField(
+                    label = text("mail-pop-security"),
+                    label_ref = security_label,
+                    class = "mail-account-field mail-account-host",
+                ) {
+                    SelectField(
+                        value = select,
+                        options = security_options,
+                        labelled_by = security_label,
+                        label = text("mail-pop-security"),
+                        class = "mail-account-select",
+                    )
                 }
                 box(class="mail-account-port"){{field("mail-pop-port",port,false)}}
             }

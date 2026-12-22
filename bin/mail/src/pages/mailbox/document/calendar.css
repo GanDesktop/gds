@@ -41,14 +41,6 @@
     color: var(--gds-muted-foreground);
     font-size: var(--gds-text-xs, 12px);
 }
-.mail-calendar-badge {
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--gds-border);
-    background: var(--gds-surface-container-low);
-    color: var(--gds-muted-foreground);
-    font-size: var(--gds-text-2xs, 11px);
-}
 .mail-calendar-title {
     font-weight: 600;
     font-size: var(--gds-text-md, 15px);
@@ -61,18 +53,6 @@
     min-width: 0;
     gap: 6px;
     align-items: stretch;
-}
-.mail-calendar-row {
-    width: 100%;
-    min-width: 0;
-    align-items: baseline;
-    gap: 12px;
-}
-.mail-calendar-label {
-    flex: none;
-    width: 4.5em;
-    color: var(--gds-muted-foreground);
-    font-size: var(--gds-text-xs, 12px);
 }
 .mail-calendar-value-stack {
     flex: 1 1 0%;
@@ -127,9 +107,6 @@
 [data-width-tier="micro"] .mail-calendar {
     margin: 6px 12px 8px;
     padding: 12px;
-}
-[data-width-tier="micro"] .mail-calendar-label {
-    width: 4em;
 }
 [data-width-tier="micro"] .mail-calendar-export {
     margin-left: 0;

@@ -2,7 +2,7 @@
 
 use gds::ui::{
     FrameFooterProps, FrameProps, FrameToolbarProps, FrameWorkspaceProps, IconButtonProps,
-    IconName,
+    IconName, SeparatorOrientation, SeparatorProps,
     about::{AboutDialogProps, Application},
     dialog::{ConfirmDialogProps, DialogDecision},
     drag::{self, ExternalFileDrop, FileDropOptions, FileDropTarget},
@@ -203,7 +203,10 @@ pub(in crate::pages::workspace::ui) fn WorkspaceView(page: Page) -> impl IntoVie
                 {button(page, ZoomOut)}
                 text(class = "images-zoom") {{zoom}}
                 {button(page, ZoomIn)}
-                box(class = "images-separator") {}
+                Separator(
+                    orientation = SeparatorOrientation::Vertical,
+                    class = "images-footer-separator",
+                ) {}
                 {button(page, Fit)}
                 {button(page, Actual)}
                 {button(page, Width)}

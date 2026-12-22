@@ -3,12 +3,12 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gds::i18n;
+use gds::ui::CheckboxProps;
+use gds::ui::forms::checkbox::bool_binding;
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
 use zgui::view::{current_host, install_stylesheet};
 use zgui::{include_css, view};
-use zgui_ui::{CheckboxProps, Checked, LabelProps};
-use zgui_ui_primitives::Binding;
 
 use crate::entities::file::directory::{Entry, EntryKind};
 use crate::features::file_operations::{
@@ -355,17 +355,11 @@ impl PermissionEditor {
         let phase_sig = self.0.phase;
         let disabled =
             Signal::derive_local(move || !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false));
-        let checked = Binding::controlled(
-            Signal::derive_local(move || {
-                if (mode_sig.try_get().unwrap_or(0) & mask) != 0 {
-                    Checked::Yes
-                } else {
-                    Checked::No
-                }
-            }),
-            move |next| {
+        let checked = bool_binding(
+            Signal::derive_local(move || (mode_sig.try_get().unwrap_or(0) & mask) != 0),
+            move |next: bool| {
                 let _ = mode_sig.try_update(|bits| {
-                    if matches!(next, Checked::Yes) {
+                    if next {
                         *bits |= mask;
                     } else {
                         *bits &= !mask;
@@ -373,18 +367,12 @@ impl PermissionEditor {
                 });
             },
         );
-        let box_ref = NodeRef::new();
-        let label_ref = NodeRef::new();
         AnyView::new(view! {
-            row(class = "gds-files-permissions-check") {
-                Checkbox(
-                    node_ref = box_ref,
-                    checked = checked,
-                    disabled = disabled,
-                    labelled_by = label_ref,
-                )
-                Label(node_ref = label_ref, control = box_ref) {{i18n::text(label_key)}}
-            }
+            Checkbox(
+                checked = checked,
+                disabled = disabled,
+                label = Signal::derive_local(move || i18n::text(label_key)),
+            )
         })
     }
 
@@ -424,31 +412,19 @@ impl PermissionEditor {
                 let disabled = Signal::derive_local(move || {
                     !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
                 });
-                let checked = Binding::controlled(
-                    Signal::derive_local(move || {
-                        if rec_sig.try_get().unwrap_or(false) {
-                            Checked::Yes
-                        } else {
-                            Checked::No
-                        }
-                    }),
-                    move |next| {
-                        let _ = rec_sig.try_set(matches!(next, Checked::Yes));
+                let checked = bool_binding(
+                    Signal::derive_local(move || rec_sig.try_get().unwrap_or(false)),
+                    move |next: bool| {
+                        let _ = rec_sig.try_set(next);
                     },
                 );
-                let rec_ref = NodeRef::new();
-                let rec_label = NodeRef::new();
                 view! {
                     column(class = "gds-files-permissions-recursive") {
-                        row(class = "gds-files-permissions-check") {
-                            Checkbox(
-                                node_ref = rec_ref,
-                                checked = checked,
-                                disabled = disabled,
-                                labelled_by = rec_label,
-                            )
-                            Label(node_ref = rec_label, control = rec_ref) {{i18n::text("permissions-recursive")}}
-                        }
+                        Checkbox(
+                            checked = checked,
+                            disabled = disabled,
+                            label = Signal::derive_local(|| i18n::text("permissions-recursive")),
+                        ) {}
                         {move || {
                             rec_sig.try_get().unwrap_or(false).then(|| {
                                 view! {

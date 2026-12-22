@@ -121,10 +121,6 @@
     font-size: var(--gds-text-xs, 12px);
     color: var(--gds-muted-foreground);
 }
-.mail-author-initial {
-    font-size: var(--gds-text-sm, 14px);
-    font-weight: 600;
-}
 .mail-sender-proof-trigger {
     color: var(--gds-success);
     font-size: var(--gds-text-xs, 12px);
@@ -193,11 +189,6 @@
 .mail-envelope { width: 100%; min-width: 0; gap: 6px; }
 .mail-envelope-top { width: 100%; min-width: 0; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mail-envelope-meta { margin-left: auto; min-width: 0; flex: none; align-items: center; gap: 6px; }
-.mail-author-mark {
-    display:flex; flex:none; width:32px; height:32px; align-items:center; justify-content:center;
-    border:1px solid var(--gds-border); border-radius:16px;
-    background-color:var(--gds-surface-container-low); color:var(--gds-muted-foreground);
-}
 .mail-author-identity { width:100%; min-width:0; gap:6px; align-items:baseline; flex-wrap:wrap; }
 .mail-author-identity .mail-sender { max-width:100%; }
 .mail-author-address, .mail-recipient-preview { max-width:100%; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
@@ -205,7 +196,7 @@
 .mail-envelope-top .mail-date { flex:none; }
 .mail-reply-address { font-weight:550; }
 .mail-envelope-details .mail-sender-proof { margin-top:3px; }
-.mail-document-tool-divider { flex:none; width:1px; height:16px; margin:0 4px; background-color:var(--gds-border); }
+.mail-document-tool-divider { flex: none; height: 16px; margin: 0 4px; }
 .mail-envelope-details { width: 100%; min-width: 0; padding: 8px 0 0; border-top: 1px solid var(--gds-border); gap: 5px; }
 .mail-envelope-details.mail-hidden { display: none; }
 .mail-envelope-row { width: 100%; min-width: 0; align-items: baseline; gap: 8px; }
@@ -387,7 +378,7 @@
 .mail-attachment-name { font-size: var(--gds-text-sm); font-weight: 500; overflow-wrap: anywhere; }
 .mail-source-panel { width: 100%; min-width: 0; gap: 10px; }
 .mail-source-tools { align-items: center; flex-wrap: wrap; gap: 6px; }
-.mail-source-text { width: 100%; height: min(46vh, 360px); font-family: var(--gds-font-mono); color: var(--gds-foreground); }
+.zui-field.gds-textarea-field.mail-source-text { width: 100%; height: min(46vh, 360px); font-family: var(--gds-font-mono); color: var(--gds-foreground); }
 .mail-page-counter {
     min-width: 48px;
     text-align: center;

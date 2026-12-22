@@ -2,15 +2,17 @@ use super::*;
 use crate::{
     entities::contacts::{Group, Person, email_key, group_key},
     features::contacts::Mailbox as ContactMailbox,
-    shared::clipboard,
     widgets::field::LabeledInputProps,
 };
 use gds::{
     i18n, t_untracked,
     ui::{
-        IconButtonProps, IconName, IconProps,
+        AvatarProps, AvatarSize, BannerTone, CardProps, CheckboxProps, CopyButtonProps,
+        EmptyStateProps, FormFieldProps, IconButtonProps, IconName, IconProps, InlineBannerProps,
+        TagProps, TagSize,
         button::{ButtonProps, ButtonSize, ButtonVariant},
-        field::{FieldLabelProps, InputFieldProps, TextareaFieldProps},
+        checkbox::bool_binding,
+        field::{InputFieldProps, TextareaFieldProps},
         page::{ContentPageProps, PageContentProps, PageNoticeProps},
         settings::{SettingsCategoryProps, SettingsNavigationProps},
         sidebar::SidebarPresentation,
@@ -280,14 +282,17 @@ impl Contacts {
                         activate_on_key(ev, || self.select_item(key_id.clone()));
                     },
                 ) {
-                    box(class = "mail-contact-avatar", a11y:hidden = true) {
-                        text {{initial}}
-                    }
+                    Avatar(
+                        size = AvatarSize::Md,
+                        fallback = initial,
+                        class = "mail-contact-avatar",
+                        a11y:hidden = true,
+                    )
                     column(class = "mail-contact-row-body") {
                         row(class = "mail-contact-row-head") {
                             text(class = "mail-contact-row-name") {{name}}
                             {(extra > 0).then(|| view! {
-                                text(class = "mail-contact-pill") {{format!("+{extra}")}}
+                                Tag(pill = true, size = TagSize::Xs, outline = true, tabular = true) {{format!("+{extra}")}}
                             }.into_view())}
                         }
                         {(!primary_email.is_empty()).then(|| view! {
@@ -333,7 +338,11 @@ impl Contacts {
                         activate_on_key(ev, || self.select_item(key_id.clone()));
                     },
                 ) {
-                    box(class = "mail-contact-avatar", a11y:hidden = true) {
+                    Avatar(
+                        size = AvatarSize::Md,
+                        class = "mail-contact-avatar",
+                        a11y:hidden = true,
+                    ) {
                         Icon(name = IconName::Users, size = 16.0) {}
                     }
                     column(class = "mail-contact-row-body") {
@@ -418,10 +427,12 @@ impl Contacts {
                     row(class = "mail-contact-address-row") {
                         text(class = "mail-contact-address-value") {{email}}
                         row(class = "mail-contact-address-actions") {
-                            IconButton(
-                                icon = IconName::Copy,
-                                label = text("mail-contacts-copy"),
-                                on:click = move |_| clipboard::copy(copy_val.clone(), mail.status),
+                            CopyButton(
+                                value = copy_val,
+                                tooltip = text("mail-contacts-copy"),
+                                size = ButtonSize::Icon,
+                                on_copied = UnsyncCallback::new(move |_| mail.status.set(text("mail-copied"))),
+                                on_error = UnsyncCallback::new(move |()| mail.status.set(text("mail-clipboard-error"))),
                             )
                             IconButton(
                                 icon = IconName::Send,
@@ -452,7 +463,7 @@ impl Contacts {
                 })
                 .collect();
             AnyView::new(view! {
-                column(class = "mail-contact-card") {
+                Card(class = "mail-contact-card") {
                     text(class = "mail-contact-card-title") {{text("mail-contacts-groups-section")}}
                     row(class = "mail-contact-chips") {{chips}}
                 }
@@ -460,11 +471,14 @@ impl Contacts {
         });
 
         AnyView::new(view! {
-            column(class = "mail-contact-hero") {
+            Card(class = "mail-contact-hero") {
                 row(class = "mail-contact-hero-top") {
-                    box(class = "mail-contact-avatar-lg", a11y:hidden = true) {
-                        text {{initial}}
-                    }
+                    Avatar(
+                        size = AvatarSize::Lg,
+                        fallback = initial,
+                        class = "mail-contact-avatar-lg",
+                        a11y:hidden = true,
+                    )
                     column(class = "mail-contact-hero-meta") {
                         text(class = "mail-contact-hero-name", a11y:role = Role::Heading) {{name}}
                         text(class = "mail-contact-hero-sub") {{subtitle}}
@@ -509,9 +523,11 @@ impl Contacts {
                     let prompt = delete_prompt.clone();
                     let id = del_id.clone();
                     view! {
-                        row(class = "mail-contact-delete-bar") {
-                            text(class = "mail-contact-delete-text") {{prompt}}
-                            row(class = "mail-contacts-controls") {
+                        InlineBanner(
+                            tone = BannerTone::Error,
+                            compact = true,
+                            summary = prompt,
+                            actions = AnyView::new(view! {
                                 Button(
                                     size = ButtonSize::Sm,
                                     variant = ButtonVariant::Destructive,
@@ -523,12 +539,12 @@ impl Contacts {
                                     variant = ButtonVariant::Ghost,
                                     on:click = move |_| self.removing.set(false),
                                 ) {{text("mail-file-cancel")}}
-                            }
-                        }
+                            }),
+                        )
                     }.into_view()
                 })}
             }
-            column(class = "mail-contact-card") {
+            Card(class = "mail-contact-card") {
                 text(class = "mail-contact-card-title") {{text("mail-contacts-email-section")}}
                 column(class = "mail-contact-card-list") {{address_rows}}
             }
@@ -588,17 +604,22 @@ impl Contacts {
                     let copy_val = member.email.clone();
                     AnyView::new(view! {
                         row(class = "mail-contact-address-row") {
-                            box(class = "mail-contact-avatar-sm", a11y:hidden = true) {
-                                text {{initial}}
-                            }
+                            Avatar(
+                                size = AvatarSize::Sm,
+                                fallback = initial,
+                                class = "mail-contact-avatar-sm",
+                                a11y:hidden = true,
+                            )
                             column(class = "mail-contact-row-body") {
                                 text(class = "mail-contact-row-name") {{display_name}}
                                 text(class = "mail-contact-row-sub") {{email}}
                             }
-                            IconButton(
-                                icon = IconName::Copy,
-                                label = text("mail-contacts-copy"),
-                                on:click = move |_| clipboard::copy(copy_val.clone(), mail.status),
+                            CopyButton(
+                                value = copy_val,
+                                tooltip = text("mail-contacts-copy"),
+                                size = ButtonSize::Icon,
+                                on_copied = UnsyncCallback::new(move |_| mail.status.set(text("mail-copied"))),
+                                on_error = UnsyncCallback::new(move |()| mail.status.set(text("mail-clipboard-error"))),
                             )
                         }
                     })
@@ -607,9 +628,13 @@ impl Contacts {
         };
 
         AnyView::new(view! {
-            column(class = "mail-contact-hero") {
+            Card(class = "mail-contact-hero") {
                 row(class = "mail-contact-hero-top") {
-                    box(class = "mail-contact-avatar-lg", a11y:hidden = true) {
+                    Avatar(
+                        size = AvatarSize::Lg,
+                        class = "mail-contact-avatar-lg",
+                        a11y:hidden = true,
+                    ) {
                         Icon(name = IconName::Users, size = 24.0) {}
                     }
                     column(class = "mail-contact-hero-meta") {
@@ -650,9 +675,11 @@ impl Contacts {
                     let prompt = delete_prompt.clone();
                     let id = del_id.clone();
                     view! {
-                        row(class = "mail-contact-delete-bar") {
-                            text(class = "mail-contact-delete-text") {{prompt}}
-                            row(class = "mail-contacts-controls") {
+                        InlineBanner(
+                            tone = BannerTone::Error,
+                            compact = true,
+                            summary = prompt,
+                            actions = AnyView::new(view! {
                                 Button(
                                     size = ButtonSize::Sm,
                                     variant = ButtonVariant::Destructive,
@@ -664,12 +691,12 @@ impl Contacts {
                                     variant = ButtonVariant::Ghost,
                                     on:click = move |_| self.removing.set(false),
                                 ) {{text("mail-file-cancel")}}
-                            }
-                        }
+                            }),
+                        )
                     }.into_view()
                 })}
             }
-            column(class = "mail-contact-card") {
+            Card(class = "mail-contact-card") {
                 text(class = "mail-contact-card-title") {{text("mail-contacts-members-section")}}
                 column(class = "mail-contact-card-list") {{member_rows}}
             }
@@ -731,9 +758,12 @@ impl Contacts {
                                 let hide_key = email_key(&email_str);
                                 AnyView::new(view! {
                                     row(class = "mail-contact-address-row") {
-                                        box(class = "mail-contact-avatar-sm", a11y:hidden = true) {
-                                            text {{initial}}
-                                        }
+                                        Avatar(
+                                            size = AvatarSize::Sm,
+                                            fallback = initial,
+                                            class = "mail-contact-avatar-sm",
+                                            a11y:hidden = true,
+                                        )
                                         text(class = "mail-contact-address-value") {{email_str}}
                                         row(class = "mail-contact-address-actions") {
                                             IconButton(
@@ -769,7 +799,7 @@ impl Contacts {
                             rows.push(self.more());
                         }
                         AnyView::new(view! {
-                            column(class = "mail-contact-card") {
+                            Card(class = "mail-contact-card") {
                                 column(class = "mail-contact-card-list") {{rows}}
                             }
                         })
@@ -834,15 +864,22 @@ impl Contacts {
                                 let initial = avatar_initial(&display);
                                 let icon_badge = if *is_group {
                                     AnyView::new(view! {
-                                        box(class = "mail-contact-avatar-sm", a11y:hidden = true) {
+                                        Avatar(
+                                            size = AvatarSize::Sm,
+                                            class = "mail-contact-avatar-sm",
+                                            a11y:hidden = true,
+                                        ) {
                                             Icon(name = IconName::Users, size = 14.0) {}
                                         }
                                     })
                                 } else {
                                     AnyView::new(view! {
-                                        box(class = "mail-contact-avatar-sm", a11y:hidden = true) {
-                                            text {{initial}}
-                                        }
+                                        Avatar(
+                                            size = AvatarSize::Sm,
+                                            fallback = initial,
+                                            class = "mail-contact-avatar-sm",
+                                            a11y:hidden = true,
+                                        )
                                     })
                                 };
                                 AnyView::new(view! {
@@ -870,7 +907,7 @@ impl Contacts {
                             rows.push(self.more());
                         }
                         AnyView::new(view! {
-                            column(class = "mail-contact-card") {
+                            Card(class = "mail-contact-card") {
                                 column(class = "mail-contact-card-list") {{rows}}
                             }
                         })
@@ -897,13 +934,12 @@ impl Contacts {
         action: Option<AnyView>,
     ) -> AnyView {
         AnyView::new(view! {
-            column(class = "mail-contacts-empty") {
-                box(class = "mail-contacts-empty-icon", a11y:hidden = true) {
-                    Icon(name = icon, size = 22.0) {}
-                }
-                text(class = "mail-contacts-empty-text") {{message}}
-                {action}
-            }
+            EmptyState(
+                icon = icon,
+                icon_size = 22.0,
+                description = message,
+                action = action,
+            )
         })
     }
 
@@ -921,10 +957,12 @@ impl Contacts {
         let emails_label = NodeRef::new();
         let details = if person {
             AnyView::new(view! {
-                column(class = "mail-contact-field-group") {
-                    FieldLabel(node_ref = emails_label, on:click = move |_| emails.focus()) {
-                        {text("mail-contacts-emails")}
-                    }
+                FormField(
+                    label = text("mail-contacts-emails"),
+                    label_ref = emails_label,
+                    for_control = emails,
+                    class = "mail-contact-field-group",
+                ) {
                     TextareaField(
                         node_ref = emails,
                         labelled_by = emails_label,
@@ -938,7 +976,7 @@ impl Contacts {
             self.member_picker()
         };
         AnyView::new(view! {
-            column(class = "mail-contact-card mail-contact-editor-card") {
+            Card(class = "mail-contact-card mail-contact-editor-card") {
                 row(class = "mail-contact-editor-head") {
                     text(class = "mail-contact-editor-title", a11y:role = Role::Heading) {{title}}
                 }
@@ -977,9 +1015,11 @@ impl Contacts {
                 {move || self.removing.get().then(|| {
                     let prompt = t_untracked!("mail-contacts-delete-prompt", name = self.name.get());
                     view! {
-                        row(class = "mail-contact-delete-bar") {
-                            text(class = "mail-contact-delete-text") {{prompt}}
-                            row(class = "mail-contacts-controls") {
+                        InlineBanner(
+                            tone = BannerTone::Error,
+                            compact = true,
+                            summary = prompt,
+                            actions = AnyView::new(view! {
                                 Button(
                                     size = ButtonSize::Sm,
                                     variant = ButtonVariant::Destructive,
@@ -991,8 +1031,8 @@ impl Contacts {
                                     variant = ButtonVariant::Ghost,
                                     on:click = move |_| self.removing.set(false),
                                 ) {{text("mail-file-cancel")}}
-                            }
-                        }
+                            }),
+                        )
                     }.into_view()
                 })}
             }
@@ -1034,53 +1074,31 @@ impl Contacts {
                                         rows.push(self.more());
                                         return rows;
                                     }
-                                    let id = a.id.clone();
-                                    let check_id = id.clone();
-                                    let icon_id = id.clone();
-                                    let key_id = id.clone();
+                                    let read_id = a.id.clone();
+                                    let write_id = a.id.clone();
                                     let name = p.name.clone();
                                     let email = a.email.clone();
-                                    let a11y_label = format!("{name} <{email}>");
-                                    let toggle = move |target: &str| {
+                                    let checked = Signal::derive_local(move || {
+                                        self.members.with(|m| m.contains(&read_id))
+                                    });
+                                    let check_binding = bool_binding(checked, move |on| {
                                         self.members.update(|items| {
-                                            if let Some(i) = items.iter().position(|v| v == target) {
-                                                items.remove(i);
+                                            if on {
+                                                if !items.contains(&write_id) {
+                                                    items.push(write_id.clone());
+                                                }
                                             } else {
-                                                items.push(target.to_owned());
+                                                items.retain(|v| v != &write_id);
                                             }
                                         });
-                                    };
+                                    });
                                     rows.push(AnyView::new(view! {
-                                        control(
+                                        Checkbox(
+                                            checked = check_binding,
+                                            label = name,
+                                            description = email,
                                             class = "mail-contact-member-row",
-                                            tabindex = Focus::Sequential,
-                                            a11y:role = Role::CheckBox,
-                                            a11y:label = a11y_label,
-                                            on:click = move |_| toggle(&id),
-                                            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                                activate_on_key(ev, || toggle(&key_id));
-                                            },
-                                        ) {
-                                            box(
-                                                class = "mail-row-checkbox",
-                                                attr:data-checked = move || {
-                                                    self.members
-                                                        .with(|m| m.contains(&check_id))
-                                                        .then(|| String::from("true"))
-                                                },
-                                                a11y:hidden = true,
-                                            ) {
-                                                {move || {
-                                                    self.members
-                                                        .with(|m| m.contains(&icon_id))
-                                                        .then(|| view! { Icon(name = IconName::Check, size = 11.0) {} }.into_view())
-                                                }}
-                                            }
-                                            column(class = "mail-contact-row-body") {
-                                                text(class = "mail-contact-row-name") {{name}}
-                                                text(class = "mail-contact-row-sub") {{email}}
-                                            }
-                                        }
+                                        )
                                     }));
                                 }
                             }

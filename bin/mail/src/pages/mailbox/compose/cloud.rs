@@ -6,9 +6,10 @@ use crate::{
 use anyhow::{Context, Result};
 use ashpd::desktop::{ResponseError, file_chooser::SelectedFiles};
 use gds::ui::{
+    FormFieldProps,
     button::{ButtonProps, ButtonSize, ButtonVariant},
     dialog::{DialogSize, DialogTitleProps, ModalDialogProps},
-    field::InputFieldProps,
+    field::{InputFieldProps, PasswordFieldProps},
 };
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -326,8 +327,33 @@ fn field(key: &'static str, value: RwSignal<String, LocalStorage>, secure: bool)
     let b = Binding::controlled(Signal::derive_local(move || value.get()), move |v| {
         value.set(v)
     });
+    let input = NodeRef::new();
+    let label_ref = NodeRef::new();
     let label = text(key);
-    AnyView::new(
-        view! {column(class="mail-org-dialog-content"){text{{label.clone()}} InputField(compact=true,label=label,value=b,secure=Signal::stored_local(secure))}},
-    )
+    AnyView::new(view! {
+        FormField(label = label.clone(), label_ref = label_ref, for_control = input) {
+            {if secure {
+                AnyView::new(view! {
+                    PasswordField(
+                        node_ref = input,
+                        labelled_by = label_ref,
+                        label = label,
+                        value = b,
+                        leading_icon = None,
+                        compact = true,
+                    )
+                })
+            } else {
+                AnyView::new(view! {
+                    InputField(
+                        node_ref = input,
+                        labelled_by = label_ref,
+                        label = label,
+                        value = b,
+                        compact = true,
+                    )
+                })
+            }}
+        }
+    })
 }
