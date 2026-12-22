@@ -16,6 +16,7 @@
 | **浏览与视图** | 列表与网格视图（`Ctrl+G`）、按目录记住视图/排序/列宽偏好、当前目录实时筛选（`Ctrl+F`）、流式子目录递归搜索（`Ctrl+Shift+F`，筛选栏内 `Folder`/`FolderTree` 图标+计数连续作用域切换、路径压缩紧凑目录树、单节点与一键全部折叠/展开、`Enter` 定位首个命中、`Ctrl+A` 仅选命中项、「所在文件夹中显示」与单次 `Esc` 恢复原目录），以及不打断选中项和滚动位置的目录实时监听。 |
 | **导航与页签** | 侧边栏纵向页签、固定页签顺序持久化、按页签独立的前进/后退历史（`Alt+Left` / `Alt+Right`）、可编辑面包屑与地址栏（`Ctrl+L`）、快速访问、收藏夹与最近位置。 |
 | **文件操作** | 本地与远程复制、剪切、粘贴（剪切项淡化与剪刀角标、`Esc` 取消剪切、底部剪贴板状态浮层）、撤销/重做、重命名（`F2`）、新建文件夹（`Ctrl+Shift+N`）、复制文件路径（`Ctrl+Shift+C`）、统一交互式粘贴冲突弹窗（跳过 / 保留两者 / 替换 / 合并 / 应用到全部，不静默覆盖）、FreeDesktop 回收站 1.0 及永久删除二次确认（`Shift+Delete`）。 |
+| **归档与压缩** | 内置虚拟归档浏览（`archive://`），支持 `.zip`（含老版 GB18030/GBK 文件名兼容）、`.tar` / `.tar.{gz,bz2,xz,zst}`、`.7z` 以及单文件 `.gz`/`.bz2`/`.xz`/`.zst` 视图，提供面包屑导航、压缩后大小列、详情侧栏、宿主文件监听、遵循 XDG 默认打开方式分流、加密 ZIP/7z 解锁弹窗、单文件与嵌套包只读预览、带交互式冲突弹窗（替换 / 合并 / 重命名 / 跳过 / 应用到全部）的智能「解压到此处」/「解压到…」/「提取选中项」、归档内 `Ctrl+C` 复制后粘贴到本地自动解压，以及「压缩…」打包创建（ZIP64、`.tar.zst`/`.tar.xz` 有限多线程压缩、AES-256 ZIP/7z，内置 Zip Slip、符号链接链、膨胀比防炸弹与磁盘空间预检）。 |
 | **预览与元信息** | 可折叠详情面板（`Ctrl+P`），内置图片（含 SVG/SVGZ）、音频（标签与封面）与文本头预览，并支持 `bwrap` 沙盒外部 `.thumbnailer`（视频、PDF、Office、EPUB、字体、HEIF/AVIF/JXL），复用标准 `~/.cache/thumbnails/` 缩略图缓存。 |
 | **键盘操作** | 侧边栏、页签、内容列表、搜索目录树、菜单与弹窗全流程键盘可达，支持键入首字母快速定位（typeahead）、内置快捷键参考页（`F1`）与 `Alt` 助记键。 |
 | **内置终端** | 窗口底部内置终端面板（``Ctrl+` `` 或 `F4`），自动跟随当前目录，支持自定义 Shell 与字体。 |
@@ -84,7 +85,7 @@ gds-files --pick-directory "$HOME/Documents"
 | 规范 | 支持情况 | 说明 |
 | --- | --- | --- |
 | **XDG Base Directory 与 User Dirs（`user-dirs.dirs`）** | 支持 | 遵循标准 XDG 配置/状态/缓存目录；实时监听同步 `user-dirs.dirs` 快速访问项，并支持 `XDG_TEMPLATES_DIR`。 |
-| **Shared MIME-Info（`mime.cache` v1.2）** | 支持 | 读取二进制 `mime.cache` 并支持纯文本回退、XML 命名空间细化、`application/x-zerosize` 与 `<glob-deleteall/>`。 |
+| **Shared MIME-Info（`mime.cache` v1.2）与 MIME Apps 1.0.1** | 支持 | 读取二进制 `mime.cache` 并支持纯文本回退、XML 命名空间细化、`application/x-zerosize`、`<glob-deleteall/>`，以及按 `mimeapps.list` 解析归档默认打开方式。 |
 | **FreeDesktop Trash 1.0** | 支持 | 支持主回收站与分卷 `.Trash-$uid` / `.Trash/$uid`、`directorysizes` 以及回收站实时监听。 |
 | **Thumbnail Managing Standard** | 支持 | 遵循 `~/.cache/thumbnails/`（`x-large` 及 `large`/`normal` 回退）、外部 `.thumbnailer`、只读 `.sh_thumbnails/` 与变更级联失效。 |
 | **Icon Theme 0.13 与 Icon Naming** | 支持 | 纯 Rust 系统图标主题解析（`index.theme`、`Inherits=`、`*-symbolic.svg`），默认内置 Lucide 图标。 |
@@ -101,7 +102,7 @@ gds-files --pick-directory "$HOME/Documents"
 
 | 范围 | 当前状态 |
 | --- | --- |
-| **压缩包** | `.zip`、`.7z`、`.tar`、`.tar.gz` 交由外部归档管理器打开，暂未内置压缩包内浏览与解压。 |
+| **压缩包** | 已内置 ZIP、TAR（`gz`/`bz2`/`xz`/`zst`）、7z 与单文件压缩流的虚拟浏览、只读预览、交互式提取与压缩创建；暂不支持 RAR、包内原地编辑与拖拽提取。 |
 | **批量重命名** | 暂不支持多文件批量重命名（`F2` 为单文件重命名）。 |
 | **远程 SFTP / SMB** | 支持浏览、复制与移动；暂不支持远程拖拽传输、SMB 服务器根共享枚举与 `~/.ssh/config` `ProxyJump`。 |
 | **移动卷挂载** | 依赖会话中运行的 UDisks2 与 polkit 认证代理。 |

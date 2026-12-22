@@ -10,12 +10,13 @@
   <description>
     <p>
       GDS Files is a native Wayland file manager and desktop file picker for Linux desktops. It
-      supports local directories, streaming recursive subfolder search with a compact folder tree,
-      removable volumes, Trash, Recent files, SFTP and SMB browsing and remote transfers,
-      QuickJS-NG context-menu plugins and scripts, document previews, tags, and embedded terminals.
+      supports local directories, inline archive browsing/extraction/creation, streaming recursive
+      subfolder search with a compact folder tree, removable volumes, Trash, Recent files, SFTP and
+      SMB browsing and remote transfers, QuickJS-NG context-menu plugins and scripts, document
+      previews, tags, and embedded terminals.
     </p>
     <p xml:lang="zh-CN">
-      GDS 文件是一款面向 Linux 桌面的原生 Wayland 文件管理器与系统文件选择器，支持本地目录、带紧凑目录树的流式子目录递归搜索、可移动设备、回收站、最近使用的文件、SFTP/SMB 浏览与远程复制移动、QuickJS-NG 右键插件与脚本、文件预览、标签与内嵌终端。
+      GDS 文件是一款面向 Linux 桌面的原生 Wayland 文件管理器与系统文件选择器，支持本地目录、内置压缩包虚拟浏览与解压/压缩、带紧凑目录树的流式子目录递归搜索、可移动设备、回收站、最近使用的文件、SFTP/SMB 浏览与远程复制移动、QuickJS-NG 右键插件与脚本、文件预览、标签与内嵌终端。
     </p>
   </description>
   <launchable type="desktop-id">io.github.GanDesktop.GdsFiles.desktop</launchable>

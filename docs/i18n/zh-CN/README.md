@@ -15,7 +15,7 @@ GDS 是一套围绕统一视觉语言、主题引擎与 `zgui` 界面层构建�
 
 [![GDS Files 文件管理器](../../../bin/files/docs/assets/file-browsing.gif)](../../../bin/files/docs/i18n/zh-CN/README.md)
 
-原生文件管理器与系统文件选择器，提供列表/网格视图、纵向页签、流式子目录递归搜索（路径压缩紧凑目录树）、详情预览、内置终端、UDisks2 卷管理、SFTP/SMB 远程浏览与复制移动、QuickJS-NG 插件与脚本，以及全键盘操作。
+原生文件管理器与系统文件选择器，提供列表/网格视图、纵向页签、流式子目录递归搜索（路径压缩紧凑目录树）、内置压缩包虚拟浏览与解压/压缩、详情预览、内置终端、UDisks2 卷管理、SFTP/SMB 远程浏览与复制移动、QuickJS-NG 插件与脚本，以及全键盘操作。
 
 [查看功能介绍 →](../../../bin/files/docs/i18n/zh-CN/README.md) · [插件与脚本 →](../../apps/files/i18n/zh-CN/plugins-js.md) · [安装与调试 →](install.md)
 

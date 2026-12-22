@@ -16,6 +16,7 @@ Native file manager and desktop file picker built with `zgui`.
 | **Browsing & views** | List and grid views (`Ctrl+G`), per-folder saved view/sort/column settings, instant current-folder filtering (`Ctrl+F`), streaming recursive subfolder search (`Ctrl+Shift+F`, with `Folder`/`FolderTree` continuous scope switching, path-compressed compact folder tree, per-folder & expand/collapse-all folding, `Enter` jump to first match, match-only `Ctrl+A`, **Show in containing folder**, and single-`Esc` restore), and shared live directory watching that preserves selection and scroll position. |
 | **Navigation & tabs** | Vertical tab list, pinned tabs persisted across launches, per-tab back/forward history (`Alt+Left` / `Alt+Right`), editable breadcrumb/address bar (`Ctrl+L`), quick access, favorites, and recent locations. |
 | **File operations** | Local & remote copy, cut, and paste (with dimmed cut items, scissors badges, `Esc` cut cancel, and footer clipboard popover), undo/redo, rename (`F2`), new folder (`Ctrl+Shift+N`), copy paths (`Ctrl+Shift+C`), unified interactive conflict prompts (`Skip`, `Rename` / `Keep both`, `Replace`, `Merge`, `Apply to all` — never silently overwrites), FreeDesktop Trash 1.0 + permanent delete confirmation (`Shift+Delete`). |
+| **Archives** | Inline virtual archive browsing (`archive://`) across `.zip` (with GB18030/GBK filename fallback), `.tar` / `.tar.{gz,bz2,xz,zst}`, `.7z`, and single-file `.gz`/`.bz2`/`.xz`/`.zst` streams, with breadcrumbs, compressed-size column, details sidebar, host-file watching, XDG default-handler routing, encrypted ZIP/7z unlock prompts, read-only single-file & nested-archive previews, smart **Extract Here** / **Extract To…** / **Extract Selected…** with interactive conflict prompts (`Replace`, `Merge`, `Rename`, `Skip`, `Apply to all`), `Ctrl+C` → local `Ctrl+V` paste-extract, and **Compress…** creation (ZIP64, bounded multithreaded `.tar.zst`/`.tar.xz`, AES-256 ZIP/7z, plus Zip Slip, symlink-chain, ratio-bomb, and free-space guards). |
 | **Preview & inspection** | Toggleable details pane (`Ctrl+P`) with in-process image (including SVG/SVGZ), audio (tags & cover art), and text header previews, plus sandboxed external `.thumbnailer` providers (video, PDF, Office, EPUB, fonts, HEIF/AVIF/JXL) and standard `~/.cache/thumbnails/` caching. |
 | **Keyboard navigation** | Full keyboard traversal across sidebar, tabs, content view, search trees, menus, and dialogs, with typeahead filename matching, built-in shortcut reference (`F1`), and `Alt` mnemonics. |
 | **Built-in terminal** | Window-owned bottom terminal dock (``Ctrl+` `` or `F4`) tracking the active directory, with configurable shell and font. |
@@ -84,7 +85,7 @@ Confirming writes JSON to stdout and exits; canceling outputs no selection. Run 
 | Specification | Status | Notes |
 | --- | --- | --- |
 | **XDG Base Directory & User Dirs (`user-dirs.dirs`)** | Supported | Standard XDG config/state/cache paths; live-synced `user-dirs.dirs` Quick Access and `XDG_TEMPLATES_DIR`. |
-| **Shared MIME-Info (`mime.cache` v1.2)** | Supported | Binary `mime.cache` + plain-text fallback, XML namespace refinement, `application/x-zerosize`, and `<glob-deleteall/>`. |
+| **Shared MIME-Info (`mime.cache` v1.2) & MIME Apps 1.0.1** | Supported | Binary `mime.cache` + plain-text fallback, XML namespace refinement, `application/x-zerosize`, `<glob-deleteall/>`, and `mimeapps.list` default-application resolution for archive opening. |
 | **FreeDesktop Trash 1.0** | Supported | Home and per-volume `.Trash-$uid` / `.Trash/$uid`, `directorysizes`, and live trash watching. |
 | **Thumbnail Managing Standard** | Supported | Standard `~/.cache/thumbnails/` (`x-large` + `large`/`normal` fallback), external `.thumbnailer` providers, read-only `.sh_thumbnails/`, cascade invalidation. |
 | **Icon Theme 0.13 & Icon Naming** | Supported | Pure-Rust system icon theme lookup (`index.theme`, `Inherits=`, `*-symbolic.svg`) alongside built-in Lucide default. |
@@ -101,7 +102,7 @@ Confirming writes JSON to stdout and exits; canceling outputs no selection. Run 
 
 | Area | Current status |
 | --- | --- |
-| **Archives** | `.zip`, `.7z`, `.tar`, and `.tar.gz` open in external archive managers; inline archive browsing and extraction are not built in yet. |
+| **Archives** | Built-in virtual browsing, read-only preview, interactive extraction, and creation cover ZIP, TAR (`gz`/`bz2`/`xz`/`zst`), 7z, and single-file compressed streams; RAR, in-place archive editing, and drag-out extraction are not built in yet. |
 | **Batch rename** | Multi-file batch rename is not built in yet (`F2` renames one item at a time). |
 | **Remote SFTP / SMB** | Browsing, copying, and moving work; remote drag-and-drop transfers, SMB server-root share listing, and `~/.ssh/config` `ProxyJump` are not implemented yet. |
 | **Removable volumes** | Requires UDisks2 and a polkit agent running in the session. |
