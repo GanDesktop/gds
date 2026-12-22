@@ -1,6 +1,11 @@
 //! Format-specific extraction loops for ZIP, TAR, 7z, and single-file streams.
 
-use std::{fs::File, io::BufReader, path::Path};
+use std::{
+    fs::File,
+    io::BufReader,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use tokio_util::sync::CancellationToken;
@@ -8,6 +13,7 @@ use zip::ZipArchive;
 
 use super::{
     ExtractState,
+    conflict::IncomingMeta,
     safety::{read_symlink_target, write_single_stream},
 };
 use crate::service::archive::{
@@ -20,7 +26,7 @@ use crate::service::archive::{
 
 pub(super) fn extract_all_zip(
     archive_path: &Path,
-    state: &mut ExtractState<'_>,
+    state: &mut ExtractState<'_, '_>,
 ) -> Result<(), Error> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(file)).map_err(zip_reader::map_zip_error)?;
@@ -28,6 +34,7 @@ pub(super) fn extract_all_zip(
         state.entries_total = archive.len();
     }
     let mut total_bytes = 0u64;
+    let mut matched_total = 0usize;
     for idx in 0..archive.len() {
         if state.cancel.is_cancelled() {
             state.report.cancelled = true;
@@ -37,13 +44,17 @@ pub(super) fn extract_all_zip(
             .by_index_data(idx)
             .map_err(zip_reader::map_zip_error)?;
         let decoded = zip_reader::decode_entry_name(&header);
-        if state.map_target(&decoded)?.is_some() && !header.is_dir() && !header.is_symlink() {
-            total_bytes = total_bytes.saturating_add(header.size());
+        if state.map_target(&decoded)?.is_some() {
+            matched_total += 1;
+            if !header.is_dir() && !header.is_symlink() {
+                total_bytes = total_bytes.saturating_add(header.size());
+            }
         }
     }
     state.bytes_total = Some(total_bytes);
     state.check_destination_space()?;
 
+    let mut matched_seen = 0usize;
     for idx in 0..archive.len() {
         if state.cancel.is_cancelled() {
             state.report.cancelled = true;
@@ -53,17 +64,32 @@ pub(super) fn extract_all_zip(
             .by_index_data(idx)
             .map_err(zip_reader::map_zip_error)?;
         let decoded = zip_reader::decode_entry_name(&header);
-        let Some((inner, target)) = state.map_target(&decoded)? else {
+        let Some((inner, rel)) = state.map_target(&decoded)? else {
             continue;
         };
+        matched_seen += 1;
+        state.remaining_entries = matched_total.saturating_sub(matched_seen);
         let is_dir = header.is_dir();
         let is_symlink = header.is_symlink();
         let is_encrypted = header.encrypted();
         let unix_mode = header.unix_mode();
+        let meta = IncomingMeta {
+            size: (!is_dir).then_some(header.size()),
+            modified: header
+                .last_modified()
+                .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
+                .map(|p| SystemTime::from(p.assume_utc())),
+        };
         drop(header);
 
+        if state.is_skipped_entry(&rel) {
+            state.skip_entry(inner);
+            continue;
+        }
         if is_dir {
-            state.write_dir(inner, target)?;
+            if !state.write_dir(inner, rel, meta)? {
+                return Ok(());
+            }
             continue;
         }
         if is_encrypted && state.options.password.is_none() {
@@ -78,8 +104,10 @@ pub(super) fn extract_all_zip(
         )?;
         if is_symlink {
             let link_target = read_symlink_target(&mut entry)?;
-            state.write_symlink(inner, target, &link_target)?;
-        } else if !state.write_file(inner, target, &mut entry, unix_mode)? {
+            if !state.write_symlink(inner, rel, meta, &link_target)? {
+                return Ok(());
+            }
+        } else if !state.write_file(inner, rel, meta, &mut entry, unix_mode)? {
             return Ok(());
         }
     }
@@ -146,7 +174,7 @@ fn open_zip_entry<'a>(
 pub(super) fn extract_all_tar(
     archive_path: &Path,
     format: ArchiveFormat,
-    state: &mut ExtractState<'_>,
+    state: &mut ExtractState<'_, '_>,
 ) -> Result<(), Error> {
     let reader = tar::open_tar_reader(archive_path, format)?;
     let mut archive = ::tar::Archive::new(reader);
@@ -165,13 +193,29 @@ pub(super) fn extract_all_tar(
             .map_err(|err| Error::InvalidArchive(err.to_string()))?
             .to_string_lossy()
             .into_owned();
-        let Some((inner, target)) = state.map_target(&raw_path)? else {
+        let Some((inner, rel)) = state.map_target(&raw_path)? else {
             continue;
         };
+        state.remaining_entries = 0;
         let entry_type = entry.header().entry_type();
         let unix_mode = entry.header().mode().ok();
+        let is_regular = matches!(
+            entry_type,
+            ::tar::EntryType::Regular | ::tar::EntryType::Continuous | ::tar::EntryType::GNUSparse
+        );
+        let meta = IncomingMeta {
+            size: is_regular.then(|| entry.header().size().ok()).flatten(),
+            modified: entry
+                .header()
+                .mtime()
+                .ok()
+                .filter(|&secs| secs > 0)
+                .and_then(|secs| UNIX_EPOCH.checked_add(Duration::from_secs(secs))),
+        };
         if entry_type == ::tar::EntryType::Directory {
-            state.write_dir(inner, target)?;
+            if !state.write_dir(inner, rel, meta)? {
+                return Ok(());
+            }
         } else if entry_type == ::tar::EntryType::Symlink {
             let Some(link_name) = entry
                 .link_name()
@@ -180,12 +224,10 @@ pub(super) fn extract_all_tar(
                 continue;
             };
             let link_str = link_name.to_string_lossy().into_owned();
-            state.write_symlink(inner, target, &link_str)?;
-        } else if matches!(
-            entry_type,
-            ::tar::EntryType::Regular | ::tar::EntryType::Continuous | ::tar::EntryType::GNUSparse
-        ) && !state.write_file(inner, target, &mut entry, unix_mode)?
-        {
+            if !state.write_symlink(inner, rel, meta, &link_str)? {
+                return Ok(());
+            }
+        } else if is_regular && !state.write_file(inner, rel, meta, &mut entry, unix_mode)? {
             return Ok(());
         }
     }
@@ -236,7 +278,7 @@ pub(super) fn extract_single_tar(
 
 pub(super) fn extract_all_sevenz(
     archive_path: &Path,
-    state: &mut ExtractState<'_>,
+    state: &mut ExtractState<'_, '_>,
 ) -> Result<(), Error> {
     let file = File::open(archive_path)?;
     let has_password = state
@@ -255,21 +297,26 @@ pub(super) fn extract_all_sevenz(
         state.entries_total = reader.archive().files.len();
     }
     let mut total_bytes = 0u64;
+    let mut matched_total = 0usize;
     for entry in &reader.archive().files {
         if state.cancel.is_cancelled() {
             state.report.cancelled = true;
             return Ok(());
         }
-        if entry.is_anti_item || entry.is_directory {
+        if entry.is_anti_item {
             continue;
         }
         if state.map_target(&entry.name)?.is_some() {
-            total_bytes = total_bytes.saturating_add(entry.size);
+            matched_total += 1;
+            if !entry.is_directory {
+                total_bytes = total_bytes.saturating_add(entry.size);
+            }
         }
     }
     state.bytes_total = Some(total_bytes);
     state.check_destination_space()?;
 
+    let mut matched_seen = 0usize;
     let mut callback_error: Option<Error> = None;
     let res = reader.for_each_entries_with_decision(|entry, data| {
         if state.cancel.is_cancelled() {
@@ -287,15 +334,27 @@ pub(super) fn extract_all_sevenz(
                 return Ok(EntryDecision::Stop);
             }
         };
-        let (inner, target) = mapped;
+        matched_seen += 1;
+        state.remaining_entries = matched_total.saturating_sub(matched_seen);
+        let (inner, rel) = mapped;
+        let meta = IncomingMeta {
+            size: (!entry.is_directory).then_some(entry.size),
+            modified: entry
+                .has_last_modified_date
+                .then(|| nt_time_to_system_time(entry.last_modified_date().into()))
+                .flatten(),
+        };
         if entry.is_directory {
-            if let Err(err) = state.write_dir(inner, target) {
-                callback_error = Some(err);
-                return Ok(EntryDecision::Stop);
+            match state.write_dir(inner, rel, meta) {
+                Ok(true) => return Ok(EntryDecision::Continue),
+                Ok(false) => return Ok(EntryDecision::Stop),
+                Err(err) => {
+                    callback_error = Some(err);
+                    return Ok(EntryDecision::Stop);
+                }
             }
-            return Ok(EntryDecision::Continue);
         }
-        match state.write_file(inner, target, data, None) {
+        match state.write_file(inner, rel, meta, data, None) {
             Ok(true) => Ok(EntryDecision::Continue),
             Ok(false) => Ok(EntryDecision::Stop),
             Err(err) => {
@@ -374,7 +433,7 @@ pub(super) fn extract_single_sevenz(
 pub(super) fn extract_all_single(
     archive_path: &Path,
     format: ArchiveFormat,
-    state: &mut ExtractState<'_>,
+    state: &mut ExtractState<'_, '_>,
 ) -> Result<(), Error> {
     let index = single::index(
         archive_path,
@@ -388,14 +447,33 @@ pub(super) fn extract_all_single(
     if state.filter.is_none() {
         state.entries_total = 1;
     }
-    let Some((inner, target)) = state.map_target(entry.inner_path.as_str())? else {
+    let Some((inner, rel)) = state.map_target(entry.inner_path.as_str())? else {
         return Ok(());
     };
+    state.remaining_entries = 0;
     state.bytes_total = entry.size;
     state.check_destination_space()?;
+    let meta = IncomingMeta {
+        size: entry.size,
+        modified: entry.modified,
+    };
     let mut reader = single::open_single_reader(archive_path, format)?;
-    let _ = state.write_file(inner, target, &mut reader, None)?;
+    let _ = state.write_file(inner, rel, meta, &mut reader, None)?;
     Ok(())
+}
+
+fn nt_time_to_system_time(ticks: u64) -> Option<SystemTime> {
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    const NT_TO_UNIX_EPOCH_SECS: u64 = 11_644_473_600;
+    let secs = ticks / TICKS_PER_SEC;
+    let nanos = u32::try_from((ticks % TICKS_PER_SEC) * 100).ok()?;
+    if secs >= NT_TO_UNIX_EPOCH_SECS {
+        UNIX_EPOCH.checked_add(Duration::new(secs - NT_TO_UNIX_EPOCH_SECS, nanos))
+    } else {
+        UNIX_EPOCH
+            .checked_sub(Duration::new(NT_TO_UNIX_EPOCH_SECS - secs, 0))
+            .and_then(|t| t.checked_add(Duration::from_nanos(u64::from(nanos))))
+    }
 }
 
 pub(super) fn extract_single_stream(

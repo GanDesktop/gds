@@ -20,10 +20,12 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zip::{AesMode, ZipWriter, write::SimpleFileOptions};
 
+use super::super::paste::{ConflictAction, ConflictKind, ConflictResolution};
 use super::{
-    CreateOutcome, CreateRequest, ExtractDestination, ExtractOutcome, ExtractRequest, ExtractScope,
-    archive_stem, default_archive_name, plan_extract_here, run_create, run_extract,
-    unique_archive_destination, unique_child_path,
+    ArchiveConflictPrompt, CreateOutcome, CreateRequest, ExtractDestination, ExtractOutcome,
+    ExtractRequest, ExtractScope, archive_stem, default_archive_name, plan_extract_here,
+    run_create, run_extract, run_extract_interactive, unique_archive_destination,
+    unique_child_path,
 };
 
 fn no_cancel() -> CancellationToken {
@@ -794,4 +796,232 @@ fn request_debug_redacts_passwords_and_nested_self_dest_creates_no_dir() {
         .unwrap();
     supervisor.shutdown();
     assert!(!nested_inside.exists());
+}
+
+#[test]
+fn run_extract_interactive_applies_batch_policies_metadata_and_tar_streaming() {
+    let tmp = tempdir().unwrap();
+    let supervisor = Supervisor::new(false).unwrap();
+    let scope = supervisor.scope();
+    let cache = ArchiveCache::default();
+
+    let zip_path = tmp.path().join("batch.zip");
+    write_zip(
+        &zip_path,
+        &[
+            ("d1/", b""),
+            ("d1/f.txt", b"d1-new"),
+            ("d2/", b""),
+            ("d2/f.txt", b"d2-new"),
+            ("r1.txt", b"new-r1"),
+            ("r2.txt", b"new-r2"),
+            ("s1.tar.gz", b"new-s1"),
+            ("s2.tar.gz", b"new-s2"),
+        ],
+        None,
+    );
+
+    let dest = tmp.path().join("dest");
+    fs::create_dir_all(dest.join("d1")).unwrap();
+    fs::create_dir_all(dest.join("d2")).unwrap();
+    fs::write(dest.join("d1/f.txt"), b"d1-old").unwrap();
+    fs::write(dest.join("d2/f.txt"), b"d2-old").unwrap();
+    fs::write(dest.join("r1.txt"), b"old-r1").unwrap();
+    fs::write(dest.join("r2.txt"), b"old-r2").unwrap();
+    fs::write(dest.join("s1.tar.gz"), b"old-s1").unwrap();
+    fs::write(dest.join("s2.tar.gz"), b"old-s2").unwrap();
+
+    supervisor
+        .block_on(async {
+            // 1. Apply-to-all Merge on dirs + Apply-to-all Replace on files.
+            let (conflict_tx, mut conflict_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (prog_tx, _prog_rx) = progress_channel();
+            let driver = scope.spawn_named("test conflict driver", async move {
+                let mut seen = Vec::new();
+                while let Some(ArchiveConflictPrompt { conflict, reply }) = conflict_rx.recv().await
+                {
+                    let name = conflict.task.target_name.to_string_lossy().into_owned();
+                    seen.push((conflict.kind, name.clone(), conflict.relative_dir.clone()));
+                    let resolution = match (conflict.kind, name.as_str()) {
+                        (ConflictKind::DirectoryIntoDirectory, "d1") => ConflictResolution {
+                            action: ConflictAction::Merge,
+                            apply_to_all: true,
+                        },
+                        (ConflictKind::FileIntoFile, "f.txt") => {
+                            assert_eq!(conflict.source.size, Some(6));
+                            assert!(conflict.has_more_conflicts_possible);
+                            assert!(conflict.occupied_names.contains(OsStr::new("f.txt")));
+                            ConflictResolution {
+                                action: ConflictAction::Replace,
+                                apply_to_all: true,
+                            }
+                        }
+                        (ConflictKind::FileIntoFile, "s1.tar.gz") => {
+                            assert_eq!(conflict.suggestion, OsStr::new("s1 (2).tar.gz"));
+                            ConflictResolution {
+                                action: ConflictAction::Rename(conflict.suggestion),
+                                apply_to_all: true,
+                            }
+                        }
+                        other => panic!("unexpected conflict prompt: {other:?}"),
+                    };
+                    let _ = reply.send(Some(resolution));
+                }
+                seen
+            });
+            let outcome = run_extract_interactive(
+                scope.clone(),
+                cache.clone(),
+                ExtractRequest {
+                    archive_path: zip_path.clone(),
+                    scope: ExtractScope::All,
+                    destination: ExtractDestination::Directory(dest.clone()),
+                    password: None,
+                    conflict: ConflictPolicy::Fail,
+                },
+                no_cancel(),
+                prog_tx,
+                Some(conflict_tx),
+            )
+            .await;
+            let seen = driver.await.unwrap();
+            assert!(matches!(outcome, ExtractOutcome::Completed(_)));
+            // Only d1, d1/f.txt prompt! d2 auto-merges, and d2/f.txt, r1, r2 auto-replace!
+            assert_eq!(
+                seen,
+                vec![
+                    (ConflictKind::DirectoryIntoDirectory, "d1".to_owned(), None),
+                    (
+                        ConflictKind::FileIntoFile,
+                        "f.txt".to_owned(),
+                        Some(PathBuf::from("d1"))
+                    ),
+                ]
+            );
+            assert_eq!(fs::read(dest.join("d1/f.txt")).unwrap(), b"d1-new");
+            assert_eq!(fs::read(dest.join("d2/f.txt")).unwrap(), b"d2-new");
+            assert_eq!(fs::read(dest.join("r1.txt")).unwrap(), b"new-r1");
+            assert_eq!(fs::read(dest.join("r2.txt")).unwrap(), b"new-r2");
+
+            // 2. Apply-to-all AutoRename on compound .tar.gz + Apply-to-all Skip on dirs.
+            let dest2 = tmp.path().join("dest2");
+            fs::create_dir_all(dest2.join("d1")).unwrap();
+            fs::create_dir_all(dest2.join("d2")).unwrap();
+            fs::write(dest2.join("r1.txt"), b"old-r1").unwrap();
+            fs::write(dest2.join("r2.txt"), b"old-r2").unwrap();
+            fs::write(dest2.join("s1.tar.gz"), b"old-s1").unwrap();
+            fs::write(dest2.join("s2.tar.gz"), b"old-s2").unwrap();
+
+            let (conflict_tx, mut conflict_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (prog_tx, _prog_rx) = progress_channel();
+            let driver = scope.spawn_named("test skip+autorename driver", async move {
+                let mut seen = Vec::new();
+                while let Some(ArchiveConflictPrompt { conflict, reply }) = conflict_rx.recv().await
+                {
+                    let name = conflict.task.target_name.to_string_lossy().into_owned();
+                    seen.push((conflict.kind, name.clone()));
+                    let resolution = match conflict.kind {
+                        ConflictKind::DirectoryIntoDirectory => ConflictResolution {
+                            action: ConflictAction::Skip,
+                            apply_to_all: true,
+                        },
+                        ConflictKind::FileIntoFile => ConflictResolution {
+                            action: ConflictAction::Rename(conflict.suggestion),
+                            apply_to_all: true,
+                        },
+                        other => panic!("unexpected kind: {other:?}"),
+                    };
+                    let _ = reply.send(Some(resolution));
+                }
+                seen
+            });
+            let outcome = run_extract_interactive(
+                scope.clone(),
+                cache.clone(),
+                ExtractRequest {
+                    archive_path: zip_path.clone(),
+                    scope: ExtractScope::All,
+                    destination: ExtractDestination::Directory(dest2.clone()),
+                    password: None,
+                    conflict: ConflictPolicy::Fail,
+                },
+                no_cancel(),
+                prog_tx,
+                Some(conflict_tx),
+            )
+            .await;
+            let seen = driver.await.unwrap();
+            assert!(matches!(outcome, ExtractOutcome::Completed(_)));
+            assert_eq!(
+                seen,
+                vec![
+                    (ConflictKind::DirectoryIntoDirectory, "d1".to_owned()),
+                    (ConflictKind::FileIntoFile, "r1.txt".to_owned()),
+                ]
+            );
+            assert!(!dest2.join("d1/f.txt").exists());
+            assert!(!dest2.join("d2/f.txt").exists());
+            assert_eq!(fs::read(dest2.join("r1.txt")).unwrap(), b"old-r1");
+            assert_eq!(fs::read(dest2.join("r1 (1).txt")).unwrap(), b"new-r1");
+            assert_eq!(fs::read(dest2.join("r2 (1).txt")).unwrap(), b"new-r2");
+            assert_eq!(fs::read(dest2.join("s1 (1).tar.gz")).unwrap(), b"new-s1");
+            assert_eq!(fs::read(dest2.join("s2 (1).tar.gz")).unwrap(), b"new-s2");
+
+            // 3. Streaming .tar.gz sets `has_more_conflicts_possible == true`, and None aborts cleanly.
+            let tar_src = tmp.path().join("only.txt");
+            fs::write(&tar_src, b"tar-new").unwrap();
+            let tar_gz = tmp.path().join("stream.tar.gz");
+            let (prog_tx, _prog_rx) = progress_channel();
+            assert!(matches!(
+                run_create(
+                    scope.clone(),
+                    CreateRequest {
+                        sources: vec![tar_src],
+                        destination: tar_gz.clone(),
+                        options: CreateOptions {
+                            format: WriteFormat::TarGz,
+                            level: CompressionLevel::Fast,
+                            password: None,
+                            encrypt_filenames: false,
+                        },
+                    },
+                    no_cancel(),
+                    prog_tx,
+                )
+                .await,
+                CreateOutcome::Completed(_)
+            ));
+            let tar_dest = tmp.path().join("tar-dest");
+            fs::create_dir_all(&tar_dest).unwrap();
+            fs::write(tar_dest.join("only.txt"), b"tar-old").unwrap();
+
+            let (conflict_tx, mut conflict_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (prog_tx, _prog_rx) = progress_channel();
+            let driver = scope.spawn_named("test tar abort driver", async move {
+                let prompt: ArchiveConflictPrompt =
+                    conflict_rx.recv().await.expect("tar conflict prompt");
+                assert!(prompt.conflict.has_more_conflicts_possible);
+                let _ = prompt.reply.send(None);
+            });
+            let outcome = run_extract_interactive(
+                scope,
+                cache,
+                ExtractRequest {
+                    archive_path: tar_gz,
+                    scope: ExtractScope::All,
+                    destination: ExtractDestination::Directory(tar_dest.clone()),
+                    password: None,
+                    conflict: ConflictPolicy::Overwrite,
+                },
+                no_cancel(),
+                prog_tx,
+                Some(conflict_tx),
+            )
+            .await;
+            driver.await.unwrap();
+            assert_eq!(outcome, ExtractOutcome::Cancelled);
+            assert_eq!(fs::read(tar_dest.join("only.txt")).unwrap(), b"tar-old");
+        })
+        .unwrap();
+    supervisor.shutdown();
 }

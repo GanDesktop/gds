@@ -22,8 +22,9 @@ pub use cache::ArchiveCache;
 pub use create::{CreateOptions, CreateReport, create_archive};
 pub use error::Error;
 pub use extract::{
-    ConflictPolicy, ExtractOptions, ExtractReport, Progress, extract_all, extract_entries,
-    extract_single_to_file,
+    ConflictPolicy, ExtractConflict, ExtractConflictDecision, ExtractConflictKind, ExtractOptions,
+    ExtractReport, Progress, extract_all, extract_all_with_conflicts, extract_entries,
+    extract_entries_with_conflicts, extract_single_to_file,
 };
 pub use format::{
     ArchiveFormat, CompressionLevel, WriteFormat, detect_format, detect_format_from_name,

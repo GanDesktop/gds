@@ -1442,3 +1442,432 @@ fn crc32_ieee(data: &[u8]) -> u32 {
     }
     !crc
 }
+
+#[test]
+fn interactive_file_conflicts_cover_overwrite_skip_custom_rename_auto_rename_and_abort() {
+    let tmp = tempdir().unwrap();
+
+    // Build a multi-entry TAR with explicit mtime so metadata forwarding is verified end-to-end.
+    let tar_path = tmp.path().join("meta.tar");
+    let expected_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_123_456);
+    {
+        let f = File::create(&tar_path).unwrap();
+        let mut builder = ::tar::Builder::new(f);
+        for (name, data) in [
+            ("a.txt", b"new-a".as_slice()),
+            ("b.txt", b"new-b".as_slice()),
+            ("c.txt", b"new-c".as_slice()),
+            ("d.txt", b"new-d".as_slice()),
+            ("e.txt", b"new-e".as_slice()),
+        ] {
+            let mut hdr = ::tar::Header::new_gnu();
+            hdr.set_entry_type(::tar::EntryType::Regular);
+            hdr.set_size(data.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_mtime(1_700_123_456);
+            hdr.set_cksum();
+            builder
+                .append_data(&mut hdr, name, Cursor::new(data))
+                .unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    let dest = tmp.path().join("file-dest");
+    fs::create_dir_all(&dest).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "c-taken.txt", "d.txt", "e.txt"] {
+        fs::write(dest.join(name), format!("old-{name}")).unwrap();
+    }
+
+    let mut seen = Vec::new();
+    let mut c_attempts = 0usize;
+    let report = extract_all_with_conflicts(
+        &tar_path,
+        &dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |conflict| {
+            assert_eq!(conflict.kind, ExtractConflictKind::FileIntoFile);
+            assert!(!conflict.incoming_is_dir);
+            assert_eq!(conflict.incoming_size, Some(5));
+            assert_eq!(conflict.incoming_modified, Some(expected_mtime));
+            let target_leaf = conflict
+                .target_path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            seen.push((conflict.inner_path.as_str().to_owned(), target_leaf));
+            match conflict.inner_path.as_str() {
+                "a.txt" => ExtractConflictDecision::Overwrite,
+                "b.txt" => ExtractConflictDecision::Skip,
+                "c.txt" => {
+                    c_attempts += 1;
+                    if c_attempts == 1 {
+                        // Collides on disk -> engine must re-prompt at `c-taken.txt`.
+                        ExtractConflictDecision::Rename(std::ffi::OsString::from("c-taken.txt"))
+                    } else {
+                        ExtractConflictDecision::Rename(std::ffi::OsString::from("c-custom.txt"))
+                    }
+                }
+                "d.txt" => ExtractConflictDecision::AutoRename,
+                "e.txt" => ExtractConflictDecision::Abort,
+                other => panic!("unexpected conflict: {other}"),
+            }
+        },
+    )
+    .unwrap();
+
+    assert!(report.cancelled);
+    assert_eq!(c_attempts, 2);
+    assert_eq!(
+        seen,
+        vec![
+            ("a.txt".to_owned(), "a.txt".to_owned()),
+            ("b.txt".to_owned(), "b.txt".to_owned()),
+            ("c.txt".to_owned(), "c.txt".to_owned()),
+            ("c.txt".to_owned(), "c-taken.txt".to_owned()),
+            ("d.txt".to_owned(), "d.txt".to_owned()),
+            ("e.txt".to_owned(), "e.txt".to_owned()),
+        ]
+    );
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new-a");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"old-b.txt");
+    assert_eq!(fs::read(dest.join("c.txt")).unwrap(), b"old-c.txt");
+    assert_eq!(
+        fs::read(dest.join("c-taken.txt")).unwrap(),
+        b"old-c-taken.txt"
+    );
+    assert_eq!(fs::read(dest.join("c-custom.txt")).unwrap(), b"new-c");
+    assert_eq!(fs::read(dest.join("d.txt")).unwrap(), b"old-d.txt");
+    assert_eq!(fs::read(dest.join("d (1).txt")).unwrap(), b"new-d");
+    assert_eq!(fs::read(dest.join("e.txt")).unwrap(), b"old-e.txt");
+    assert_eq!(report.skipped, vec![ArchivePath::parse("b.txt").unwrap()]);
+
+    // Verify ZIP incoming metadata and remaining_entries counter.
+    let zip_path = tmp.path().join("meta.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.start_file("first.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"1234567").unwrap();
+        w.start_file("second.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"ab").unwrap();
+        w.finish().unwrap();
+    }
+    let zip_dest = tmp.path().join("zip-meta-dest");
+    fs::create_dir_all(&zip_dest).unwrap();
+    fs::write(zip_dest.join("first.txt"), b"old").unwrap();
+    let mut zip_prompts = Vec::new();
+    extract_all_with_conflicts(
+        &zip_path,
+        &zip_dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |c| {
+            zip_prompts.push((
+                c.inner_path.as_str().to_owned(),
+                c.incoming_size,
+                c.remaining_entries,
+            ));
+            ExtractConflictDecision::Skip
+        },
+    )
+    .unwrap();
+    assert_eq!(zip_prompts, vec![("first.txt".to_owned(), Some(7), 1)]);
+}
+
+#[test]
+fn interactive_dir_conflicts_cover_merge_rename_skip_and_implicit_parents() {
+    let tmp = tempdir().unwrap();
+
+    // 1. Explicit dirs: Merge (with nested file conflict), Rename (remapping children), Skip (no child prompts).
+    let zip_path = tmp.path().join("dirs.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.add_directory("merge_dir/", SimpleFileOptions::default())
+            .unwrap();
+        w.start_file("merge_dir/clash.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"new-clash").unwrap();
+        w.start_file("merge_dir/added.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"added").unwrap();
+        w.add_directory("rename_dir/", SimpleFileOptions::default())
+            .unwrap();
+        w.add_directory("rename_dir/sub/", SimpleFileOptions::default())
+            .unwrap();
+        w.start_file("rename_dir/sub/deep.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"deep-payload").unwrap();
+        w.add_directory("skip_dir/", SimpleFileOptions::default())
+            .unwrap();
+        w.start_file("skip_dir/child.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"never-written").unwrap();
+        w.finish().unwrap();
+    }
+    let dest = tmp.path().join("dir-dest");
+    fs::create_dir_all(dest.join("merge_dir")).unwrap();
+    fs::write(dest.join("merge_dir/clash.txt"), b"old-clash").unwrap();
+    fs::write(dest.join("merge_dir/keep.txt"), b"keep").unwrap();
+    fs::create_dir_all(dest.join("rename_dir")).unwrap();
+    fs::write(dest.join("rename_dir/existing.txt"), b"orig").unwrap();
+    fs::create_dir_all(dest.join("skip_dir")).unwrap();
+
+    let mut prompted = Vec::new();
+    let report = extract_all_with_conflicts(
+        &zip_path,
+        &dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |c| {
+            prompted.push((c.inner_path.as_str().to_owned(), c.kind));
+            match c.inner_path.as_str() {
+                "merge_dir" => ExtractConflictDecision::Merge,
+                "merge_dir/clash.txt" => ExtractConflictDecision::Overwrite,
+                "rename_dir" => {
+                    ExtractConflictDecision::Rename(std::ffi::OsString::from("rename_dir_v2"))
+                }
+                "skip_dir" => ExtractConflictDecision::Skip,
+                other => panic!("unexpected prompt: {other}"),
+            }
+        },
+    )
+    .unwrap();
+
+    assert!(!report.cancelled);
+    assert_eq!(
+        prompted,
+        vec![
+            (
+                "merge_dir".to_owned(),
+                ExtractConflictKind::DirectoryIntoDirectory
+            ),
+            (
+                "merge_dir/clash.txt".to_owned(),
+                ExtractConflictKind::FileIntoFile
+            ),
+            (
+                "rename_dir".to_owned(),
+                ExtractConflictKind::DirectoryIntoDirectory
+            ),
+            (
+                "skip_dir".to_owned(),
+                ExtractConflictKind::DirectoryIntoDirectory
+            ),
+        ]
+    );
+    assert_eq!(
+        fs::read(dest.join("merge_dir/clash.txt")).unwrap(),
+        b"new-clash"
+    );
+    assert_eq!(
+        fs::read(dest.join("merge_dir/added.txt")).unwrap(),
+        b"added"
+    );
+    assert_eq!(fs::read(dest.join("merge_dir/keep.txt")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(dest.join("rename_dir/existing.txt")).unwrap(),
+        b"orig"
+    );
+    assert_eq!(
+        fs::read(dest.join("rename_dir_v2/sub/deep.txt")).unwrap(),
+        b"deep-payload"
+    );
+    assert!(!dest.join("skip_dir/child.txt").exists());
+    assert_eq!(
+        report.skipped,
+        vec![
+            ArchivePath::parse("skip_dir").unwrap(),
+            ArchivePath::parse("skip_dir/child.txt").unwrap(),
+        ]
+    );
+
+    // 2. Implicit parent directory (archive contains only `implicit/a.txt` and `implicit/b.txt`).
+    let implicit_zip = tmp.path().join("implicit.zip");
+    {
+        let f = File::create(&implicit_zip).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.start_file("implicit/a.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"ia").unwrap();
+        w.start_file("implicit/b.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"ib").unwrap();
+        w.finish().unwrap();
+    }
+    let imp_dest = tmp.path().join("implicit-dest");
+    fs::create_dir_all(imp_dest.join("implicit")).unwrap();
+    let mut imp_prompts = Vec::new();
+    extract_all_with_conflicts(
+        &implicit_zip,
+        &imp_dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |c| {
+            imp_prompts.push((c.inner_path.as_str().to_owned(), c.kind, c.incoming_is_dir));
+            ExtractConflictDecision::Rename(std::ffi::OsString::from("implicit_copy"))
+        },
+    )
+    .unwrap();
+    // Prompted only ONCE for the implicit parent directory; both children follow it!
+    assert_eq!(
+        imp_prompts,
+        vec![(
+            "implicit".to_owned(),
+            ExtractConflictKind::DirectoryIntoDirectory,
+            true
+        )]
+    );
+    assert_eq!(
+        fs::read(imp_dest.join("implicit_copy/a.txt")).unwrap(),
+        b"ia"
+    );
+    assert_eq!(
+        fs::read(imp_dest.join("implicit_copy/b.txt")).unwrap(),
+        b"ib"
+    );
+
+    // 3. Implicit parent directory NOT pre-existing must not re-prompt for sibling files.
+    let fresh_dest = tmp.path().join("fresh-dest");
+    fs::create_dir_all(&fresh_dest).unwrap();
+    let mut fresh_prompts = 0usize;
+    extract_all_with_conflicts(
+        &implicit_zip,
+        &fresh_dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |_| {
+            fresh_prompts += 1;
+            ExtractConflictDecision::Abort
+        },
+    )
+    .unwrap();
+    assert_eq!(fresh_prompts, 0);
+    assert_eq!(fs::read(fresh_dest.join("implicit/a.txt")).unwrap(), b"ia");
+    assert_eq!(fs::read(fresh_dest.join("implicit/b.txt")).unwrap(), b"ib");
+}
+
+#[test]
+fn interactive_type_mismatch_symlink_guard_and_unsafe_rename_rejection() {
+    let tmp = tempdir().unwrap();
+
+    // 1. File-over-dir and dir-over-file TypeMismatch.
+    let zip_path = tmp.path().join("mismatch.zip");
+    {
+        let f = File::create(&zip_path).unwrap();
+        let mut w = ZipWriter::new(f);
+        w.start_file("as_dir", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"file-body").unwrap();
+        w.start_file("as_file/inside.txt", SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b"dir-child").unwrap();
+        w.finish().unwrap();
+    }
+    let dest = tmp.path().join("mismatch-dest");
+    fs::create_dir_all(dest.join("as_dir")).unwrap();
+    fs::write(dest.join("as_file"), b"existing-file").unwrap();
+
+    let mut prompts = Vec::new();
+    extract_all_with_conflicts(
+        &zip_path,
+        &dest,
+        &ExtractOptions::default(),
+        &no_cancel(),
+        None,
+        &mut |c| {
+            prompts.push((c.inner_path.as_str().to_owned(), c.kind, c.incoming_is_dir));
+            match c.inner_path.as_str() {
+                "as_dir" => {
+                    ExtractConflictDecision::Rename(std::ffi::OsString::from("as_dir_file"))
+                }
+                "as_file" => ExtractConflictDecision::AutoRename,
+                other => panic!("unexpected mismatch prompt: {other}"),
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        prompts,
+        vec![
+            (
+                "as_dir".to_owned(),
+                ExtractConflictKind::TypeMismatch,
+                false
+            ),
+            (
+                "as_file".to_owned(),
+                ExtractConflictKind::TypeMismatch,
+                true
+            ),
+        ]
+    );
+    assert!(dest.join("as_dir").is_dir());
+    assert_eq!(fs::read(dest.join("as_dir_file")).unwrap(), b"file-body");
+    assert_eq!(fs::read(dest.join("as_file")).unwrap(), b"existing-file");
+    assert_eq!(
+        fs::read(dest.join("as_file (1)/inside.txt")).unwrap(),
+        b"dir-child"
+    );
+
+    // 2. Existing symlink directory triggers TypeMismatch and is never traversed.
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let sym_dest = tmp.path().join("sym-dest");
+        fs::create_dir_all(&sym_dest).unwrap();
+        std::os::unix::fs::symlink(&outside, sym_dest.join("as_file")).unwrap();
+
+        let mut sym_kind = None;
+        let report = extract_entries_with_conflicts(
+            &zip_path,
+            &[ArchivePath::parse("as_file/inside.txt").unwrap()],
+            &sym_dest,
+            &ExtractOptions::default(),
+            &no_cancel(),
+            None,
+            &mut |c| {
+                sym_kind = Some((c.kind, c.incoming_is_dir));
+                ExtractConflictDecision::Skip
+            },
+        )
+        .unwrap();
+        assert_eq!(sym_kind, Some((ExtractConflictKind::TypeMismatch, true)));
+        assert!(!outside.join("inside.txt").exists());
+        assert_eq!(
+            report.skipped,
+            vec![ArchivePath::parse("as_file/inside.txt").unwrap()]
+        );
+    }
+
+    // 3. Unsafe rename leaf names are strictly rejected.
+    for bad in ["../evil", "a/b", "a\\b", "..", ".", ""] {
+        let bad_dest = tmp.path().join("bad-dest");
+        fs::create_dir_all(&bad_dest).unwrap();
+        fs::write(bad_dest.join("as_dir"), b"existing").unwrap();
+        let err = extract_entries_with_conflicts(
+            &zip_path,
+            &[ArchivePath::parse("as_dir").unwrap()],
+            &bad_dest,
+            &ExtractOptions::default(),
+            &no_cancel(),
+            None,
+            &mut |_| ExtractConflictDecision::Rename(std::ffi::OsString::from(bad)),
+        );
+        assert!(
+            matches!(err, Err(Error::PathTraversal(_))),
+            "expected PathTraversal for bad rename {bad:?}, got {err:?}"
+        );
+    }
+}

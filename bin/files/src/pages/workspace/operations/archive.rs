@@ -1,16 +1,18 @@
 //! Archive extraction, paste-extract from `archive://` URIs, and Phase 2 archive creation.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsStr,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gds::i18n as gds_i18n;
 use gds::service::archive::{
     ArchiveAddress, ArchivePath, ConflictPolicy, CreateOptions, Progress, WriteFormat,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use zgui::reactive::spawn_local;
 
 use super::super::{
@@ -24,10 +26,13 @@ use super::{lifecycle::Lifecycle, remote::RemoteOps};
 use crate::{
     entities::file::ui::EntryPresentation,
     features::{
-        file_operations::archive::{
-            CreateOutcome, CreateRequest, ExtractDestination, ExtractOutcome, ExtractRequest,
-            ExtractScope, default_archive_name, run_create, run_extract,
-            unique_archive_destination,
+        file_operations::{
+            archive::{
+                ArchiveConflictPrompt, CreateOutcome, CreateRequest, ExtractDestination,
+                ExtractOutcome, ExtractRequest, ExtractScope, default_archive_name, run_create,
+                run_extract_interactive, unique_archive_destination,
+            },
+            transfer,
         },
         pick_files,
     },
@@ -318,11 +323,90 @@ impl ArchiveOps<'_> {
         self.0
             .set_background_task_detail(&task_key, Some(archive_name));
 
+        let (conflict_tx, mut conflict_rx) = mpsc::unbounded_channel();
+        let active_conflict_id: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+        {
+            let cancel_conflict_id = Rc::clone(&active_conflict_id);
+            let cancel_weak = self.0.downgrade();
+            lease.set_on_cancel(Some(Rc::new(move || {
+                if let Some(id) = cancel_conflict_id.take()
+                    && let Some(ctx) = cancel_weak.upgrade()
+                {
+                    let _ = ctx.cancel_conflict_prompt(id);
+                }
+            })));
+        }
+
         let weak = self.0.downgrade();
         let current_for_retry = current.clone();
         self.0.services().owner.with(|| {
             drop(spawn_local(async move {
-                let outcome = run_extract(scope, cache, current, cancel, updates_tx).await;
+                let mut extract_fut = std::pin::pin!(run_extract_interactive(
+                    scope,
+                    cache,
+                    current,
+                    cancel.clone(),
+                    updates_tx,
+                    Some(conflict_tx),
+                ));
+                let outcome = loop {
+                    enum Step {
+                        Done(ExtractOutcome),
+                        Prompt(Option<ArchiveConflictPrompt>),
+                    }
+                    let step = tokio::select! {
+                        res = &mut extract_fut => Step::Done(res),
+                        prompt = conflict_rx.recv() => Step::Prompt(prompt),
+                    };
+                    match step {
+                        Step::Done(outcome) => break outcome,
+                        Step::Prompt(None) => break extract_fut.await,
+                        Step::Prompt(Some(prompt)) => {
+                            if cancel.is_cancelled() {
+                                drop(prompt.reply);
+                                continue;
+                            }
+                            let Some(ctx) = weak.upgrade() else {
+                                drop(prompt.reply);
+                                continue;
+                            };
+                            let reply_slot = Rc::new(RefCell::new(Some(prompt.reply)));
+                            let reply_resolve = Rc::clone(&reply_slot);
+                            let reply_cancel = Rc::clone(&reply_slot);
+                            let id_on_resolve = Rc::clone(&active_conflict_id);
+                            let id_on_cancel = Rc::clone(&active_conflict_id);
+                            let conflict_id = ctx.conflict_prompt(
+                                transfer::Mode::Copy,
+                                prompt.conflict,
+                                move |resolution| {
+                                    id_on_resolve.set(None);
+                                    let tx = reply_resolve.borrow_mut().take();
+                                    if let Some(tx) = tx {
+                                        let _ = tx.try_send(Some(resolution));
+                                    }
+                                },
+                                move || {
+                                    id_on_cancel.set(None);
+                                    let tx = reply_cancel.borrow_mut().take();
+                                    if let Some(tx) = tx {
+                                        let _ = tx.try_send(None);
+                                    }
+                                },
+                            );
+                            active_conflict_id.set(Some(conflict_id));
+                            if cancel.is_cancelled() {
+                                active_conflict_id.set(None);
+                                let _ = ctx.cancel_conflict_prompt(conflict_id);
+                            }
+                        }
+                    }
+                };
+                if let Some(id) = active_conflict_id.take()
+                    && let Some(ctx) = weak.upgrade()
+                {
+                    let _ = ctx.cancel_conflict_prompt(id);
+                }
+                lease.set_on_cancel(None);
                 lease.finish();
                 let Some(ctx) = weak.upgrade() else {
                     return;

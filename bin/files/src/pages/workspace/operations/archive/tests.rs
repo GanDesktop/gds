@@ -10,7 +10,10 @@ use zgui::prelude::{AnyView, GetUntracked as _};
 use super::{ArchiveOps, format_archive_progress, group_archive_uris};
 use crate::{
     entities::location::{Location, volumes::Snapshot},
-    features::file_operations::archive::{ExtractDestination, ExtractRequest, ExtractScope},
+    features::file_operations::{
+        archive::{ExtractDestination, ExtractRequest, ExtractScope},
+        paste::{ConflictAction, ConflictKind, ConflictResolution},
+    },
     pages::workspace::{
         navigation::Navigator,
         operations::{
@@ -250,11 +253,14 @@ fn copy_in_archive_and_paste_in_local_dir_extracts_selected_entry_with_strip_pre
                         && !s.tab().navigation.is_loading()
                 })
             });
+            let tab_id = ctx.read_untracked(|s| s.tab().id);
+            let task_key = archive_task_key(tab_id);
             Dispatch(ctx).paste();
             wait_for_ui(harness, "pasted archive entry extracted", |h| {
                 let _ = zgui::reactive::flush();
                 let _ = h;
                 dest_for_test.join("picked.txt").exists()
+                    && !ctx.is_background_task_busy_untracked(&task_key)
             });
             assert_eq!(
                 fs::read_to_string(dest_for_test.join("picked.txt")).expect("read picked"),
@@ -428,6 +434,229 @@ fn start_create_produces_zip_tar_zst_and_encrypted_7z_that_browse_cleanly() {
             assert_eq!(
                 fs::read_to_string(extract_dest.join("folder/readme.txt")).expect("read extracted"),
                 "phase 2 create test"
+            );
+        },
+    );
+}
+
+#[test]
+fn extract_here_conflict_dialog_resolves_merge_replace_rename_apply_all_and_abort() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let workspace = temp.path().join("ws");
+    let src = temp.path().join("src");
+    fs::create_dir_all(src.join("bundle")).expect("create bundle");
+    fs::write(src.join("bundle/a.txt"), b"new-a").expect("write a");
+    fs::write(src.join("bundle/b.txt"), b"new-b").expect("write b");
+    fs::write(src.join("bundle/c.txt"), b"new-c").expect("write c");
+
+    fs::create_dir_all(workspace.join("bundle")).expect("create existing bundle");
+    fs::write(workspace.join("bundle/a.txt"), b"old-a").expect("write old a");
+    fs::write(workspace.join("bundle/b.txt"), b"old-b").expect("write old b");
+    fs::write(workspace.join("bundle/c.txt"), b"old-c").expect("write old c");
+
+    let single_zip = workspace.join("single.zip");
+    build_archive(&[src.join("bundle")], &single_zip, CreateOptions::default());
+
+    let ws_for_test = workspace.clone();
+    run_browser_harness(
+        &workspace,
+        (1100.0, 700.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        move |harness, browser| {
+            let ctx = browser.context();
+            wait_for_ui(harness, "initial ws loaded", |_| {
+                ctx.read_untracked(|s| !s.tab().navigation.is_loading())
+            });
+            let tab_id = ctx.read_untracked(|s| s.tab().id);
+            let task_key = archive_task_key(tab_id);
+
+            // Extract single-root archive onto existing `bundle/` -> Merge, Replace a, Rename b, Skip c.
+            ArchiveOps(ctx).extract_here(single_zip.clone());
+
+            let answer_conflict =
+                |harness: &mut _,
+                 expected_kind: ConflictKind,
+                 expected_name: &str,
+                 resolution: ConflictResolution| {
+                    wait_for_ui(harness, "conflict prompt shown", |_| {
+                        matches!(
+                            ctx.prompts().active().get_untracked(),
+                            Prompt::Conflict { ref conflict, .. }
+                                if conflict.kind == expected_kind
+                                    && conflict.task.target_name == expected_name
+                        )
+                    });
+                    let prompt_gen = ctx.prompts().generation().get_untracked();
+                    let Prompt::Conflict { resolve, .. } = ctx.prompts().active().get_untracked()
+                    else {
+                        panic!("expected Conflict prompt");
+                    };
+                    assert!(
+                        ctx.prompts()
+                            .close_if_current(prompt_gen, |p| matches!(p, Prompt::Conflict { .. }))
+                    );
+                    resolve(resolution);
+                };
+
+            answer_conflict(
+                harness,
+                ConflictKind::DirectoryIntoDirectory,
+                "bundle",
+                ConflictResolution {
+                    action: ConflictAction::Merge,
+                    apply_to_all: false,
+                },
+            );
+            answer_conflict(
+                harness,
+                ConflictKind::FileIntoFile,
+                "a.txt",
+                ConflictResolution {
+                    action: ConflictAction::Replace,
+                    apply_to_all: false,
+                },
+            );
+            answer_conflict(
+                harness,
+                ConflictKind::FileIntoFile,
+                "b.txt",
+                ConflictResolution {
+                    action: ConflictAction::Rename(std::ffi::OsString::from("b-renamed.txt")),
+                    apply_to_all: false,
+                },
+            );
+            answer_conflict(
+                harness,
+                ConflictKind::FileIntoFile,
+                "c.txt",
+                ConflictResolution {
+                    action: ConflictAction::Skip,
+                    apply_to_all: false,
+                },
+            );
+
+            wait_for_ui(harness, "conflict extraction finished", |_| {
+                !ctx.is_background_task_busy_untracked(&task_key)
+            });
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/a.txt")).expect("read a"),
+                "new-a"
+            );
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/b.txt")).expect("read old b"),
+                "old-b"
+            );
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/b-renamed.txt")).expect("read new b"),
+                "new-b"
+            );
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/c.txt")).expect("read c"),
+                "old-c"
+            );
+
+            // Second run: Merge, then Replace All applies to b.txt and c.txt without re-prompting.
+            fs::write(ws_for_test.join("bundle/a.txt"), b"v2-a").expect("reset a");
+            fs::write(ws_for_test.join("bundle/b.txt"), b"v2-b").expect("reset b");
+            fs::write(ws_for_test.join("bundle/c.txt"), b"v2-c").expect("reset c");
+            ArchiveOps(ctx).extract_here(single_zip.clone());
+            answer_conflict(
+                harness,
+                ConflictKind::DirectoryIntoDirectory,
+                "bundle",
+                ConflictResolution {
+                    action: ConflictAction::Merge,
+                    apply_to_all: false,
+                },
+            );
+            answer_conflict(
+                harness,
+                ConflictKind::FileIntoFile,
+                "a.txt",
+                ConflictResolution {
+                    action: ConflictAction::Replace,
+                    apply_to_all: true,
+                },
+            );
+            wait_for_ui(harness, "replace-all extraction finished", |_| {
+                !ctx.is_background_task_busy_untracked(&task_key)
+            });
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/a.txt")).expect("read a"),
+                "new-a"
+            );
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/b.txt")).expect("read b"),
+                "new-b"
+            );
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/c.txt")).expect("read c"),
+                "new-c"
+            );
+
+            // Third run: cancelling the prompt aborts cleanly.
+            ArchiveOps(ctx).extract_here(single_zip);
+            wait_for_ui(harness, "abort conflict prompt shown", |_| {
+                matches!(
+                    ctx.prompts().active().get_untracked(),
+                    Prompt::Conflict { .. }
+                )
+            });
+            ctx.cancel_prompt();
+            wait_for_ui(harness, "aborted extraction finished", |_| {
+                !ctx.is_background_task_busy_untracked(&task_key)
+            });
+            assert!(matches!(
+                ctx.prompts().active().get_untracked(),
+                Prompt::Closed
+            ));
+        },
+    );
+}
+
+#[test]
+fn cancelling_archive_task_while_conflict_dialog_is_open_unblocks_cleanly() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let workspace = temp.path().join("ws");
+    let src = temp.path().join("src");
+    fs::create_dir_all(src.join("bundle")).expect("create bundle");
+    fs::write(src.join("bundle/item.txt"), b"incoming").expect("write item");
+    fs::create_dir_all(workspace.join("bundle")).expect("create existing bundle");
+    fs::write(workspace.join("bundle/item.txt"), b"existing").expect("write existing");
+
+    let zip_path = workspace.join("cancel-test.zip");
+    build_archive(&[src.join("bundle")], &zip_path, CreateOptions::default());
+
+    let ws_for_test = workspace.clone();
+    run_browser_harness(
+        &workspace,
+        (1100.0, 700.0),
+        Snapshot::default(),
+        |browser| AnyView::new(browser.view()),
+        move |harness, browser| {
+            let ctx = browser.context();
+            wait_for_ui(harness, "initial ws loaded", |_| {
+                ctx.read_untracked(|s| !s.tab().navigation.is_loading())
+            });
+            let tab_id = ctx.read_untracked(|s| s.tab().id);
+            let task_key = archive_task_key(tab_id);
+
+            ArchiveOps(ctx).extract_here(zip_path);
+            wait_for_ui(harness, "conflict dialog open", |_| {
+                matches!(
+                    ctx.prompts().active().get_untracked(),
+                    Prompt::Conflict { .. }
+                )
+            });
+            assert!(ctx.cancel_background_task(&task_key));
+            wait_for_ui(harness, "dialog dismissed and task released", |_| {
+                matches!(ctx.prompts().active().get_untracked(), Prompt::Closed)
+                    && !ctx.is_background_task_busy_untracked(&task_key)
+            });
+            assert_eq!(
+                fs::read_to_string(ws_for_test.join("bundle/item.txt")).expect("read item"),
+                "existing"
             );
         },
     );

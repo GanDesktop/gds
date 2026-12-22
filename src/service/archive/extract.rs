@@ -1,5 +1,6 @@
 //! Safe, cancellable archive extraction with Zip Slip, symlink, and bomb guards.
 
+mod conflict;
 mod formats;
 mod safety;
 
@@ -19,11 +20,15 @@ use super::{
     format::{ArchiveFormat, detect_format},
     read::check_cancelled,
 };
+use conflict::{
+    ConflictCallback, ConflictState, DirChainArgs, DirChainOutcome, IncomingMeta, LeafConflictArgs,
+    LeafOutcome, resolve_dir_chain, resolve_leaf_interactive,
+};
+pub use conflict::{ExtractConflict, ExtractConflictDecision, ExtractConflictKind};
 pub(super) use safety::check_disk_space;
 use safety::{
     CopyLimits, apply_unix_mode, available_disk_space, copy_with_limits, create_file_no_follow,
-    ensure_real_dir_chain, join_safe_relative, matches_filter, next_available_name,
-    validate_safe_symlink,
+    matches_filter, next_available_name, validate_safe_symlink,
 };
 
 /// Legacy total extracted byte cap (16 GiB) available for callers opting into an explicit cap.
@@ -103,21 +108,24 @@ pub struct ExtractReport {
     pub cancelled: bool,
 }
 
-pub(super) struct ExtractState<'a> {
+pub(super) struct ExtractState<'a, 'c> {
     dest_dir: &'a Path,
     pub(super) options: &'a ExtractOptions,
     pub(super) cancel: &'a CancellationToken,
     progress: Option<&'a watch::Sender<Progress>>,
     pub(super) filter: Option<&'a HashSet<ArchivePath>>,
     pub(super) entries_total: usize,
+    pub(super) remaining_entries: usize,
     bytes_done: u64,
     pub(super) bytes_total: Option<u64>,
     archive_file_size: u64,
     traversed_by_dotdot: HashSet<PathBuf>,
+    conflicts: ConflictState,
+    on_conflict: Option<ConflictCallback<'c>>,
     pub(super) report: ExtractReport,
 }
 
-impl ExtractState<'_> {
+impl ExtractState<'_, '_> {
     fn emit_progress(&self, current_item: Option<String>) {
         if let Some(tx) = self.progress {
             tx.send_replace(Progress {
@@ -137,7 +145,7 @@ impl ExtractState<'_> {
     pub(super) fn map_target(
         &self,
         raw_path: &str,
-    ) -> Result<Option<(ArchivePath, PathBuf)>, Error> {
+    ) -> Result<Option<(ArchivePath, ArchivePath)>, Error> {
         let inner = ArchivePath::sanitize_entry(raw_path)?;
         if inner.is_root() {
             return Ok(None);
@@ -159,8 +167,16 @@ impl ExtractState<'_> {
             }
             None => inner.clone(),
         };
-        let target = join_safe_relative(self.dest_dir, &rel)?;
-        Ok(Some((inner, target)))
+        Ok(Some((inner, rel)))
+    }
+
+    pub(super) fn is_skipped_entry(&self, rel: &ArchivePath) -> bool {
+        self.conflicts.is_skipped(rel)
+    }
+
+    pub(super) fn skip_entry(&mut self, inner: ArchivePath) {
+        self.report.skipped.push(inner.clone());
+        self.emit_progress(Some(inner.as_str().to_owned()));
     }
 
     fn check_entry_limit(&self) -> Result<(), Error> {
@@ -174,29 +190,102 @@ impl ExtractState<'_> {
         Ok(())
     }
 
-    pub(super) fn write_dir(&mut self, inner: ArchivePath, target: PathBuf) -> Result<(), Error> {
-        self.check_entry_limit()?;
-        ensure_real_dir_chain(self.dest_dir, &target)?;
-        self.report.extracted.push(target);
-        self.emit_progress(Some(inner.as_str().to_owned()));
-        Ok(())
-    }
-
-    pub(super) fn write_file(
+    fn write_dir(
         &mut self,
         inner: ArchivePath,
-        raw_target: PathBuf,
+        rel: ArchivePath,
+        meta: IncomingMeta,
+    ) -> Result<bool, Error> {
+        if self.conflicts.is_skipped(&rel) {
+            self.skip_entry(inner);
+            return Ok(true);
+        }
+        self.check_entry_limit()?;
+        let outcome = resolve_dir_chain(
+            &mut self.conflicts,
+            self.on_conflict.as_mut(),
+            DirChainArgs {
+                dest_dir: self.dest_dir,
+                strip_prefix: self.options.strip_prefix.as_ref(),
+                rel: &rel,
+                is_dir_entry: true,
+                dir_meta: meta,
+                remaining_entries: self.remaining_entries,
+            },
+        )?;
+        match outcome {
+            DirChainOutcome::Ready(target) => {
+                self.report.extracted.push(target);
+                self.emit_progress(Some(inner.as_str().to_owned()));
+                Ok(true)
+            }
+            DirChainOutcome::Skipped => {
+                self.skip_entry(inner);
+                Ok(true)
+            }
+            DirChainOutcome::Aborted => {
+                self.report.cancelled = true;
+                Ok(false)
+            }
+        }
+    }
+
+    fn write_file(
+        &mut self,
+        inner: ArchivePath,
+        rel: ArchivePath,
+        meta: IncomingMeta,
         reader: &mut dyn Read,
         unix_mode: Option<u32>,
     ) -> Result<bool, Error> {
-        self.check_entry_limit()?;
-        if let Some(parent) = raw_target.parent() {
-            ensure_real_dir_chain(self.dest_dir, parent)?;
-        }
-        let Some(target) = self.resolve_conflict(&inner, raw_target, false)? else {
-            self.emit_progress(Some(inner.as_str().to_owned()));
+        if self.conflicts.is_skipped(&rel) {
+            self.skip_entry(inner);
             return Ok(true);
+        }
+        self.check_entry_limit()?;
+        let raw_target = match resolve_dir_chain(
+            &mut self.conflicts,
+            self.on_conflict.as_mut(),
+            DirChainArgs {
+                dest_dir: self.dest_dir,
+                strip_prefix: self.options.strip_prefix.as_ref(),
+                rel: &rel,
+                is_dir_entry: false,
+                dir_meta: IncomingMeta::default(),
+                remaining_entries: self.remaining_entries,
+            },
+        )? {
+            DirChainOutcome::Ready(target) => target,
+            DirChainOutcome::Skipped => {
+                self.skip_entry(inner);
+                return Ok(true);
+            }
+            DirChainOutcome::Aborted => {
+                self.report.cancelled = true;
+                return Ok(false);
+            }
         };
+        let (target, needs_unlink) = match self.resolve_leaf(&inner, raw_target, false, meta)? {
+            LeafOutcome::Write {
+                target,
+                needs_unlink,
+            } => (target, needs_unlink),
+            LeafOutcome::Skipped => {
+                self.skip_entry(inner);
+                return Ok(true);
+            }
+            LeafOutcome::Aborted => {
+                self.report.cancelled = true;
+                return Ok(false);
+            }
+        };
+        if self.cancel.is_cancelled() {
+            self.report.cancelled = true;
+            return Ok(false);
+        }
+        if needs_unlink {
+            fs::remove_file(&target)?;
+        }
         let mut out = create_file_no_follow(&target, true)?;
         let entries_done = self.report.extracted.len() + self.report.skipped.len();
         let entries_total = self.entries_total;
@@ -250,26 +339,67 @@ impl ExtractState<'_> {
         }
     }
 
-    pub(super) fn write_symlink(
+    fn write_symlink(
         &mut self,
         inner: ArchivePath,
-        raw_target: PathBuf,
+        rel: ArchivePath,
+        meta: IncomingMeta,
         link_target: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        if self.conflicts.is_skipped(&rel) {
+            self.skip_entry(inner);
+            return Ok(true);
+        }
         self.check_entry_limit()?;
+        let raw_target = match resolve_dir_chain(
+            &mut self.conflicts,
+            self.on_conflict.as_mut(),
+            DirChainArgs {
+                dest_dir: self.dest_dir,
+                strip_prefix: self.options.strip_prefix.as_ref(),
+                rel: &rel,
+                is_dir_entry: false,
+                dir_meta: IncomingMeta::default(),
+                remaining_entries: self.remaining_entries,
+            },
+        )? {
+            DirChainOutcome::Ready(target) => target,
+            DirChainOutcome::Skipped => {
+                self.skip_entry(inner);
+                return Ok(true);
+            }
+            DirChainOutcome::Aborted => {
+                self.report.cancelled = true;
+                return Ok(false);
+            }
+        };
+        let (target, needs_unlink) = match self.resolve_leaf(&inner, raw_target, true, meta)? {
+            LeafOutcome::Write {
+                target,
+                needs_unlink,
+            } => (target, needs_unlink),
+            LeafOutcome::Skipped => {
+                self.skip_entry(inner);
+                return Ok(true);
+            }
+            LeafOutcome::Aborted => {
+                self.report.cancelled = true;
+                return Ok(false);
+            }
+        };
         let popped = validate_safe_symlink(
             self.dest_dir,
-            &raw_target,
+            &target,
             link_target,
             &self.traversed_by_dotdot,
         )?;
-        if let Some(parent) = raw_target.parent() {
-            ensure_real_dir_chain(self.dest_dir, parent)?;
+        if self.cancel.is_cancelled() {
+            self.report.cancelled = true;
+            return Ok(false);
         }
-        let Some(target) = self.resolve_conflict(&inner, raw_target, true)? else {
-            self.emit_progress(Some(inner.as_str().to_owned()));
-            return Ok(());
-        };
+        if needs_unlink {
+            fs::remove_file(&target)?;
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(link_target, &target)?;
@@ -277,33 +407,49 @@ impl ExtractState<'_> {
         self.traversed_by_dotdot.extend(popped);
         self.report.extracted.push(target);
         self.emit_progress(Some(inner.as_str().to_owned()));
-        Ok(())
+        Ok(true)
     }
 
-    fn resolve_conflict(
+    fn resolve_leaf(
         &mut self,
         inner: &ArchivePath,
         target: PathBuf,
         is_symlink: bool,
-    ) -> Result<Option<PathBuf>, Error> {
+        meta: IncomingMeta,
+    ) -> Result<LeafOutcome, Error> {
+        if let Some(resolver) = self.on_conflict.as_mut() {
+            return resolve_leaf_interactive(
+                resolver,
+                LeafConflictArgs {
+                    inner,
+                    target,
+                    is_symlink,
+                    meta,
+                    remaining_entries: self.remaining_entries,
+                },
+            );
+        }
         let Ok(existing_meta) = fs::symlink_metadata(&target) else {
-            return Ok(Some(target));
+            return Ok(LeafOutcome::Write {
+                target,
+                needs_unlink: false,
+            });
         };
         match self.options.conflict {
             ConflictPolicy::Overwrite => {
                 if existing_meta.is_dir() && !existing_meta.file_type().is_symlink() {
                     return Err(Error::AlreadyExists(target));
                 }
-                if is_symlink || existing_meta.file_type().is_symlink() {
-                    fs::remove_file(&target)?;
-                }
-                Ok(Some(target))
+                Ok(LeafOutcome::Write {
+                    target,
+                    needs_unlink: is_symlink || existing_meta.file_type().is_symlink(),
+                })
             }
-            ConflictPolicy::Skip => {
-                self.report.skipped.push(inner.clone());
-                Ok(None)
-            }
-            ConflictPolicy::Rename => Ok(Some(next_available_name(&target)?)),
+            ConflictPolicy::Skip => Ok(LeafOutcome::Skipped),
+            ConflictPolicy::Rename => Ok(LeafOutcome::Write {
+                target: next_available_name(&target)?,
+                needs_unlink: false,
+            }),
             ConflictPolicy::Fail => Err(Error::AlreadyExists(target)),
         }
     }
@@ -398,7 +544,41 @@ pub fn extract_all(
     cancel: &CancellationToken,
     progress: Option<&watch::Sender<Progress>>,
 ) -> Result<ExtractReport, Error> {
-    extract_impl(archive_path, None, dest_dir, options, cancel, progress)
+    extract_impl(
+        archive_path,
+        None,
+        dest_dir,
+        options,
+        cancel,
+        progress,
+        None,
+    )
+}
+
+/// Extracts all entries from `archive_path` into `dest_dir`, invoking `on_conflict`
+/// synchronously whenever an entry or ancestor directory collides with an existing path.
+///
+/// # Errors
+/// Returns an error if the archive is unreadable, corrupt, encrypted without a
+/// valid password, contains unsafe paths or symlinks, receives an invalid rename
+/// target, or breaches configured limits.
+pub fn extract_all_with_conflicts(
+    archive_path: &Path,
+    dest_dir: &Path,
+    options: &ExtractOptions,
+    cancel: &CancellationToken,
+    progress: Option<&watch::Sender<Progress>>,
+    on_conflict: &mut dyn FnMut(&ExtractConflict) -> ExtractConflictDecision,
+) -> Result<ExtractReport, Error> {
+    extract_impl(
+        archive_path,
+        None,
+        dest_dir,
+        options,
+        cancel,
+        progress,
+        Some(on_conflict),
+    )
 }
 
 /// Extracts only the selected `entries` (and descendants when an entry names
@@ -426,6 +606,36 @@ pub fn extract_entries(
         options,
         cancel,
         progress,
+        None,
+    )
+}
+
+/// Extracts only the selected `entries` (and descendants when an entry names a
+/// directory prefix) from `archive_path` into `dest_dir`, invoking `on_conflict`
+/// synchronously whenever an entry or ancestor directory collides with an existing path.
+///
+/// # Errors
+/// Returns an error if the archive is unreadable, corrupt, encrypted without a
+/// valid password, contains unsafe paths or symlinks, receives an invalid rename
+/// target, or breaches configured limits.
+pub fn extract_entries_with_conflicts(
+    archive_path: &Path,
+    entries: &[ArchivePath],
+    dest_dir: &Path,
+    options: &ExtractOptions,
+    cancel: &CancellationToken,
+    progress: Option<&watch::Sender<Progress>>,
+    on_conflict: &mut dyn FnMut(&ExtractConflict) -> ExtractConflictDecision,
+) -> Result<ExtractReport, Error> {
+    let filter: HashSet<ArchivePath> = entries.iter().cloned().collect();
+    extract_impl(
+        archive_path,
+        Some(&filter),
+        dest_dir,
+        options,
+        cancel,
+        progress,
+        Some(on_conflict),
     )
 }
 
@@ -436,6 +646,7 @@ fn extract_impl(
     options: &ExtractOptions,
     cancel: &CancellationToken,
     progress: Option<&watch::Sender<Progress>>,
+    on_conflict: Option<ConflictCallback<'_>>,
 ) -> Result<ExtractReport, Error> {
     let Some(format) = detect_format(archive_path)? else {
         return Err(Error::UnsupportedFormat(archive_path.display().to_string()));
@@ -450,10 +661,13 @@ fn extract_impl(
         progress,
         filter,
         entries_total: filter.map_or(0, HashSet::len),
+        remaining_entries: 0,
         bytes_done: 0,
         bytes_total: None,
         archive_file_size,
         traversed_by_dotdot: HashSet::new(),
+        conflicts: ConflictState::default(),
+        on_conflict,
         report: ExtractReport::default(),
     };
     if cancel.is_cancelled() {

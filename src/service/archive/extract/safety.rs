@@ -127,46 +127,40 @@ pub(super) fn matches_filter(entry: &ArchivePath, filter: &HashSet<ArchivePath>)
         .any(|selected| entry.is_descendant_of(selected))
 }
 
-pub(super) fn join_safe_relative(dest_dir: &Path, rel: &ArchivePath) -> Result<PathBuf, Error> {
-    let mut out = dest_dir.to_path_buf();
-    for seg in rel.segments() {
-        let mut comps = Path::new(seg).components();
-        match (comps.next(), comps.next()) {
-            (Some(Component::Normal(_)), None) => out.push(seg),
-            _ => return Err(Error::PathTraversal(rel.to_string())),
+pub(super) fn validate_rename_leaf(name: &OsStr) -> Result<&OsStr, Error> {
+    if name.is_empty() {
+        return Err(Error::PathTraversal(
+            "rename target cannot be empty".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = name.as_bytes();
+        if bytes.contains(&b'/') || bytes.contains(&b'\\') || bytes.contains(&0) {
+            return Err(Error::PathTraversal(format!(
+                "invalid rename target: {}",
+                name.to_string_lossy()
+            )));
         }
     }
-    Ok(out)
-}
-
-pub(super) fn ensure_real_dir_chain(dest_dir: &Path, target_dir: &Path) -> Result<(), Error> {
-    let rel = target_dir
-        .strip_prefix(dest_dir)
-        .map_err(|_| Error::PathTraversal(target_dir.display().to_string()))?;
-    let mut cursor = dest_dir.to_path_buf();
-    for comp in rel.components() {
-        let Component::Normal(name) = comp else {
-            return Err(Error::PathTraversal(target_dir.display().to_string()));
-        };
-        cursor.push(name);
-        match fs::symlink_metadata(&cursor) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(Error::PathTraversal(format!(
-                    "refusing to traverse symlink directory: {}",
-                    cursor.display()
-                )));
-            }
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
-                return Err(Error::AlreadyExists(cursor));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cursor)?;
-            }
-            Err(err) => return Err(Error::Io(err)),
+    #[cfg(not(unix))]
+    {
+        let text = name.to_string_lossy();
+        if text.contains('/') || text.contains('\\') || text.contains('\0') {
+            return Err(Error::PathTraversal(format!(
+                "invalid rename target: {text}"
+            )));
         }
     }
-    Ok(())
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(Error::PathTraversal(format!(
+            "invalid rename target: {}",
+            name.to_string_lossy()
+        ))),
+    }
 }
 
 fn is_unsafe_absolute_target(raw: &str, normalized: &str) -> bool {
