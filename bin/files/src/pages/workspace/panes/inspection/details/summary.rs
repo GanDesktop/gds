@@ -284,6 +284,24 @@ impl MultiSelectionSummary {
                     }
                 }
             },
+            Row::Archive(e) => match e.meta.kind {
+                gds::service::archive::EntryKind::Directory => {
+                    self.folders += 1;
+                    self.has_unsized_non_local = true;
+                }
+                gds::service::archive::EntryKind::SymbolicLink => {
+                    self.links += 1;
+                }
+                gds::service::archive::EntryKind::File
+                | gds::service::archive::EntryKind::Other => {
+                    self.files += 1;
+                    if let Some(bytes) = e.meta.size {
+                        self.file_bytes = self.file_bytes.saturating_add(bytes);
+                    } else {
+                        self.has_unsized_non_local = true;
+                    }
+                }
+            },
             Row::Place(Location::Directory(path)) => {
                 self.folders += 1;
                 self.local_dirs.push(PathBuf::from(path));

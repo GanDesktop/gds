@@ -5,6 +5,7 @@ use zgui::view::{current_host, install_stylesheet};
 
 use super::artwork::install_artwork_stylesheet;
 
+mod archive;
 mod sidebar;
 mod summary;
 #[cfg(test)]

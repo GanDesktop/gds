@@ -12,6 +12,10 @@ pub(in crate::pages::workspace) fn remote_task_key(id: u64) -> String {
     format!("remote-task-{id}")
 }
 
+pub(in crate::pages::workspace) fn archive_task_key(id: u64) -> String {
+    format!("archive-task-{id}")
+}
+
 /// Truthful cancellation capability of a background task shown in the footer Tasks popover.
 #[derive(Clone)]
 pub(in crate::pages::workspace) enum TaskCancellation {
@@ -443,6 +447,30 @@ pub(in crate::pages::workspace) struct PluginInputRequest {
     pub settlement: ConflictSettlement,
 }
 
+/// User submission from [`Prompt::Compress`].
+pub(in crate::pages::workspace) struct CompressSubmission {
+    pub file_name: String,
+    pub options: gds::service::archive::CreateOptions,
+}
+
+/// Request payload for [`Prompt::Compress`].
+#[derive(Clone)]
+pub(in crate::pages::workspace) struct CompressRequest {
+    pub sources: Vec<std::path::PathBuf>,
+    pub initial_name: String,
+    pub initial_format: gds::service::archive::WriteFormat,
+    pub submit: Rc<dyn Fn(CompressSubmission)>,
+}
+
+/// Request payload for [`Prompt::ArchivePassword`].
+#[derive(Clone)]
+pub(in crate::pages::workspace) struct ArchivePasswordRequest {
+    pub archive_name: String,
+    pub initial_error: Option<String>,
+    pub respond: Rc<dyn Fn(Option<String>)>,
+    pub settlement: ConflictSettlement,
+}
+
 #[derive(Clone)]
 pub(in crate::pages::workspace) enum Prompt {
     Closed,
@@ -452,6 +480,8 @@ pub(in crate::pages::workspace) enum Prompt {
         submit: Rc<dyn Fn(std::ffi::OsString)>,
     },
     UnlockVolume(UnlockVolumeRequest),
+    ArchivePassword(ArchivePasswordRequest),
+    Compress(CompressRequest),
     PluginInput(PluginInputRequest),
     Conflict {
         mode: transfer::Mode,

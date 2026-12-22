@@ -116,6 +116,7 @@ fn static_row_details(ctx: &Context, row: &Row) -> AnyView {
                 }
             })
         }
+        Row::Archive(entry) => super::archive::render_archive_row_details(entry, candidates),
         Row::Remote(entry) => {
             let size = entry
                 .size

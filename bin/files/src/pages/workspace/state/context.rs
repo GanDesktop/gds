@@ -115,6 +115,7 @@ pub(in crate::pages::workspace) struct WorkspaceServices {
     pub volumes: volumes::Service,
     pub device_drain_observer_started: Cell<bool>,
     pub previews: crate::features::file_operations::PreviewSession,
+    pub archives: gds::service::archive::ArchiveCache,
     pub clipboard: crate::shared::lib::clipboard::Clipboard,
     pub preferences: preferences::Service,
     pub scripts: ScriptsRegistry,

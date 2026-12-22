@@ -1,5 +1,6 @@
-//! Layer 3 workspace navigation, enrichment, remote loading, tab management, and Quick Access.
+//! Layer 3 workspace navigation, enrichment, archive/remote loading, tab management, and Quick Access.
 
+mod archive;
 mod enrichment;
 mod loader;
 mod quick_access;

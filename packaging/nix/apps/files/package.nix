@@ -1,4 +1,7 @@
 { callPackage, rustPlatform, buildTag ? "unknown", doCheck ? false }:
+let
+  mimeTypes = (builtins.fromTOML (builtins.readFile ../../../../assets/files/mime-types.toml)).mime_types;
+in
 callPackage ../../package.nix {
   inherit buildTag doCheck rustPlatform;
   application = "files";
@@ -17,7 +20,7 @@ callPackage ../../package.nix {
     exec = "gds-files -- %U";
     icon = "io.github.GanDesktop.GdsFiles";
     categories = [ "System" "FileTools" "FileManager" ];
-    mimeTypes = [ "inode/directory" ];
+    inherit mimeTypes;
     startupNotify = true;
     extraConfig = {
       DBusActivatable = "true";

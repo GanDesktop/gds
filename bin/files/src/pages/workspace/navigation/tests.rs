@@ -30,9 +30,10 @@ use crate::entities::{
     location::{Location, navigation::LoadPhase, places::Places, scheme::TagAddress},
 };
 use crate::pages::workspace::{
-    projection::rows::{
-        filter_remote_entries, location_supports_grid, pinned_tab_locations, sort_remote_entries,
-        sortable_columns_for, sync_pinned_navigation,
+    projection::{
+        capabilities::{LocationCapabilities, sortable_columns_for_contents},
+        rows::{pinned_tab_locations, sync_pinned_navigation},
+        virtual_entry::{AsVirtualEntry, matches_virtual_filter, sort_virtual_entries},
     },
     state::{
         enrichment::{EnrichQueue, Enrichment, next_worker_id},
@@ -70,13 +71,14 @@ fn remote_sort_keeps_directories_first_and_ties_stable() {
         remote_item("docs", RemoteKind::Directory, None, 5),
         remote_item("alpha.txt", RemoteKind::File, Some(5), 20),
     ];
-    sort_remote_entries(
+    sort_virtual_entries(
         &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Size,
             direction: Direction::Ascending,
         },
+        AsVirtualEntry::as_virtual_entry,
     );
     assert_eq!(entries[0].name, "docs");
     assert_eq!(entries[1].name, "alpha.txt");
@@ -91,13 +93,14 @@ fn remote_sort_descending_keeps_directories_first_and_reverses_files() {
         remote_item("large.txt", RemoteKind::File, Some(50), 20),
         remote_item("dir-a", RemoteKind::Directory, None, 15),
     ];
-    sort_remote_entries(
+    sort_virtual_entries(
         &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Size,
             direction: Direction::Descending,
         },
+        AsVirtualEntry::as_virtual_entry,
     );
     assert_eq!(entries[0].name, "dir-b");
     assert_eq!(entries[1].name, "dir-a");
@@ -113,13 +116,14 @@ fn remote_sort_by_type_orders_directories_files_by_category_then_links() {
         remote_item("readme.txt", RemoteKind::File, Some(20), 10),
         remote_item("assets", RemoteKind::Directory, None, 10),
     ];
-    sort_remote_entries(
+    sort_virtual_entries(
         &crate::entities::file::directory::MimeGeneration::fixture(),
         &mut entries,
         Sort {
             key: Key::Type,
             direction: Direction::Ascending,
         },
+        AsVirtualEntry::as_virtual_entry,
     );
     assert_eq!(entries[0].name, "assets");
     assert_eq!(entries[1].name, "readme.txt");
@@ -129,20 +133,29 @@ fn remote_sort_by_type_orders_directories_files_by_category_then_links() {
 
 #[test]
 fn filter_remote_entries_respects_hidden_toggle_and_substring_query() {
-    let entries = vec![
+    let entries = [
         remote_item(".env", RemoteKind::File, Some(12), 1),
         remote_item("Report.PDF", RemoteKind::File, Some(40), 2),
         remote_item("notes.txt", RemoteKind::File, Some(10), 3),
     ];
-    let visible_only = filter_remote_entries(&entries, "", false);
+    let visible_only: Vec<_> = entries
+        .iter()
+        .filter(|entry| matches_virtual_filter(entry.as_virtual_entry(), "", false))
+        .collect();
     assert_eq!(visible_only.len(), 2);
     assert_eq!(visible_only[0].name, "Report.PDF");
 
-    let with_hidden = filter_remote_entries(&entries, "env", true);
+    let with_hidden: Vec<_> = entries
+        .iter()
+        .filter(|entry| matches_virtual_filter(entry.as_virtual_entry(), "env", true))
+        .collect();
     assert_eq!(with_hidden.len(), 1);
     assert_eq!(with_hidden[0].name, ".env");
 
-    let case_insensitive = filter_remote_entries(&entries, "report", false);
+    let case_insensitive: Vec<_> = entries
+        .iter()
+        .filter(|entry| matches_virtual_filter(entry.as_virtual_entry(), "report", false))
+        .collect();
     assert_eq!(case_insensitive.len(), 1);
     assert_eq!(case_insensitive[0].name, "Report.PDF");
 }
@@ -264,19 +277,19 @@ fn trash_and_places_columns_are_unsortable_while_directories_expose_all_columns(
     let mut trash_tab = Tab::new(1, Location::Trash, &places, false);
     trash_tab.contents = Contents::Trash(Vec::new());
     let trash_state = make_state(vec![trash_tab], 0, places);
-    assert!(sortable_columns_for(&trash_state).is_empty());
+    assert!(sortable_columns_for_contents(&trash_state.tab().contents).is_empty());
 
     let recent_places = Places::default();
     let mut recent_tab = Tab::new(1, Location::Recent, &recent_places, false);
     recent_tab.contents = Contents::Recent(Vec::new());
     let recent_state = make_state(vec![recent_tab], 0, recent_places);
-    assert!(sortable_columns_for(&recent_state).is_empty());
+    assert!(sortable_columns_for_contents(&recent_state.tab().contents).is_empty());
 
     let fav_places = Places::default();
     let mut fav_tab = Tab::new(1, Location::Favorites, &fav_places, false);
     fav_tab.contents = Contents::Places(Vec::new());
     let fav_state = make_state(vec![fav_tab], 0, fav_places);
-    assert!(sortable_columns_for(&fav_state).is_empty());
+    assert!(sortable_columns_for_contents(&fav_state.tab().contents).is_empty());
 
     let dir_places = Places::default();
     let dir_tab = Tab::new(
@@ -286,20 +299,23 @@ fn trash_and_places_columns_are_unsortable_while_directories_expose_all_columns(
         false,
     );
     let dir_state = make_state(vec![dir_tab], 0, dir_places);
-    assert_eq!(sortable_columns_for(&dir_state), Column::ALL.to_vec());
+    assert_eq!(
+        sortable_columns_for_contents(&dir_state.tab().contents),
+        Column::ALL.to_vec()
+    );
 }
 
 #[test]
 fn grid_mode_is_supported_on_places_tags_and_remote_but_disabled_on_trash_volumes_network() {
     let remote_addr = Address::parse("sftp://user@example.com/srv").expect("valid remote address");
     let tag_addr = TagAddress::new("work").expect("valid tag address");
-    assert!(location_supports_grid(&Location::Recent));
-    assert!(location_supports_grid(&Location::Favorites));
-    assert!(location_supports_grid(&Location::Tags(tag_addr)));
-    assert!(location_supports_grid(&Location::Remote(remote_addr)));
-    assert!(!location_supports_grid(&Location::Trash));
-    assert!(!location_supports_grid(&Location::Volumes));
-    assert!(!location_supports_grid(&Location::Network));
+    assert!(LocationCapabilities::for_location(&Location::Recent).supports_grid);
+    assert!(LocationCapabilities::for_location(&Location::Favorites).supports_grid);
+    assert!(LocationCapabilities::for_location(&Location::Tags(tag_addr)).supports_grid);
+    assert!(LocationCapabilities::for_location(&Location::Remote(remote_addr)).supports_grid);
+    assert!(!LocationCapabilities::for_location(&Location::Trash).supports_grid);
+    assert!(!LocationCapabilities::for_location(&Location::Volumes).supports_grid);
+    assert!(!LocationCapabilities::for_location(&Location::Network).supports_grid);
 }
 
 #[test]

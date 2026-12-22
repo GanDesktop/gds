@@ -215,8 +215,26 @@ context-actions = [
 plugins-js = [
     "context-actions", "i18n", "dep:rquickjs", "dep:rquickjs-sys", "dep:serde_json", "dep:which",
 ]
+archive = [
+    "dep:bzip2",
+    "dep:encoding_rs",
+    "dep:flate2",
+    "dep:lzma-rust2",
+    "dep:nix",
+    "dep:percent-encoding",
+    "dep:sevenz-rust2",
+    "dep:tar",
+    "dep:tempfile",
+    "dep:thiserror",
+    "dep:time",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:tracing",
+    "dep:zip",
+    "dep:zstd",
+]
 files = [
-    "ui", "desktop", "context-actions", "plugins-js", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
+    "archive", "ui", "desktop", "context-actions", "plugins-js", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
     "dep:ignore", "dep:mime_guess", "dep:nix", "dep:nucleo-matcher", "dep:roxmltree", "dep:trash",
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
@@ -334,6 +352,24 @@ alacritty_terminal = { version = "=0.26.0", optional = true }
 # Audio and ISO-BMFF container metadata.
 lofty = { version = "0.25", optional = true }
 mp4-atom = { version = "0.17", optional = true }
+
+# Archive reading, indexing, extraction, and creation.
+bzip2 = { version = "0.6", optional = true }
+lzma-rust2 = { version = "0.26", optional = true }
+sevenz-rust2 = { version = "0.29", features = ["deflate", "zstd"], optional = true }
+tar = { version = "0.4", optional = true }
+zip = { version = "9.10", default-features = false, features = [
+    "aes-crypto",
+    "bzip2",
+    "deflate-flate2-zlib-rs",
+    "deflate64",
+    "lzma",
+    "ppmd",
+    "time",
+    "xz",
+    "zstd",
+], optional = true }
+zstd = { version = "0.14", optional = true }
 
 # Thumbnail rendering and image engine.
 # Thumbnail filenames, gzip/PNG CRC, and PNG metadata use already locked libraries.

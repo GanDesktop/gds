@@ -11,7 +11,8 @@ pub(in crate::pages::workspace) mod status;
 pub(in crate::pages::workspace) mod terminals;
 
 pub(in crate::pages::workspace) use dialogs::{
-    PluginInputSnapshot, render_conflict_dialog, render_name_form, render_plugin_input_dialog,
+    ArchivePasswordSnapshot, CompressSnapshot, PluginInputSnapshot, render_archive_password_dialog,
+    render_compress_dialog, render_conflict_dialog, render_name_form, render_plugin_input_dialog,
     render_unlock_volume_dialog,
 };
 pub(in crate::pages::workspace) use drag::DragHost;

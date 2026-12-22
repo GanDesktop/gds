@@ -254,6 +254,7 @@ impl Formats {
         !uris.is_empty()
             && uris.iter().all(|uri| {
                 gds::service::remote::Address::parse(uri).is_ok()
+                    || gds::service::archive::ArchiveAddress::parse(uri).is_ok()
                     || Self::local_file_uri_with_host(uri, local_hostname).is_ok()
             })
     }

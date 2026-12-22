@@ -7,8 +7,9 @@ use zgui::prelude::*;
 use zgui::reactive::spawn_local;
 
 use super::super::{
-    projection::rows::{
-        Rows, location_supports_grid, pinned_tab_locations, sync_pinned_navigation,
+    projection::{
+        capabilities::LocationCapabilities,
+        rows::{Rows, pinned_tab_locations, sync_pinned_navigation},
     },
     state::{
         context::Context,
@@ -18,7 +19,11 @@ use super::super::{
         },
     },
 };
-use super::{enrichment::EnrichmentRunner, remote::RemoteLoader};
+use super::{
+    archive::{ArchiveLoader, archive_fallback_location},
+    enrichment::EnrichmentRunner,
+    remote::RemoteLoader,
+};
 use crate::{
     entities::{
         file::{ViewMode, directory},
@@ -82,9 +87,13 @@ impl Navigator<'_> {
         let rows = Rows(self.0);
         let location = transition.location().clone();
         let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        if in_picker && matches!(location, Location::Remote(_)) {
-            self.0
-                .report_notice(i18n::text_untracked("remote-picker-local"));
+        if in_picker && !LocationCapabilities::for_location(&location).allowed_in_picker {
+            let notice_key = if matches!(location, Location::Archive(_)) {
+                "archive-picker-local"
+            } else {
+                "remote-picker-local"
+            };
+            self.0.report_notice(i18n::text_untracked(notice_key));
             if transition.sync_address_on_reject() && self.0.is_active_tab(id) {
                 rows.sync_address();
             }
@@ -118,6 +127,12 @@ impl Navigator<'_> {
         }
         let resolved = rows.resolve_path_untracked(&location);
         if transition.is_refresh() {
+            if let Location::Archive(address) = &location {
+                self.0
+                    .services()
+                    .archives
+                    .invalidate(address.archive_path());
+            }
             let cache = self.0.inspections().cache();
             if let Some(dir) = resolved.as_deref() {
                 cache.retry_failed_in(dir);
@@ -129,6 +144,7 @@ impl Navigator<'_> {
         let unavailable_volume = matches!(location, Location::Volume { .. }) && resolved.is_none();
         enum Dispatch {
             Remote(LoadRequest, gds::service::remote::Address),
+            Archive(LoadRequest, gds::service::archive::ArchiveAddress),
             Standard(LoadRequest),
             UnavailableVolume {
                 is_active: bool,
@@ -209,6 +225,7 @@ impl Navigator<'_> {
                 }
                 let dispatch = match scheme::browse(&location) {
                     scheme::Browse::Remote(address) => Dispatch::Remote(request, address.clone()),
+                    scheme::Browse::Archive(address) => Dispatch::Archive(request, address.clone()),
                     scheme::Browse::Location | scheme::Browse::Tags => Dispatch::Standard(request),
                 };
                 (had_connect_prompt, dispatch)
@@ -239,6 +256,13 @@ impl Navigator<'_> {
                 }
                 self.clear_watch(id);
                 RemoteLoader(self.0).load_remote(id, request, address, fallback_network);
+            }
+            Dispatch::Archive(request, address) => {
+                if !transition.is_refresh() && self.0.is_active_tab(id) {
+                    self.0.inputs().recursive_search.set(false);
+                }
+                self.clear_watch(id);
+                ArchiveLoader(self.0).load_archive(id, request, address);
             }
             Dispatch::Standard(request) => {
                 if !transition.is_refresh() && self.0.is_active_tab(id) {
@@ -470,18 +494,34 @@ impl Navigator<'_> {
     }
 
     pub(in crate::pages::workspace) fn cancel_location_load(&self) {
-        let (tab_id, had_connect_prompt, unopened_remote) = self.0.update(|state| {
-            let tab = state.tab_mut();
-            let had_connect_prompt = tab.awaiting_connect_request().is_some();
-            tab.navigation.cancel_pending();
-            tab.cancel_work();
-            let unopened_remote = matches!(tab.navigation.location(), Location::Remote(_))
-                && !matches!(tab.contents, Contents::Remote { .. });
-            (tab.id, had_connect_prompt, unopened_remote)
-        });
+        let (tab_id, had_connect_prompt, unopened_remote, unopened_archive) =
+            self.0.update(|state| {
+                let tab = state.tab_mut();
+                let had_connect_prompt = tab.awaiting_connect_request().is_some();
+                tab.navigation.cancel_pending();
+                tab.cancel_work();
+                let unopened_remote = matches!(tab.navigation.location(), Location::Remote(_))
+                    && !matches!(tab.contents, Contents::Remote { .. });
+                let unopened_archive = match tab.navigation.location() {
+                    Location::Archive(address)
+                        if !matches!(tab.contents, Contents::Archive { .. }) =>
+                    {
+                        archive_fallback_location(address)
+                    }
+                    _ => None,
+                };
+                (
+                    tab.id,
+                    had_connect_prompt,
+                    unopened_remote,
+                    unopened_archive,
+                )
+            });
         self.cancel_open_connector_if_owned(had_connect_prompt);
         if unopened_remote {
             self.open_in_tab(tab_id, Location::Network);
+        } else if let Some(parent) = unopened_archive {
+            self.open_in_tab(tab_id, parent);
         } else {
             Rows(self.0).sync_address();
         }
@@ -511,9 +551,16 @@ impl Navigator<'_> {
 
     pub(in crate::pages::workspace) fn new_tab(&self, location: Option<Location>) {
         let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        if in_picker && matches!(location, Some(Location::Remote(_))) {
-            self.0
-                .report_notice(i18n::text_untracked("remote-picker-local"));
+        if in_picker
+            && let Some(loc) = location.as_ref()
+            && !LocationCapabilities::for_location(loc).allowed_in_picker
+        {
+            let notice_key = if matches!(loc, Location::Archive(_)) {
+                "archive-picker-local"
+            } else {
+                "remote-picker-local"
+            };
+            self.0.report_notice(i18n::text_untracked(notice_key));
             return;
         }
         let rows = Rows(self.0);
@@ -826,7 +873,7 @@ impl Navigator<'_> {
             let mut state = self.0.0.state.borrow_mut();
             let tab = state.tab_mut();
             if tab.is_recursive_search_active()
-                || !location_supports_grid(tab.navigation.location())
+                || !LocationCapabilities::for_location(tab.navigation.location()).supports_grid
             {
                 None
             } else {

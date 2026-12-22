@@ -171,6 +171,9 @@ pub(super) fn context_popup_entries(
         Surface::RemoteDirectory { tab, x, y, .. } => {
             Some((x, y, remote_directory_entries(ctx, tab)))
         }
+        Surface::ArchiveDirectory { x, y, .. } => {
+            Some((x, y, super::archive::archive_directory_entries(ctx)))
+        }
         Surface::Trash { x, y, .. } => Some((x, y, trash_entries(ctx, false))),
         Surface::Tab { id, x, y } => ctx
             .read_untracked(|state| {
@@ -395,6 +398,7 @@ fn selection_entries(ctx: &Context, row: &Row) -> Vec<MenuEntry> {
         Row::Volume(volume) => volume_entries(ctx, volume),
         Row::Tag(_) | Row::Place(_) => place_entries(ctx, row),
         Row::Remote(entry) => remote_entries(ctx, entry),
+        Row::Archive(entry) => super::archive::archive_selection_entries(ctx, entry),
         Row::File(_)
             if ctx.read_untracked(|state| {
                 matches!(state.tab().navigation.location(), Location::Tags(_))
@@ -881,6 +885,13 @@ fn recent_file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
                 false,
                 open_selected_with,
             ));
+            if crate::pages::workspace::operations::is_candidate_archive_name(&entry.path) {
+                entries.extend(super::archive::local_archive_browse_entries(
+                    ctx,
+                    &entry.path,
+                    false,
+                ));
+            }
         }
         entries.push(menu_item_entry(
             ctx,
@@ -1003,6 +1014,13 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
                 unavailable,
                 open_selected_with,
             ));
+            if crate::pages::workspace::operations::is_candidate_archive_name(&entry.path) {
+                entries.extend(super::archive::local_archive_browse_entries(
+                    ctx,
+                    &entry.path,
+                    unavailable,
+                ));
+            }
             #[cfg(unix)]
             if entry.is_desktop_file()
                 && entry.details.read_only != Some(true)
@@ -1111,6 +1129,13 @@ fn file_entries(ctx: &Context, entry: &Entry) -> Vec<MenuEntry> {
         if entry.kind != EntryKind::SymbolicLink {
             entries.push(edit_properties_entry(ctx, entry, busy || unavailable));
         }
+        entries.push(MenuEntry::Separator);
+    }
+    if !picker
+        && let Some(compress) =
+            super::archive::local_compress_entry(ctx, &selected, busy || unavailable)
+    {
+        entries.push(compress);
         entries.push(MenuEntry::Separator);
     }
     if !picker {

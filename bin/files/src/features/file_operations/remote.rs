@@ -2,11 +2,9 @@
 pub(crate) mod job;
 #[cfg(test)]
 mod mock;
-pub(crate) mod preview;
 mod resource;
 mod transfer;
 pub(crate) use job::{RemoteStep, RemoteTransferJob, RemoteTransferReport};
-pub(crate) use preview::PreviewSession;
 pub(crate) use resource::Resource;
 pub(crate) use transfer::{CopyOptions, Progress, copy, delete};
 

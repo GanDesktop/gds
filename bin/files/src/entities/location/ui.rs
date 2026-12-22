@@ -278,6 +278,13 @@ impl Location {
         match self {
             Self::Directory(path) => FileIcon::directory_icon(Path::new(path)),
             Self::Remote(_) | Self::Network => IconName::Network,
+            Self::Archive(address) => {
+                if address.is_root() {
+                    IconName::FileArchive
+                } else {
+                    IconName::Folder
+                }
+            }
             Self::Volume { .. } | Self::Volumes => IconName::HardDrive,
             Self::Tags(_) => IconName::Tag,
             Self::Recent => IconName::Clock,
@@ -290,6 +297,17 @@ impl Location {
         match self {
             Self::Directory(path) => FileIcon::directory_icon_candidates(Path::new(path)),
             Self::Remote(_) => IconCandidates::from(vec!["folder-remote", "network-server"]),
+            Self::Archive(address) => {
+                if address.is_root() {
+                    IconCandidates::from(vec![
+                        "package-x-generic",
+                        "application-zip",
+                        "application-x-archive",
+                    ])
+                } else {
+                    IconCandidates::from("folder")
+                }
+            }
             Self::Volume { .. } => IconCandidates::from("drive-harddisk"),
             Self::Volumes => Collection::Volumes.icon_candidates(),
             Self::Network => Collection::Network.icon_candidates(),
@@ -305,6 +323,7 @@ impl Location {
             Self::Tags(address) if !address.tag().is_empty() => address.label().to_owned(),
             Self::Tags(_) => i18n::text("tags-title"),
             Self::Remote(address) => address.name(),
+            Self::Archive(address) => address.name(),
             Self::Directory(path) => Path::new(path)
                 .file_name()
                 .unwrap_or(path)

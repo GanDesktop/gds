@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-use gds::service::{remote, task_manager::Owner as TaskOwner};
+use gds::service::{archive, remote, task_manager::Owner as TaskOwner};
 
 static NEXT_WATCH_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_PLACE_INSPECTION_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -59,9 +59,16 @@ impl HistoryView for Visit {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::pages::workspace) struct ArchiveRow {
+    pub address: archive::ArchiveAddress,
+    pub meta: archive::EntryMeta,
+}
+
 pub(in crate::pages::workspace) enum Contents {
     Unavailable(String),
     EmptyRemote,
+    EmptyArchive,
     Directory,
     Recent(Vec<directory::Entry>),
     Places(Vec<Location>),
@@ -79,6 +86,11 @@ pub(in crate::pages::workspace) enum Contents {
         listing: remote::Listing,
         session: remote::Session,
     },
+    Archive {
+        address: archive::ArchiveAddress,
+        index: Arc<archive::ArchiveIndex>,
+        entries: Vec<ArchiveRow>,
+    },
     Volumes,
 }
 
@@ -95,6 +107,7 @@ pub(in crate::pages::workspace) enum RowKey {
     Trash(std::ffi::OsString),
     Tag(String),
     Remote(remote::Address),
+    Archive(archive::ArchiveAddress),
     Volume(volumes::VolumeId),
 }
 
@@ -105,6 +118,7 @@ pub(in crate::pages::workspace) enum Row {
     Trash(recycle::Entry),
     Tag(String),
     Remote(remote::Entry),
+    Archive(ArchiveRow),
     Volume(volumes::Volume),
 }
 
@@ -118,6 +132,7 @@ impl Row {
             Self::Trash(entry) => RowKey::Trash(entry.id.clone()),
             Self::Tag(tag) => RowKey::Tag(tag.clone()),
             Self::Remote(entry) => RowKey::Remote(entry.address.clone()),
+            Self::Archive(row) => RowKey::Archive(row.address.clone()),
             Self::Volume(volume) => RowKey::Volume(volume.id.clone()),
         }
     }
@@ -148,6 +163,7 @@ impl Row {
             Self::Trash(entry) => entry.name.to_string_lossy().into_owned(),
             Self::Tag(tag) => tag.rsplit('/').next().unwrap_or(tag).to_owned(),
             Self::Remote(entry) => entry.name.clone(),
+            Self::Archive(row) => row.meta.name.clone(),
             Self::Volume(volume) => volume.name.clone(),
         }
     }
@@ -167,6 +183,7 @@ impl Row {
                 str_starts_with_lowercase(leaf, lowercase_prefix)
             }
             Self::Remote(entry) => str_starts_with_lowercase(&entry.name, lowercase_prefix),
+            Self::Archive(row) => str_starts_with_lowercase(&row.meta.name, lowercase_prefix),
             Self::Volume(volume) => str_starts_with_lowercase(&volume.name, lowercase_prefix),
         }
     }
@@ -196,6 +213,12 @@ impl Row {
                     IconName::File
                 }
             }
+            Self::Archive(row) => match row.meta.kind {
+                archive::EntryKind::Directory => IconName::Folder,
+                archive::EntryKind::SymbolicLink => IconName::Link,
+                archive::EntryKind::Other => IconName::FileQuestionMark,
+                archive::EntryKind::File => IconName::File,
+            },
             Self::Volume(_) => IconName::HardDrive,
         }
     }
@@ -263,6 +286,7 @@ impl ActivePlaceInspection {
 pub(in crate::pages::workspace) enum TabWork {
     Loading(ActiveLoad),
     AwaitingConnect { request_id: u64 },
+    AwaitingPassword { request_id: u64 },
     InspectingPlaces(ActivePlaceInspection),
 }
 
@@ -270,7 +294,7 @@ impl TabWork {
     pub fn cancel(self) {
         match self {
             Self::Loading(load) => load.cancel(),
-            Self::AwaitingConnect { .. } => {}
+            Self::AwaitingConnect { .. } | Self::AwaitingPassword { .. } => {}
             Self::InspectingPlaces(inspection) => inspection.cancel(),
         }
     }
@@ -358,6 +382,7 @@ impl Tab {
             Location::Trash => Contents::Trash(Vec::new()),
             Location::Volumes => Contents::Volumes,
             Location::Remote(_) => Contents::EmptyRemote,
+            Location::Archive(_) => Contents::EmptyArchive,
         };
         Self {
             id,
@@ -396,6 +421,11 @@ impl Tab {
         self.work = Some(TabWork::AwaitingConnect { request_id });
     }
 
+    pub fn set_awaiting_password(&mut self, request_id: u64) {
+        self.cancel_work();
+        self.work = Some(TabWork::AwaitingPassword { request_id });
+    }
+
     pub fn set_place_inspection(&mut self, work: TaskOwner) -> u64 {
         self.cancel_work();
         let inspection = ActivePlaceInspection::new(work);
@@ -407,7 +437,10 @@ impl Tab {
     pub fn clear_load_work(&mut self, request_id: u64) {
         let matches = match self.work.as_ref() {
             Some(TabWork::Loading(active)) => active.request_id() == request_id,
-            Some(TabWork::AwaitingConnect { request_id: active }) => *active == request_id,
+            Some(
+                TabWork::AwaitingConnect { request_id: active }
+                | TabWork::AwaitingPassword { request_id: active },
+            ) => *active == request_id,
             Some(TabWork::InspectingPlaces(_)) | None => false,
         };
         if matches {
@@ -438,7 +471,11 @@ impl Tab {
     pub fn has_active_load(&self) -> bool {
         matches!(
             self.work.as_ref(),
-            Some(TabWork::Loading(_) | TabWork::AwaitingConnect { .. })
+            Some(
+                TabWork::Loading(_)
+                    | TabWork::AwaitingConnect { .. }
+                    | TabWork::AwaitingPassword { .. }
+            )
         )
     }
 
@@ -819,7 +856,10 @@ impl State {
     pub fn allows_multiple(&self) -> bool {
         matches!(
             self.tab().contents,
-            Contents::Directory | Contents::Trash(_) | Contents::Remote { .. }
+            Contents::Directory
+                | Contents::Trash(_)
+                | Contents::Remote { .. }
+                | Contents::Archive { .. }
         ) && self
             .picker
             .as_ref()

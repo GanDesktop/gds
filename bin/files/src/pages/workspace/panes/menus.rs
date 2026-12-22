@@ -1,6 +1,7 @@
 //! Application and selection menus, and the persisted column-layout editor.
 
 mod actions;
+mod archive;
 mod columns;
 mod custom_actions;
 mod entries;

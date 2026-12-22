@@ -45,6 +45,11 @@ pub(super) fn open_selected_tab(ctx: &Context) {
             Row::Remote(entry) if entry.kind == gds::service::remote::EntryKind::Directory => {
                 Location::Remote(entry.address)
             }
+            Row::Archive(entry)
+                if entry.meta.kind == gds::service::archive::EntryKind::Directory =>
+            {
+                Location::Archive(entry.address)
+            }
             Row::Volume(volume) if !volume.mount_points.is_empty() => {
                 devices.open_volume(&volume.id, true);
                 continue;
@@ -213,6 +218,7 @@ pub(super) fn copy_selected_paths(ctx: &Context) {
         rows.into_iter()
             .filter_map(|row| match row {
                 Row::Remote(entry) => Some(Ok(entry.address.uri().to_owned())),
+                Row::Archive(entry) => Some(Ok(entry.address.uri())),
                 Row::Tag(_) => place_location(&row).map(|location| Ok(location.display_address())),
                 Row::Place(location) => Some(match location.local_path() {
                     Some(path) => path.to_str().map(ToOwned::to_owned).ok_or_else(|| {
@@ -234,6 +240,12 @@ pub(super) fn copy_selected_paths(ctx: &Context) {
         Ok(_) => {}
         Err(error) => ctx.report_notice(error.to_string()),
     }
+}
+
+pub(super) fn toggle_show_hidden(ctx: &Context) {
+    ctx.edit_preferences(|prefs| {
+        prefs.files.show_hidden = !prefs.files.show_hidden;
+    });
 }
 
 pub(super) fn change_volume(ctx: &Context, action: volumes::DeviceAction) {

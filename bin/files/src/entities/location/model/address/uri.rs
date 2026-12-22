@@ -10,6 +10,8 @@ pub(crate) enum Error {
     Url(#[from] url::ParseError),
     #[error(transparent)]
     Remote(#[from] gds::service::remote::Error),
+    #[error(transparent)]
+    Archive(#[from] gds::service::archive::Error),
 }
 
 impl Location {
@@ -25,6 +27,7 @@ impl Location {
             Self::Tags(tag) => Ok(tag.uri()),
             Self::Directory(path) => Self::file_uri(Path::new(path)),
             Self::Remote(address) => Ok(address.uri().to_owned()),
+            Self::Archive(address) => Ok(address.uri()),
             Self::Volume { identity, relative } => {
                 let (kind, id) = match identity {
                     VolumeIdentity::Stable(id) => ("stable", id),

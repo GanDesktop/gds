@@ -1,12 +1,14 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-use super::PreviewSession;
+use gds::service::task_manager::Supervisor;
+
+use super::{PreviewDirGuard, PreviewSession};
 
 #[test]
-fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() {
+fn preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() {
     let root = tempfile::tempdir().expect("isolated tempdir");
-    let preview_root = root.path().join("cache/gds/files/remote-preview");
+    let preview_root = root.path().join("cache/gds/files/preview");
     let session = PreviewSession::default();
     let store = session.with_root(preview_root.clone());
 
@@ -32,14 +34,14 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
     drop(transient);
     assert!(!transient_path.exists());
 
-    // 2. Sealing sets 0o400 read-only on the downloaded file and registers for session cleanup.
+    // 2. Sealing sets 0o400 read-only on the staged file and registers for session cleanup.
     let active = store.allocate().expect("allocate active preview dir");
     let active_dir = active.path().to_path_buf();
     let preview_file = active_dir.join("invoice.pdf");
-    fs::write(&preview_file, b"%PDF-1.7").expect("write downloaded preview");
+    fs::write(&preview_file, b"%PDF-1.7").expect("write staged preview");
     let sealed = active
         .seal_and_register(&preview_file)
-        .expect("seal downloaded preview");
+        .expect("seal staged preview");
     assert_eq!(sealed, preview_file);
     assert_eq!(
         fs::symlink_metadata(&sealed)
@@ -65,7 +67,7 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
     assert!(live_dir.exists());
     assert!(active_dir.exists());
 
-    // Another process owner can use the same cache root without sharing the cleanup list.
+    // 4. Another process owner can use the same cache root without sharing the cleanup list.
     let other_session = PreviewSession::default();
     let other_dir = other_session
         .with_root(preview_root.clone())
@@ -98,4 +100,71 @@ fn remote_preview_store_enforces_private_modes_readonly_seal_and_stale_sweeps() 
     symlink(&real_target, &symlink_root).expect("create symlink root");
     let bad_store = session.with_root(symlink_root);
     assert!(bad_store.allocate().is_err());
+}
+
+#[test]
+fn store_named_rejects_non_single_segment_subdirs() {
+    let session = PreviewSession::default();
+    for bad in ["", ".", "..", "a/b", "/abs", "nested/dir"] {
+        let err = session
+            .store_named(bad)
+            .expect_err("invalid subdir must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn preview_dir_guard_cleans_up_via_scope_on_cleanup_now_and_drop() {
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let preview_root = root.path().join("preview");
+    let session = PreviewSession::default();
+    let store = session.with_root(preview_root);
+    let supervisor = Supervisor::new(false).expect("tokio supervisor");
+    let scope = supervisor.scope();
+
+    let dir_explicit = store.allocate().expect("allocate explicit guard dir");
+    let explicit_path = dir_explicit.path().to_path_buf();
+    assert!(explicit_path.exists());
+
+    let dir_dropped = store.allocate().expect("allocate dropped guard dir");
+    let dropped_path = dir_dropped.path().to_path_buf();
+    assert!(dropped_path.exists());
+
+    supervisor
+        .block_on(async {
+            let mut guard = PreviewDirGuard::new(scope.clone(), dir_explicit);
+            assert_eq!(guard.path(), Some(explicit_path.as_path()));
+            guard.cleanup_now().await;
+            assert!(guard.path().is_none());
+            assert!(!explicit_path.exists());
+
+            let dropped_guard = PreviewDirGuard::new(scope.clone(), dir_dropped);
+            assert_eq!(dropped_guard.path(), Some(dropped_path.as_path()));
+            drop(dropped_guard);
+        })
+        .expect("run preview guard checks");
+
+    supervisor.shutdown();
+    assert!(!dropped_path.exists());
+}
+
+#[test]
+fn archive_preview_subdir_is_included_in_startup_sweep_and_sweeps_stale_dirs() {
+    assert!(super::SWEEP_SUBDIRS.contains(&"archive-preview"));
+
+    let root = tempfile::tempdir().expect("isolated tempdir");
+    let archive_preview_root = root.path().join("cache/gds/files/archive-preview");
+    let session = PreviewSession::default();
+    let store = session.with_root(archive_preview_root.clone());
+    let stale_handle = store.allocate().expect("allocate archive preview root");
+    let stale_path = stale_handle.path().to_path_buf();
+    let dead_dir = archive_preview_root.join("p999999999-crashed");
+    fs::create_dir(&dead_dir).expect("create stale archive preview dir");
+    fs::write(dead_dir.join("cached.txt"), b"stale").expect("write stale file");
+
+    let swept = store.sweep_stale().expect("sweep archive previews");
+    assert_eq!(swept, 1);
+    assert!(!dead_dir.exists());
+    drop(stale_handle);
+    assert!(!stale_path.exists());
 }

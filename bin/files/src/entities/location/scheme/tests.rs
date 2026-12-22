@@ -158,4 +158,36 @@ fn parent_and_browse_dispatch_exhaustively_across_locations() {
     assert_eq!(browse(&Location::Favorites), Browse::Location);
     assert_eq!(parent(&Location::Volumes), None);
     assert_eq!(browse(&Location::Volumes), Browse::Location);
+
+    let archive_root = gds::service::archive::ArchiveAddress::root("/tmp/docs/pack #1%.zip");
+    let archive_sub = archive_root.child("a b").expect("child dir");
+    let archive_leaf = archive_sub.child("文档").expect("nested dir");
+    let loc_root = Location::Archive(archive_root.clone());
+    let loc_sub = Location::Archive(archive_sub.clone());
+    let loc_leaf = Location::Archive(archive_leaf.clone());
+
+    assert_eq!(
+        parse(&loc_root.uri().expect("root uri")).expect("parse root"),
+        loc_root
+    );
+    assert_eq!(
+        parse(&loc_leaf.uri().expect("leaf uri")).expect("parse leaf"),
+        loc_leaf
+    );
+    assert_eq!(browse(&loc_root), Browse::Archive(&archive_root));
+    assert_eq!(browse(&loc_leaf), Browse::Archive(&archive_leaf));
+    assert_eq!(parent(&loc_leaf), Some(loc_sub.clone()));
+    assert_eq!(parent(&loc_sub), Some(loc_root.clone()));
+    assert_eq!(parent(&loc_root), Some(Location::from("/tmp/docs")));
+    assert_eq!(
+        parse(&format!(
+            "ARCHIVE://{}",
+            archive_leaf
+                .uri()
+                .strip_prefix("archive://")
+                .expect("archive scheme")
+        ))
+        .expect("case-insensitive archive scheme"),
+        loc_leaf
+    );
 }

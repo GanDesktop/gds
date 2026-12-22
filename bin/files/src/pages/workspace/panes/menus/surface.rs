@@ -113,6 +113,9 @@ fn install_menu_validity_effect(ctx: &Context) {
                             if listing.address == address
                     )
             }),
+            Surface::ArchiveDirectory { tab, address, .. } => {
+                origin.read(|state| super::archive::archive_surface_matches(state, tab, &address))
+            }
             Surface::Trash { tab, .. } => origin.read(|state| {
                 state.tab().id == tab
                     && matches!(state.tab().navigation.location(), Location::Trash)
@@ -187,6 +190,7 @@ enum ContextPopupKey {
     Selection(SelectionTarget),
     Directory(DirectoryTarget),
     RemoteDirectory(u64, gds::service::remote::Address),
+    ArchiveDirectory(u64, gds::service::archive::ArchiveAddress),
     Trash(u64),
     Tab(u64),
     Volume(String),
@@ -213,6 +217,11 @@ impl ContextPopupDescriptor {
             }
             Surface::RemoteDirectory { tab, address, x, y } => (
                 ContextPopupKey::RemoteDirectory(*tab, address.clone()),
+                *x,
+                *y,
+            ),
+            Surface::ArchiveDirectory { tab, address, x, y } => (
+                ContextPopupKey::ArchiveDirectory(*tab, address.clone()),
                 *x,
                 *y,
             ),
@@ -586,6 +595,10 @@ pub(super) fn show_context_menu(ctx: &Context) {
                 y: port.y + 11.0,
             },
         );
+    } else if let Some(surface) = ctx.read_untracked(|state| {
+        super::archive::archive_directory_surface(state, port.x + 11.0, port.y + 11.0)
+    }) {
+        open_context_surface(ctx, surface);
     }
 }
 
@@ -693,6 +706,10 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
             }
         }) {
             open_context_surface(&open, Surface::RemoteDirectory { tab, address, x, y });
+        } else if let Some(surface) =
+            open.read_untracked(|state| super::archive::archive_directory_surface(state, x, y))
+        {
+            open_context_surface(&open, surface);
         }
     };
     let trigger_menu = trigger.clone();

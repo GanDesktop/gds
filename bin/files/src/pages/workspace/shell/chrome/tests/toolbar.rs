@@ -140,6 +140,47 @@ fn virtual_location_and_remote_breadcrumbs_render_localized_scheme_chips() {
         assert_eq!(remote_crumbs[3].location, remote.parent().map(Location::Remote));
         assert_eq!(remote_crumbs[4].location, Some(Location::Remote(remote)));
         assert!(remote_crumbs[1..].iter().all(|c| c.separated && !c.scheme));
+
+        let archive_root = gds::service::archive::ArchiveAddress::root("/tmp/docs/pack.zip");
+        let root_crumbs = Breadcrumb::for_location(&Location::Archive(archive_root.clone()), None);
+        assert_eq!(root_crumbs.len(), 4);
+        assert_eq!(root_crumbs[0].label, "/");
+        assert!(!root_crumbs[0].current);
+        assert_eq!(root_crumbs[1].label, "tmp/");
+        assert!(!root_crumbs[1].current);
+        assert_eq!(root_crumbs[2].label, "docs/");
+        assert!(!root_crumbs[2].current);
+        assert_eq!(
+            root_crumbs[2].location,
+            Some(Location::from(Path::new("/tmp/docs")))
+        );
+        assert_eq!(root_crumbs[3].label, "pack.zip");
+        assert_eq!(root_crumbs[3].icon, Some(gds::ui::IconName::FileArchive));
+        assert!(root_crumbs[3].current);
+        assert_eq!(
+            root_crumbs[3].location,
+            Some(Location::Archive(archive_root.clone()))
+        );
+
+        let nested = archive_root
+            .child("alpha")
+            .expect("alpha")
+            .child("beta")
+            .expect("beta");
+        let nested_crumbs = Breadcrumb::for_location(&Location::Archive(nested.clone()), None);
+        assert_eq!(nested_crumbs.len(), 6);
+        assert!(!nested_crumbs[3].current);
+        assert_eq!(nested_crumbs[4].label, "alpha");
+        assert!(nested_crumbs[4].separated);
+        assert!(!nested_crumbs[4].current);
+        assert_eq!(
+            nested_crumbs[4].location,
+            Some(Location::Archive(archive_root.child("alpha").expect("alpha")))
+        );
+        assert_eq!(nested_crumbs[5].label, "beta");
+        assert!(nested_crumbs[5].separated);
+        assert!(nested_crumbs[5].current);
+        assert_eq!(nested_crumbs[5].location, Some(Location::Archive(nested)));
     });
     root.unmount();
 }

@@ -1,4 +1,6 @@
 //! Runtime capabilities consumed by application code and UI adapters.
+#[cfg(feature = "archive")]
+pub mod archive;
 #[cfg(feature = "system-fonts")]
 pub mod fonts;
 #[cfg(feature = "desktop")]

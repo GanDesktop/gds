@@ -278,6 +278,7 @@ impl Browser {
                 volumes,
                 device_drain_observer_started: Cell::new(false),
                 previews,
+                archives: gds::service::archive::ArchiveCache::default(),
                 clipboard: Clipboard::for_application(&Gds::current()),
                 preferences: preference_service,
                 scripts,
@@ -305,6 +306,7 @@ impl Browser {
                 browser.focus().clear_pending_focus();
                 browser.cancel_all_background_tasks();
                 browser.inspections().retire();
+                browser.services().archives.clear_all_passwords();
                 browser.services().tasks.cancel();
             }
         });
@@ -416,7 +418,12 @@ impl Browser {
                     .tabs
                     .iter()
                     .filter(|tab| {
-                        matches!(tab.contents, Contents::Directory | Contents::Remote { .. })
+                        matches!(
+                            tab.contents,
+                            Contents::Directory
+                                | Contents::Remote { .. }
+                                | Contents::Archive { .. }
+                        )
                     })
                     .map(|tab| tab.id)
                     .collect::<Vec<_>>();
@@ -564,6 +571,22 @@ impl Browser {
         for uri in uris {
             match parser.parse(&uri) {
                 Ok(location) => {
+                    let location = match location {
+                        Location::Directory(ref raw_path) => {
+                            let path = std::path::Path::new(raw_path);
+                            if path.is_file()
+                                && gds::service::archive::detect_format(path)
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                            {
+                                Location::Archive(gds::service::archive::ArchiveAddress::root(path))
+                            } else {
+                                location
+                            }
+                        }
+                        other => other,
+                    };
                     if !locations.contains(&location) {
                         locations.push(location);
                     }

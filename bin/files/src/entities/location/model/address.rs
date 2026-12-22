@@ -14,6 +14,7 @@ pub(crate) enum Location {
     Tags(TagAddress),
     Directory(OsString),
     Remote(gds::service::remote::Address),
+    Archive(gds::service::archive::ArchiveAddress),
     Recent,
     Favorites,
     Network,
@@ -36,6 +37,7 @@ impl Location {
         match self {
             Self::Directory(path) => Path::new(path).display().to_string(),
             Self::Tags(address) => address.display_uri(),
+            Self::Archive(address) => address.display_address(),
             _ => self
                 .uri()
                 .expect("non-filesystem locations always have a URI"),

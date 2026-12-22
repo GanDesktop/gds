@@ -497,3 +497,63 @@ details-email-from = Email sender
 details-email-subject = Email subject
 details-email-message-id = Email message ID
 details-charset = Character encoding
+
+archive-compressed-size = Compressed size
+archive-browse = Browse archive
+archive-browse-new-tab = Browse archive in new tab
+archive-loading = Reading archive…
+archive-extracting-preview = Extracting preview…
+archive-preview-too-large = This file exceeds the preview size limit ({ $limit }).
+archive-picker-local = Archives cannot be opened in the file picker.
+archive-password-title = Unlock archive
+archive-password-message = “{ $name }” is encrypted. Enter its password to browse or preview its contents.
+archive-password-placeholder = Password…
+archive-password-required = Enter a password.
+archive-password-wrong = Incorrect password. Please try again.
+archive-password-unlock = Unlock
+archive-extract-here = Extract Here
+archive-extract-to = Extract To…
+archive-extract-all = Extract All…
+archive-extract-selected = Extract Selected…
+archive-extracting = Extracting archive…
+archive-extract-done = { $count ->
+    [one] Extracted { $count } item
+   *[other] Extracted { $count } items
+    }
+archive-extract-done-skipped = Extracted { $succeeded } items, skipped { $skipped }.
+archive-extract-cancelled = Extraction cancelled.
+archive-extract-failed = Could not extract archive: { $error }
+archive-extract-notify-title = Extraction complete
+archive-extract-notify-failed-title = Extraction failed
+archive-task-running = An archive operation is already running in this tab.
+archive-paste-local-only = Archive items can only be pasted into a local folder.
+archive-compress = Compress…
+archive-compress-title = Compress to archive
+archive-compress-single-summary = Compress “{ $name }”
+archive-compress-sources-count = { $count ->
+    [one] Compress { $count } item
+   *[other] Compress { $count } items
+    }
+archive-compress-name-label = Archive name
+archive-compress-name-placeholder = archive.zip
+archive-compress-format-label = Format
+archive-compress-level-label = Compression level
+archive-compress-level-fast = Fast
+archive-compress-level-normal = Normal
+archive-compress-level-maximum = Maximum
+archive-compress-password-label = Password (optional)
+archive-compress-password-placeholder = Leave empty for no password
+archive-compress-password-hint = Encrypts archive contents with AES-256.
+archive-compress-confirm-password-label = Confirm password
+archive-compress-confirm-password-placeholder = Re-enter password
+archive-compress-encrypt-filenames = Encrypt file names
+archive-compress-error-empty-name = Enter an archive name.
+archive-compress-error-invalid-name = The archive name cannot contain path separators or control characters.
+archive-compress-error-password-mismatch = Passwords do not match.
+archive-compress-submit = Compress
+archive-compress-working = Creating archive…
+archive-compress-done = Created archive “{ $name }”
+archive-compress-cancelled = Archive creation cancelled.
+archive-compress-failed = Could not create archive: { $error }
+archive-compress-notify-title = Archive created
+archive-compress-notify-failed-title = Archive creation failed

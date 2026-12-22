@@ -1,7 +1,5 @@
 //! File list, grid tile, and fallback icon/thumbnail artwork rendering.
 
-use std::ffi::OsStr;
-
 use gds::appearance::icon_theme::IconStyle;
 use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
 use gds::ui::{IconCandidates, IconName, IconProps, ThemedIconProps};
@@ -17,7 +15,12 @@ use crate::entities::file::{
 use crate::entities::location::{Collection, Location, volume_icon_candidates};
 
 use super::Inspection;
-use crate::pages::workspace::state::{context::Context, model::Row};
+use crate::pages::workspace::{
+    projection::virtual_entry::{
+        AsVirtualEntry, virtual_entry_artwork, virtual_entry_icon_candidates,
+    },
+    state::{context::Context, model::Row},
+};
 
 const ARTWORK_SHEET: &str = "gds-files-workspace-artwork";
 
@@ -54,20 +57,24 @@ pub(super) fn row_icon_candidates(ctx: &Context, row: &Row) -> IconCandidates {
             EntryKind::SymbolicLink | EntryKind::Unknown => IconCandidates::empty(),
             EntryKind::Other => IconCandidates::from("application-octet-stream"),
         },
-        Row::Remote(entry) => match entry.kind {
-            gds::service::remote::EntryKind::Directory => IconCandidates::from("folder"),
-            gds::service::remote::EntryKind::File => FileIcon::candidates_for_content(
-                content_type_from_filename(OsStr::new(&entry.name)).as_ref(),
-            ),
-            gds::service::remote::EntryKind::SymbolicLink => {
-                content_type_from_filename(OsStr::new(&entry.name))
-                    .map_or_else(IconCandidates::empty, |content| {
-                        FileIcon::candidates_for_content(Some(&content))
-                    })
-            }
-            gds::service::remote::EntryKind::Other => IconCandidates::empty(),
-        },
+        Row::Remote(entry) => virtual_entry_icon_candidates(entry.as_virtual_entry()),
+        Row::Archive(entry) => virtual_entry_icon_candidates(entry.as_virtual_entry()),
         Row::Tag(_) => Collection::Tags.icon_candidates(),
+    }
+}
+
+pub(super) fn archive_row_icon(
+    row: &crate::pages::workspace::state::model::ArchiveRow,
+) -> FileIcon {
+    let (base, badge, _) = virtual_entry_artwork(row.as_virtual_entry());
+    let badge = if row.meta.encrypted {
+        Some(IconName::Lock)
+    } else {
+        badge
+    };
+    match badge {
+        Some(badge_icon) => FileIcon::badged(base, badge_icon),
+        None => FileIcon::plain(base),
     }
 }
 
@@ -123,6 +130,7 @@ impl Inspection<'_> {
             Row::File(entry) => FileIcon::is_directory(entry),
             Row::Trash(entry) => entry.kind == EntryKind::Directory,
             Row::Remote(entry) => entry.kind == gds::service::remote::EntryKind::Directory,
+            Row::Archive(entry) => entry.meta.kind == gds::service::archive::EntryKind::Directory,
             Row::Place(Location::Directory(_)) => true,
             _ => false,
         };
@@ -165,6 +173,7 @@ impl Inspection<'_> {
 
         let icon = match row {
             Row::File(entry) => FileIcon::for_entry(entry),
+            Row::Archive(entry) => archive_row_icon(entry),
             _ => FileIcon::plain(row.icon()),
         };
         let slot_ref = NodeRef::new();
@@ -195,6 +204,7 @@ impl Inspection<'_> {
             Row::File(entry) => FileIcon::is_directory(entry),
             Row::Trash(entry) => entry.kind == EntryKind::Directory,
             Row::Remote(entry) => entry.kind == gds::service::remote::EntryKind::Directory,
+            Row::Archive(entry) => entry.meta.kind == gds::service::archive::EntryKind::Directory,
             Row::Place(Location::Directory(_)) => true,
             _ => false,
         };
@@ -242,6 +252,9 @@ impl Inspection<'_> {
             }
             Row::Trash(_) => {
                 file_artwork_view(FileIcon::plain(row.icon()), candidates, size, is_directory)
+            }
+            Row::Archive(entry) => {
+                file_artwork_view(archive_row_icon(entry), candidates, size, is_directory)
             }
             _ => file_artwork_view(FileIcon::plain(row.icon()), candidates, size, is_directory),
         };

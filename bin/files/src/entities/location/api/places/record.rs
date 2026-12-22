@@ -91,6 +91,7 @@ pub(super) enum ViewKind {
     Defaults,
     Directory,
     Remote,
+    Archive,
     Recent,
     Favorites,
     Network,
@@ -132,6 +133,10 @@ impl ViewKey {
                     key.identity = address.uri().to_owned();
                     ViewKind::Remote
                 }
+                Location::Archive(address) => {
+                    key.identity = address.uri();
+                    ViewKind::Archive
+                }
                 Location::Recent => ViewKind::Recent,
                 Location::Favorites => ViewKind::Favorites,
                 Location::Network => ViewKind::Network,
@@ -166,6 +171,10 @@ impl ViewKey {
             ViewKind::Directory => Location::Directory(serde_json::from_slice(&self.path)?),
             ViewKind::Remote => Location::Remote(
                 gds::service::remote::Address::parse(&self.identity)
+                    .map_err(|error| super::Error::Remote(error.to_string()))?,
+            ),
+            ViewKind::Archive => Location::Archive(
+                gds::service::archive::ArchiveAddress::parse(&self.identity)
                     .map_err(|error| super::Error::Remote(error.to_string()))?,
             ),
             ViewKind::Recent => Location::Recent,

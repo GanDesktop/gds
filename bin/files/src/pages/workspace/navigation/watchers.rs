@@ -277,6 +277,19 @@ impl Navigator<'_> {
         child_name: &'static str,
         spawn_watcher: impl FnOnce(Scope, CancellationToken, mpsc::UnboundedSender<()>, &Tab),
     ) {
+        self.start_collection_watch_with(id, expected, child_name, spawn_watcher, |ctx, id| {
+            Navigator(ctx).refresh_tab(id);
+        });
+    }
+
+    fn start_collection_watch_with(
+        &self,
+        id: u64,
+        expected: Location,
+        child_name: &'static str,
+        spawn_watcher: impl FnOnce(Scope, CancellationToken, mpsc::UnboundedSender<()>, &Tab),
+        on_refresh: impl Fn(&super::super::state::context::Context, u64) + 'static,
+    ) {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let generation = {
             let mut state = self.0.0.state.borrow_mut();
@@ -306,13 +319,45 @@ impl Navigator<'_> {
                         })
                     });
                     if should_refresh {
-                        Navigator(&ctx).refresh_tab(id);
+                        on_refresh(&ctx, id);
                     } else {
                         break;
                     }
                 }
             }));
         });
+    }
+
+    pub(super) fn start_archive_watch(
+        &self,
+        id: u64,
+        address: gds::service::archive::ArchiveAddress,
+    ) {
+        let watch_path = address.archive_path().to_path_buf();
+        let invalidate_path = watch_path.clone();
+        self.start_collection_watch_with(
+            id,
+            Location::Archive(address),
+            "Watch archive file",
+            move |scope, cancel, tx, _tab| {
+                drop(scope.spawn_named("Archive file watcher", async move {
+                    let (raw_tx, raw_rx) = mpsc::channel(4);
+                    let mut sources = gds::service::desktop::watch::Sources::new(raw_tx);
+                    if sources.set_paths(vec![watch_path]).is_err() {
+                        return;
+                    }
+                    run_debounced_watch_loop(cancel, raw_rx, Duration::from_millis(250), || {
+                        let _ = sources.refresh();
+                        tx.send(()).is_ok()
+                    })
+                    .await;
+                }));
+            },
+            move |ctx, id| {
+                ctx.services().archives.invalidate(&invalidate_path);
+                Navigator(ctx).refresh_tab(id);
+            },
+        );
     }
 
     pub(super) fn start_recent_watch(&self, id: u64) {

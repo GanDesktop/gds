@@ -725,6 +725,7 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     let hidden = match &row {
         Row::File(entry) => entry.is_hidden,
         Row::Remote(entry) => entry.name.starts_with('.'),
+        Row::Archive(entry) => entry.meta.name.starts_with('.'),
         Row::Place(location) => Rows(ctx)
             .place_entry(location)
             .is_some_and(|entry| entry.is_hidden),
@@ -761,6 +762,10 @@ pub(super) fn prepare_row(ctx: &Context, index: usize) -> Option<PreparedRow> {
     let a11y_path = row
         .path()
         .map(|path| path.display().to_string())
+        .or_else(|| match &row {
+            Row::Archive(entry) => Some(entry.address.display_address()),
+            _ => None,
+        })
         .or_else(|| cut_remote.clone());
     let desc_attrs = a11y_path.as_ref().map_or_else(Attrs::new, |path| {
         Attrs::new()

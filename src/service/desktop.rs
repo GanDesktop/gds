@@ -20,6 +20,8 @@ pub mod file_transfer;
 #[cfg(feature = "desktop")]
 pub mod mime;
 #[cfg(feature = "desktop")]
+pub mod mime_apps;
+#[cfg(feature = "desktop")]
 pub mod mountinfo;
 #[cfg(feature = "desktop")]
 pub mod recent_files;

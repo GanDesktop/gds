@@ -1,26 +1,37 @@
-//! Private read-only local cache for remote files opened in external applications.
+//! Private read-only local cache for virtual files (remote or archive) opened in external apps.
 
 use std::{
     collections::HashSet,
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+use gds::service::task_manager::Scope;
+
+const DEFAULT_PREVIEW_SUBDIR: &str = "preview";
+const LEGACY_PREVIEW_SUBDIR: &str = "remote-preview";
+const ARCHIVE_PREVIEW_SUBDIR: &str = "archive-preview";
+const SWEEP_SUBDIRS: &[&str] = &[
+    DEFAULT_PREVIEW_SUBDIR,
+    LEGACY_PREVIEW_SUBDIR,
+    ARCHIVE_PREVIEW_SUBDIR,
+];
 
 /// Directories retained for external viewers until Files drains its process tasks.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreviewSession(Arc<Mutex<Vec<PathBuf>>>);
 
-/// Managed, private (`0o700`), read-only (`0o400`) cache for remote files opened via desktop
-/// handlers under `$XDG_CACHE_HOME/gds/files/remote-preview/<random-id>/<filename>`.
+/// Managed, private (`0o700`), read-only (`0o400`) cache for virtual files opened via desktop
+/// handlers under `$XDG_CACHE_HOME/gds/files/<subdir>/<random-id>/<filename>`.
 #[derive(Clone, Debug)]
-pub(crate) struct RemotePreviewStore {
+pub(crate) struct PreviewStore {
     session: PreviewSession,
     root: PathBuf,
 }
 
 /// Owned per-open preview directory. Dropping before [`Self::seal_and_register`] removes the
-/// directory automatically so failed or cancelled downloads never leave stale copies behind.
+/// directory automatically so failed or cancelled stagings never leave stale copies behind.
 pub(crate) struct PreviewDir {
     session: PreviewSession,
     dir: PathBuf,
@@ -32,7 +43,7 @@ impl PreviewDir {
         &self.dir
     }
 
-    /// Mark the downloaded regular file read-only (`0o400` on Unix) so edits are not silently lost
+    /// Mark the staged regular file read-only (`0o400` on Unix) so edits are not silently lost
     /// in an un-synced cache file, and register its parent directory for cleanup on normal app exit.
     ///
     /// # Errors
@@ -48,7 +59,7 @@ impl PreviewDir {
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "downloaded remote preview is not a regular file",
+                "staged preview is not a regular file",
             ));
         }
         #[cfg(unix)]
@@ -74,7 +85,7 @@ impl PreviewDir {
         Ok(file_path.to_path_buf())
     }
 
-    /// Immediately remove this preview directory (for cancelled or failed downloads).
+    /// Immediately remove this preview directory (for cancelled or failed stagings).
     ///
     /// # Errors
     /// Reports directory cleanup errors other than `NotFound`.
@@ -92,51 +103,115 @@ impl Drop for PreviewDir {
     }
 }
 
+/// RAII guard offloading [`PreviewDir`] cleanup onto `scope.spawn_blocking_named` on both
+/// explicit cancellation/failure and unexpected future drop, preventing synchronous filesystem
+/// cleanup on a Tokio async worker thread.
+pub(crate) struct PreviewDirGuard {
+    scope: Scope,
+    dir: Option<PreviewDir>,
+}
+
+impl PreviewDirGuard {
+    pub(crate) fn new(scope: Scope, dir: PreviewDir) -> Self {
+        Self {
+            scope,
+            dir: Some(dir),
+        }
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.dir.as_ref().map(PreviewDir::path)
+    }
+
+    pub(crate) fn take(&mut self) -> Option<PreviewDir> {
+        self.dir.take()
+    }
+
+    pub(crate) async fn cleanup_now(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let _ = self
+                .scope
+                .spawn_blocking_named("Clean up preview", move || {
+                    let _ = dir.cleanup();
+                })
+                .await;
+        }
+    }
+}
+
+impl Drop for PreviewDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            drop(
+                self.scope
+                    .spawn_blocking_named("Clean up dropped preview", move || {
+                        let _ = dir.cleanup();
+                    }),
+            );
+        }
+    }
+}
+
 impl PreviewSession {
-    /// Resolve the default `$XDG_CACHE_HOME/gds/files/remote-preview` store location.
+    /// Resolve the default `$XDG_CACHE_HOME/gds/files/preview` store location.
     ///
     /// # Errors
     /// Returns [`io::ErrorKind::NotFound`] when the user cache directory cannot be determined.
-    pub(crate) fn store(&self) -> io::Result<RemotePreviewStore> {
+    pub(crate) fn store(&self) -> io::Result<PreviewStore> {
+        self.store_named(DEFAULT_PREVIEW_SUBDIR)
+    }
+
+    /// Resolve `$XDG_CACHE_HOME/gds/files/<subdir>` for a single normal directory name.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] if `subdir` is not a single normal path segment,
+    /// or [`io::ErrorKind::NotFound`] when the user cache directory cannot be determined.
+    pub(crate) fn store_named(&self, subdir: &str) -> io::Result<PreviewStore> {
+        let mut components = Path::new(subdir).components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(_)), None) => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "preview store subdirectory must be a single path segment",
+                ));
+            }
+        }
         let base = directories::BaseDirs::new().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "cannot resolve XDG cache directory for remote previews",
+                "cannot resolve XDG cache directory for previews",
             )
         })?;
-        Ok(self.with_root(
-            base.cache_dir()
-                .join("gds")
-                .join("files")
-                .join("remote-preview"),
-        ))
+        Ok(self.with_root(base.cache_dir().join("gds").join("files").join(subdir)))
     }
 
-    pub(crate) fn with_root(&self, root: PathBuf) -> RemotePreviewStore {
-        RemotePreviewStore {
+    pub(crate) fn with_root(&self, root: PathBuf) -> PreviewStore {
+        PreviewStore {
             root,
             session: self.clone(),
         }
     }
 
     /// Spawn a background startup sweep that cleans up stale preview subdirectories left behind
-    /// by prior crashed sessions without disturbing live sibling processes.
-    pub(crate) fn spawn_startup_sweep(&self, tasks: &gds::service::task_manager::Scope) {
+    /// by prior crashed sessions (across both `preview` and legacy `remote-preview`) without
+    /// disturbing live sibling processes.
+    pub(crate) fn spawn_startup_sweep(&self, tasks: &Scope) {
         let session = self.clone();
-        drop(
-            tasks.spawn_blocking_named("Sweep stale remote previews", move || {
-                let store = match session.store() {
+        drop(tasks.spawn_blocking_named("Sweep stale previews", move || {
+            for subdir in SWEEP_SUBDIRS {
+                let store = match session.store_named(subdir) {
                     Ok(store) => store,
                     Err(error) => {
-                        tracing::debug!(%error, "skipping remote preview startup sweep");
+                        tracing::debug!(subdir, %error, "skipping preview startup sweep");
                         return;
                     }
                 };
                 if let Err(error) = store.sweep_stale() {
-                    tracing::warn!(%error, "failed to sweep stale remote preview cache");
+                    tracing::warn!(subdir, %error, "failed to sweep stale preview cache");
                 }
-            }),
-        );
+            }
+        }));
     }
 
     /// Remove all preview directories created during this process session (called on normal exit).
@@ -150,13 +225,13 @@ impl PreviewSession {
         };
         for dir in dirs {
             if let Err(error) = remove_preview_tree(&dir) {
-                tracing::debug!(path = %dir.display(), %error, "could not remove session remote preview");
+                tracing::debug!(path = %dir.display(), %error, "could not remove session preview");
             }
         }
     }
 }
 
-impl RemotePreviewStore {
+impl PreviewStore {
     /// Ensure the private root directory exists with `0o700` permissions, verified ownership, and
     /// no symlink components at the root, then allocate a randomized `0o700` per-open subdirectory.
     ///
@@ -250,7 +325,7 @@ fn ensure_private_preview_root(root: &Path) -> io::Result<()> {
             if (recheck.permissions().mode() & 0o777) != 0o700 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "remote preview cache root could not be restricted to mode 0700",
+                    "preview cache root could not be restricted to mode 0700",
                 ));
             }
         }
@@ -273,7 +348,7 @@ fn verify_private_preview_root_metadata(root: &Path, meta: &std::fs::Metadata) -
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "remote preview cache root must be a real directory, not a symlink or file: {}",
+                "preview cache root must be a real directory, not a symlink or file: {}",
                 root.display()
             ),
         ));
@@ -286,7 +361,7 @@ fn verify_private_preview_root_metadata(root: &Path, meta: &std::fs::Metadata) -
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "remote preview cache root is not owned by the current user: {}",
+                    "preview cache root is not owned by the current user: {}",
                     root.display()
                 ),
             ));
@@ -335,7 +410,7 @@ fn remove_preview_tree(path: &Path) -> io::Result<()> {
             Err(error) => Err(error),
         };
     }
-    super::super::make_tree_removable(path)?;
+    super::make_tree_removable(path)?;
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

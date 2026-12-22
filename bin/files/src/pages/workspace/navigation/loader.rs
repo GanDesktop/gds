@@ -15,6 +15,7 @@ use super::super::{
     },
 };
 use super::{
+    archive::ArchiveLoader,
     enrichment::EnrichmentRunner,
     remote::RemoteLoader,
     tabs::{Navigator, fallback_network},
@@ -380,6 +381,9 @@ impl Navigator<'_> {
             }
             Location::Remote(address) => {
                 RemoteLoader(self.0).load_remote(id, request, address, fallback_network);
+            }
+            Location::Archive(address) => {
+                ArchiveLoader(self.0).load_archive(id, request, address);
             }
         }
     }

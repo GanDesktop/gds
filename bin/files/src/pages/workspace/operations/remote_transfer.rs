@@ -16,6 +16,7 @@ use super::super::{
     },
 };
 use super::{
+    archive::ArchiveOps,
     lifecycle::Lifecycle,
     paste::PasteOps,
     remote::{RemoteOps, classify_uri_payload, format_transfer_progress, remote_connection_keys},
@@ -65,10 +66,13 @@ impl RemoteOps<'_> {
         destination: PathBuf,
     ) {
         let parsed = classify_uri_payload(&snapshot.uris);
+        let is_cut = snapshot.mode == clipboard::Mode::Cut;
+        if !parsed.archive.is_empty() && !is_cut {
+            ArchiveOps(self.0).extract_uris_to_local(parsed.archive, destination.clone());
+        }
         let Some(remote_resources) = self.resolve_remote_resources(parsed.remote) else {
             return;
         };
-        let is_cut = snapshot.mode == clipboard::Mode::Cut;
         match (parsed.local.is_empty(), remote_resources.is_empty()) {
             (true, true) => {}
             (false, true) if !is_cut => {
@@ -152,12 +156,17 @@ impl RemoteOps<'_> {
         session: remote::Session,
     ) {
         let parsed = classify_uri_payload(&snapshot.uris);
+        let has_archive = !parsed.archive.is_empty();
         let Some(remote_resources) = self.resolve_remote_resources(parsed.remote) else {
             return;
         };
         let mut sources: Vec<Resource> = parsed.local.into_iter().map(Resource::Local).collect();
         sources.extend(remote_resources);
         if sources.is_empty() {
+            if has_archive {
+                self.0
+                    .report_notice(i18n::text_untracked("archive-paste-local-only"));
+            }
             return;
         }
         let is_cut = snapshot.mode == clipboard::Mode::Cut;

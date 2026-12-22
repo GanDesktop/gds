@@ -20,8 +20,9 @@ use zgui_ui_primitives::Binding;
 
 use crate::pages::workspace::{
     panes::{
-        PluginInputSnapshot, render_conflict_dialog, render_name_form, render_plugin_input_dialog,
-        render_unlock_volume_dialog,
+        ArchivePasswordSnapshot, CompressSnapshot, PluginInputSnapshot,
+        render_archive_password_dialog, render_compress_dialog, render_conflict_dialog,
+        render_name_form, render_plugin_input_dialog, render_unlock_volume_dialog,
     },
     state::{
         context::Context,
@@ -212,6 +213,8 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
                     Prompt::About
                     | Prompt::Name { .. }
                     | Prompt::UnlockVolume(_)
+                    | Prompt::ArchivePassword(_)
+                    | Prompt::Compress(_)
                     | Prompt::PluginInput(_)
                     | Prompt::Conflict { .. } => {
                         *slot.borrow_mut() = None;
@@ -341,6 +344,69 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
             },
         );
 
+        // 7. `Prompt::ArchivePassword` -> `ModalDialog` (`DialogSize::Sm`)
+        let archive_password_modal = retained_prompt_modal(
+            &ctx,
+            RetainedModalSpec {
+                size: DialogSize::Sm,
+                class: "",
+                dismissible: true,
+                matches_prompt: |prompt| matches!(prompt, Prompt::ArchivePassword(_)),
+            },
+            |pb, prompt, generation| match prompt {
+                Prompt::ArchivePassword(request) => {
+                    let snapshot = ArchivePasswordSnapshot {
+                        archive_name: request.archive_name,
+                        initial_error: request.initial_error,
+                    };
+                    Some((
+                        snapshot.clone(),
+                        render_archive_password_dialog(
+                            snapshot,
+                            pb,
+                            generation,
+                            request.respond,
+                            Some(pb.prompts().decisions()),
+                        ),
+                    ))
+                }
+                _ => None,
+            },
+            |pb, snapshot, generation| {
+                render_archive_password_dialog(snapshot, pb, generation, Rc::new(|_| {}), None)
+            },
+        );
+
+        // 8. `Prompt::Compress` -> `ModalDialog` (`DialogSize::Sm`)
+        let compress_modal = retained_prompt_modal(
+            &ctx,
+            RetainedModalSpec {
+                size: DialogSize::Sm,
+                class: "",
+                dismissible: true,
+                matches_prompt: |prompt| matches!(prompt, Prompt::Compress(_)),
+            },
+            |pb, prompt, generation| match prompt {
+                Prompt::Compress(request) => {
+                    let snapshot = CompressSnapshot::from_request(&request);
+                    Some((
+                        snapshot.clone(),
+                        render_compress_dialog(
+                            snapshot,
+                            pb,
+                            generation,
+                            request.submit,
+                            Some(pb.prompts().decisions()),
+                        ),
+                    ))
+                }
+                _ => None,
+            },
+            |pb, snapshot, generation| {
+                render_compress_dialog(snapshot, pb, generation, Rc::new(|_| {}), None)
+            },
+        );
+
         (
             view! {
                 AboutDialog(
@@ -383,6 +449,8 @@ pub(super) fn prompt_dialogs(ctx: &Context) -> AnyView {
             name_modal,
             conflict_modal,
             unlock_modal,
+            archive_password_modal,
+            compress_modal,
             plugin_input_modal,
         )
     }))

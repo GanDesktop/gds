@@ -157,7 +157,12 @@ def main():
         write(launcher, f'#!/usr/bin/env bash\n{MARKER}\nexec {command} "$@"\n', 0o755)
         arguments = " -- %U" if app in ("files", "mail", "calendar") else (" -- %f" if app == "images" else "")
         if app == "files":
-            extra_entries = "MimeType=inode/directory;\nActions=new-window;\nStartupNotify=true\n"
+            file_mimes = tomllib.loads((project / "assets/files/mime-types.toml").read_text())[
+                "mime_types"
+            ]
+            extra_entries = (
+                f"MimeType={';'.join(file_mimes)};\nActions=new-window;\nStartupNotify=true\n"
+            )
             extra_sections = f"""
 [Desktop Action new-window]
 Name=New Window

@@ -112,10 +112,18 @@ impl Mode {
             let normalized = match location {
                 Location::Directory(ref raw_path) => {
                     let path = Path::new(raw_path);
-                    if path.is_file()
-                        && let Some(parent) = path.parent()
-                    {
-                        Location::from(parent)
+                    if path.is_file() {
+                        if gds::service::archive::detect_format(path)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        {
+                            Location::Archive(gds::service::archive::ArchiveAddress::root(path))
+                        } else if let Some(parent) = path.parent() {
+                            Location::from(parent)
+                        } else {
+                            location
+                        }
                     } else {
                         location
                     }

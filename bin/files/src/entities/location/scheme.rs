@@ -14,6 +14,7 @@ pub enum Browse<'a> {
     Location,
     Tags,
     Remote(&'a gds::service::remote::Address),
+    Archive(&'a gds::service::archive::ArchiveAddress),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,7 @@ enum Scheme {
     Tags,
     File,
     Remote(Protocol),
+    Archive,
 }
 
 impl Scheme {
@@ -51,6 +53,8 @@ impl Scheme {
             Some(Self::Remote(Protocol::Sftp))
         } else if name.eq_ignore_ascii_case("smb") {
             Some(Self::Remote(Protocol::Smb))
+        } else if name.eq_ignore_ascii_case("archive") {
+            Some(Self::Archive)
         } else {
             None
         }
@@ -73,6 +77,7 @@ impl Scheme {
                     .as_deref(),
             ),
             Self::Remote(protocol) => parse_remote(input, protocol),
+            Self::Archive => parse_archive(input, rest),
         }
     }
 }
@@ -112,6 +117,13 @@ pub fn parent(address: &Location) -> Option<Location> {
         Location::Directory(path) => Path::new(path).parent().map(Location::from),
         Location::Tags(tag) => tag.parent().map(Location::Tags),
         Location::Remote(remote) => remote.parent().map(Location::Remote),
+        Location::Archive(archive) => archive.parent().map(Location::Archive).or_else(|| {
+            archive
+                .archive_path()
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(Location::from)
+        }),
         Location::Recent
         | Location::Favorites
         | Location::Network
@@ -125,6 +137,7 @@ pub fn browse(address: &Location) -> Browse<'_> {
     match address {
         Location::Tags(_) => Browse::Tags,
         Location::Remote(remote) => Browse::Remote(remote),
+        Location::Archive(archive) => Browse::Archive(archive),
         Location::Directory(_)
         | Location::Recent
         | Location::Favorites
@@ -230,6 +243,16 @@ fn parse_remote(input: &str, expected: Protocol) -> Result<Location, AddressErro
         return Err(AddressError::Invalid(input.to_owned()));
     }
     Ok(Location::Remote(address))
+}
+
+fn parse_archive(input: &str, rest: &str) -> Result<Location, AddressError> {
+    let address = if input.starts_with(gds::service::archive::address::ARCHIVE_URI_SCHEME) {
+        gds::service::archive::ArchiveAddress::parse(input)?
+    } else {
+        let normalized = format!("archive:{rest}");
+        gds::service::archive::ArchiveAddress::parse(&normalized)?
+    };
+    Ok(Location::Archive(address))
 }
 
 fn parse_tags(input: &str, raw_path: &str) -> Result<Location, AddressError> {

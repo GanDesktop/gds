@@ -136,6 +136,12 @@ pub(in crate::pages::workspace) enum Surface {
         x: f32,
         y: f32,
     },
+    ArchiveDirectory {
+        tab: u64,
+        address: gds::service::archive::ArchiveAddress,
+        x: f32,
+        y: f32,
+    },
     Trash {
         tab: u64,
         x: f32,

@@ -5,11 +5,14 @@ use zgui::prelude::*;
 
 use super::super::state::{
     context::Context,
-    model::{AddressPresentation, Contents, Pane},
+    model::{AddressPresentation, Pane},
     ui_flags::{FilterFocusMode, SidebarRegion},
 };
-use super::{geometry::Geometry, rows::Rows};
-use crate::entities::location::Location;
+use super::{
+    capabilities::{ContentsCapabilities, FilterAvailability, LocationCapabilities},
+    geometry::Geometry,
+    rows::Rows,
+};
 
 pub(in crate::pages::workspace) struct UiState<'a>(pub &'a Context);
 
@@ -17,16 +20,12 @@ impl UiState<'_> {
     pub(in crate::pages::workspace) fn details_available_structure(&self) -> bool {
         self.0.read_structure(|state| {
             let tab = state.tab();
-            match tab.contents {
-                Contents::Directory | Contents::Places(_) | Contents::Recent(_) => true,
-                Contents::Tags { .. } => !tab.is_pure_tag_catalogue(),
-                Contents::EmptyRemote
-                | Contents::Unavailable(_)
-                | Contents::Network { .. }
-                | Contents::Trash(_)
-                | Contents::Remote { .. }
-                | Contents::Volumes => false,
-            }
+            ContentsCapabilities::for_contents(
+                &tab.contents,
+                tab.is_pure_tag_catalogue(),
+                tab.navigation.path().is_some(),
+            )
+            .supports_details
         })
     }
 
@@ -91,7 +90,12 @@ impl UiState<'_> {
         self.0.pane() == Pane::Files
             && self.0.read(|state| {
                 let tab = state.tab();
-                matches!(tab.contents, Contents::Directory) && tab.navigation.path().is_some()
+                ContentsCapabilities::for_contents(
+                    &tab.contents,
+                    false,
+                    tab.navigation.path().is_some(),
+                )
+                .supports_recursive_search
             })
     }
 
@@ -99,37 +103,42 @@ impl UiState<'_> {
         self.0.pane_untracked() == Pane::Files
             && self.0.read_untracked(|state| {
                 let tab = state.tab();
-                matches!(tab.contents, Contents::Directory) && tab.navigation.path().is_some()
+                ContentsCapabilities::for_contents(
+                    &tab.contents,
+                    false,
+                    tab.navigation.path().is_some(),
+                )
+                .supports_recursive_search
             })
     }
 
     pub(in crate::pages::workspace) fn filter_available(&self) -> bool {
         let geometry = Geometry(self.0);
         self.0.pane() == Pane::Files
-            && self
-                .0
-                .read(|state| match state.tab().navigation.location() {
-                    Location::Recent | Location::Favorites | Location::Tags(_) => {
+            && self.0.read(|state| {
+                match LocationCapabilities::for_location(state.tab().navigation.location()).filter {
+                    FilterAvailability::Always => true,
+                    FilterAvailability::WhenActionsExpanded => {
                         geometry.height_tier() == HeightTier::Micro || !geometry.actions_collapsed()
                     }
-                    Location::Directory(_) | Location::Volume { .. } | Location::Remote(_) => true,
-                    Location::Network | Location::Volumes | Location::Trash => false,
-                })
+                    FilterAvailability::Never => false,
+                }
+            })
     }
 
     pub(in crate::pages::workspace) fn filter_available_untracked(&self) -> bool {
         let geometry = Geometry(self.0);
         self.0.pane_untracked() == Pane::Files
-            && self
-                .0
-                .read_untracked(|state| match state.tab().navigation.location() {
-                    Location::Recent | Location::Favorites | Location::Tags(_) => {
+            && self.0.read_untracked(|state| {
+                match LocationCapabilities::for_location(state.tab().navigation.location()).filter {
+                    FilterAvailability::Always => true,
+                    FilterAvailability::WhenActionsExpanded => {
                         geometry.height_tier_untracked() == HeightTier::Micro
                             || !geometry.actions_collapsed_untracked()
                     }
-                    Location::Directory(_) | Location::Volume { .. } | Location::Remote(_) => true,
-                    Location::Network | Location::Volumes | Location::Trash => false,
-                })
+                    FilterAvailability::Never => false,
+                }
+            })
     }
 
     pub(in crate::pages::workspace) fn sidebar_focus_changed(

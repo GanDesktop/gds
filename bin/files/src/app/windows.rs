@@ -272,10 +272,13 @@ impl Host {
     fn first_local_uri_path(uris: &[String]) -> Option<PathBuf> {
         let parser = crate::entities::location::scheme::Parser::default();
         uris.iter().find_map(|uri| {
-            parser
-                .parse(uri)
-                .ok()
-                .and_then(|loc| loc.local_path().map(std::path::Path::to_path_buf))
+            let loc = parser.parse(uri).ok()?;
+            let path = loc.local_path()?;
+            if path.is_file() {
+                path.parent().map(std::path::Path::to_path_buf)
+            } else {
+                Some(path.to_path_buf())
+            }
         })
     }
 

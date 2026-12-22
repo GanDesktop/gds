@@ -2,7 +2,6 @@
 
 mod network;
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -39,7 +38,10 @@ use crate::pages::workspace::{
     navigation::Navigator,
     operations::{DeviceOps, Dispatch},
     panes::Inspection,
-    projection::{Geometry, Rows, UiState},
+    projection::{
+        Geometry, Rows, UiState,
+        virtual_entry::{AsVirtualEntry, virtual_entry_artwork, virtual_entry_type_label},
+    },
     state::{
         context::Context,
         model::{Contents, Row},
@@ -138,6 +140,14 @@ impl CollectionBodyState {
                         reconnect: !attached,
                     }
                 }
+                Location::Archive(_) => Self {
+                    icon: Some(IconName::FileArchive),
+                    title: error,
+                    detail: None,
+                    retry: true,
+                    loading: false,
+                    reconnect: false,
+                },
                 _ => Self {
                     icon: Some(IconName::CircleAlert),
                     title: error,
@@ -248,6 +258,7 @@ enum CollectionTable {
     Trash,
     TagCatalogue,
     Remote,
+    Archive,
     Volumes,
 }
 
@@ -265,9 +276,11 @@ impl CollectionTable {
                 }
             }
             Contents::Remote { .. } => Some(Self::Remote),
+            Contents::Archive { .. } => Some(Self::Archive),
             Contents::Volumes => Some(Self::Volumes),
             Contents::Directory
             | Contents::EmptyRemote
+            | Contents::EmptyArchive
             | Contents::Unavailable(_)
             | Contents::Network { .. } => None,
         }
@@ -284,6 +297,13 @@ impl CollectionTable {
             ],
             Self::TagCatalogue => &["name"],
             Self::Remote => &["name", "modified", "type", "size"],
+            Self::Archive => &[
+                "name",
+                "modified",
+                "type",
+                "size",
+                "archive-compressed-size",
+            ],
             Self::Volumes => &[
                 "name",
                 "volume-format",
@@ -323,6 +343,15 @@ impl CollectionTable {
                 let size_w = if compact { 90.0 } else { 110.0 };
                 let name_w = (viewport - modified_w - type_w - size_w).max(200.0);
                 vec![name_w, modified_w, type_w, size_w]
+            }
+            Self::Archive => {
+                let modified_w = if compact { 132.0 } else { 156.0 };
+                let type_w = if compact { 92.0 } else { 108.0 };
+                let size_w = if compact { 84.0 } else { 96.0 };
+                let compressed_w = if compact { 92.0 } else { 112.0 };
+                let fixed = modified_w + type_w + size_w + compressed_w;
+                let name_w = (viewport - fixed).max(180.0);
+                vec![name_w, modified_w, type_w, size_w, compressed_w]
             }
             Self::Volumes => {
                 let format_w = if compact { 90.0 } else { 110.0 };
@@ -496,46 +525,12 @@ fn timestamp_cell(value: Option<SystemTime>, col_index: usize) -> AnyView {
     })
 }
 
-fn remote_entry_artwork(entry: &remote::Entry) -> (IconName, Option<IconName>, bool) {
-    match entry.kind {
-        remote::EntryKind::Directory => (IconName::Folder, None, true),
-        remote::EntryKind::File => {
-            let category =
-                content_type_from_filename(OsStr::new(&entry.name)).map(|ct| ct.category);
-            (FileIcon::category_icon(category), None, false)
-        }
-        remote::EntryKind::SymbolicLink => {
-            if let Some(ct) = content_type_from_filename(OsStr::new(&entry.name)) {
-                (
-                    FileIcon::category_icon(Some(ct.category)),
-                    Some(IconName::Link),
-                    false,
-                )
-            } else {
-                (IconName::Link, None, false)
-            }
-        }
-        remote::EntryKind::Other => (IconName::FileQuestionMark, None, false),
-    }
-}
-
-fn remote_entry_type_label(entry: &remote::Entry) -> String {
-    match entry.kind {
-        remote::EntryKind::Directory => i18n::text("kind-directory"),
-        remote::EntryKind::File => content_type_from_filename(OsStr::new(&entry.name)).map_or_else(
-            || i18n::text("kind-file"),
-            |ct| EntryPresentation::content_type_label(&ct),
-        ),
-        remote::EntryKind::SymbolicLink => i18n::text("kind-link"),
-        remote::EntryKind::Other => i18n::text("kind-other"),
-    }
-}
-
 fn fallback_place_type_label(location: &Location) -> String {
     match location {
         Location::Directory(_) | Location::Volume { .. } | Location::Remote(_) => {
             i18n::text("kind-directory")
         }
+        Location::Archive(_) => i18n::text("content-archive"),
         Location::Tags(_) => i18n::text("tags-title"),
         Location::Network => i18n::text("network"),
         Location::Trash => i18n::text("trash"),
@@ -812,7 +807,7 @@ fn collection_header(ctx: &Context) -> Option<AnyView> {
         .enumerate()
         .map(|(idx, label_id)| {
             let is_name_col = idx == 0;
-            let is_right_aligned = label_id == "size";
+            let is_right_aligned = label_id == "size" || label_id == "archive-compressed-size";
             let label = i18n::text(label_id);
             let column = Column::from_id(label_id).filter(|col| sortable.contains(col));
             let col_class = collection_column_class(idx);
@@ -1086,7 +1081,8 @@ fn collection_cells(
             }
         }
         Row::Remote(entry) => {
-            let (base, badge, is_dir) = remote_entry_artwork(entry);
+            let view = entry.as_virtual_entry();
+            let (base, badge, is_dir) = virtual_entry_artwork(view);
             let artwork = collection_artwork(
                 base,
                 Inspection(ctx).row_icon_candidates(row),
@@ -1113,8 +1109,56 @@ fn collection_cells(
             Some(vec![
                 name_cell,
                 timestamp_cell(entry.modified, 1),
-                meta_text_cell(remote_entry_type_label(entry), false, false, None, 2),
+                meta_text_cell(virtual_entry_type_label(view), false, false, None, 2),
                 meta_text_cell(size_text, true, false, None, 3),
+            ])
+        }
+        Row::Archive(entry) => {
+            let view = entry.as_virtual_entry();
+            let (base, badge, is_dir) = virtual_entry_artwork(view);
+            let badge = if entry.meta.encrypted {
+                Some(IconName::Lock)
+            } else {
+                badge
+            };
+            let artwork = collection_artwork(
+                base,
+                Inspection(ctx).row_icon_candidates(row),
+                badge,
+                is_dir,
+                sel_bool,
+            );
+            let name_cell = name_cell_view(
+                artwork,
+                entry.meta.name.clone(),
+                Some(wrap_tokens(&entry.meta.name)),
+                &name_row,
+                collection_column_class(0),
+            );
+            let is_archive_dir = entry.meta.kind == gds::service::archive::EntryKind::Directory;
+            let size_text = if is_archive_dir {
+                UNKNOWN_VALUE.to_owned()
+            } else {
+                entry
+                    .meta
+                    .size
+                    .map_or_else(|| UNKNOWN_VALUE.to_owned(), EntryPresentation::format_size)
+            };
+            let compressed_text = if is_archive_dir {
+                UNKNOWN_VALUE.to_owned()
+            } else {
+                entry
+                    .meta
+                    .compressed_size
+                    .map_or_else(|| UNKNOWN_VALUE.to_owned(), EntryPresentation::format_size)
+            };
+
+            Some(vec![
+                name_cell,
+                timestamp_cell(entry.meta.modified, 1),
+                meta_text_cell(virtual_entry_type_label(view), false, false, None, 2),
+                meta_text_cell(size_text, true, false, None, 3),
+                meta_text_cell(compressed_text, true, false, None, 4),
             ])
         }
         Row::Volume(volume) => {
@@ -1204,10 +1248,13 @@ impl Collections<'_> {
                     Some("empty-collection")
                 }
                 Contents::Trash(_) => Some("recycle-empty"),
-                Contents::Remote { .. } => Some("empty-directory"),
+                Contents::Remote { .. } | Contents::Archive { .. } => Some("empty-directory"),
                 Contents::Volumes => Some("device-none"),
                 Contents::Network { .. } => Some("network-empty"),
-                Contents::Directory | Contents::EmptyRemote | Contents::Unavailable(_) => None,
+                Contents::Directory
+                | Contents::EmptyRemote
+                | Contents::EmptyArchive
+                | Contents::Unavailable(_) => None,
             }
         })
     }

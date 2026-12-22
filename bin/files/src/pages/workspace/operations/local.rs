@@ -33,6 +33,7 @@ use crate::{
 pub(super) enum CopyTarget {
     Empty,
     Remote(Vec<String>),
+    Archive(Vec<String>),
     Local(Vec<PathBuf>),
 }
 
@@ -53,6 +54,20 @@ pub(super) fn resolve_copy_target(tab: &Tab) -> CopyTarget {
             CopyTarget::Empty
         } else {
             CopyTarget::Remote(uris)
+        };
+    }
+    if matches!(tab.contents, Contents::Archive { .. }) {
+        let uris: Vec<String> = selected
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Archive(entry) => Some(entry.address.uri()),
+                _ => None,
+            })
+            .collect();
+        return if uris.is_empty() {
+            CopyTarget::Empty
+        } else {
+            CopyTarget::Archive(uris)
         };
     }
     let paths: Vec<PathBuf> = selected
@@ -770,37 +785,9 @@ impl LocalOps<'_> {
             .read_untracked(|state| resolve_copy_target(state.tab()));
         match target {
             CopyTarget::Empty => {}
-            CopyTarget::Remote(uris) => {
-                if uris.is_empty() {
-                    return;
-                }
-                let count = uris.len();
-                let mode = if cut {
-                    clipboard::Mode::Cut
-                } else {
-                    clipboard::Mode::Copy
-                };
-                let weak = self.0.downgrade();
-                let clipboard = self.0.services().clipboard.clone();
-                self.0.services().owner.with(|| {
-                    drop(spawn_local(async move {
-                        let result = clipboard.write_uris(mode, uris).await;
-                        let Some(ctx) = weak.upgrade() else {
-                            return;
-                        };
-                        match result {
-                            Ok(_) => {
-                                ctx.report_success(gds_i18n::count_untracked(
-                                    if cut { "cut-prepared" } else { "copy-prepared" },
-                                    count,
-                                ));
-                                ctx.changed();
-                            }
-                            Err(error) => ctx.report_notice(error.to_string()),
-                        }
-                    }));
-                });
-            }
+            CopyTarget::Remote(uris) => self.write_uri_clipboard(uris, cut),
+            CopyTarget::Archive(uris) if !cut => self.write_uri_clipboard(uris, false),
+            CopyTarget::Archive(_) => {}
             CopyTarget::Local(paths) => {
                 let batch = match Batch::new(paths) {
                     Ok(batch) => batch,
@@ -838,6 +825,38 @@ impl LocalOps<'_> {
                 });
             }
         }
+    }
+
+    fn write_uri_clipboard(&self, uris: Vec<String>, cut: bool) {
+        if uris.is_empty() {
+            return;
+        }
+        let count = uris.len();
+        let mode = if cut {
+            clipboard::Mode::Cut
+        } else {
+            clipboard::Mode::Copy
+        };
+        let weak = self.0.downgrade();
+        let clipboard = self.0.services().clipboard.clone();
+        self.0.services().owner.with(|| {
+            drop(spawn_local(async move {
+                let result = clipboard.write_uris(mode, uris).await;
+                let Some(ctx) = weak.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        ctx.report_success(gds_i18n::count_untracked(
+                            if cut { "cut-prepared" } else { "copy-prepared" },
+                            count,
+                        ));
+                        ctx.changed();
+                    }
+                    Err(error) => ctx.report_notice(error.to_string()),
+                }
+            }));
+        });
     }
 
     pub(in crate::pages::workspace) fn select_context(&self, index: usize) {

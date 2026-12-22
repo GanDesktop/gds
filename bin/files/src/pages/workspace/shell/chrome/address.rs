@@ -47,48 +47,12 @@ pub(super) struct Breadcrumb {
 impl Breadcrumb {
     pub(super) fn for_location(location: &Location, path: Option<&Path>) -> Vec<Self> {
         if let Some(path) = path {
-            let components = path.components().collect::<Vec<_>>();
-            let last_visible = components
-                .iter()
-                .rposition(|part| !matches!(part, Component::CurDir));
-            let mut target = PathBuf::new();
-            let mut segments = Vec::new();
-            for (index, part) in components.iter().enumerate() {
-                target.push(part.as_os_str());
-                if matches!(part, Component::CurDir) {
-                    continue;
-                }
-                let current = last_visible == Some(index);
-                let name = part.as_os_str().to_string_lossy();
-                let label = match part {
-                    Component::RootDir | Component::Prefix(_) => name.into_owned(),
-                    _ if current => name.into_owned(),
-                    _ => format!("{name}{}", std::path::MAIN_SEPARATOR),
-                };
-                segments.push(Self {
-                    label,
-                    location: Some(Location::from(target.as_path())),
-                    icon: None,
-                    scheme: false,
-                    current,
-                    separated: false,
-                });
-            }
-            if segments.is_empty() {
-                segments.push(Self {
-                    label: path.display().to_string(),
-                    location: Some(Location::from(path)),
-                    icon: None,
-                    scheme: false,
-                    current: true,
-                    separated: false,
-                });
-            }
-            return segments;
+            return Self::for_filesystem(path, true);
         }
         match location {
             Location::Tags(address) => Self::for_tags(address),
             Location::Remote(address) => Self::for_remote(address),
+            Location::Archive(address) => Self::for_archive(address),
             Location::Recent | Location::Network | Location::Trash => vec![Self {
                 label: location.label(),
                 location: Some(location.clone()),
@@ -159,6 +123,93 @@ impl Breadcrumb {
                 separated: false,
             }],
         }
+    }
+
+    fn for_filesystem(path: &Path, mark_leaf_current: bool) -> Vec<Self> {
+        let components = path.components().collect::<Vec<_>>();
+        let last_visible = components
+            .iter()
+            .rposition(|part| !matches!(part, Component::CurDir));
+        let mut target = PathBuf::new();
+        let mut segments = Vec::new();
+        for (index, part) in components.iter().enumerate() {
+            target.push(part.as_os_str());
+            if matches!(part, Component::CurDir) {
+                continue;
+            }
+            let is_leaf = last_visible == Some(index);
+            let current = mark_leaf_current && is_leaf;
+            let name = part.as_os_str().to_string_lossy();
+            let label = match part {
+                Component::RootDir | Component::Prefix(_) => name.into_owned(),
+                _ if current => name.into_owned(),
+                _ => format!("{name}{}", std::path::MAIN_SEPARATOR),
+            };
+            segments.push(Self {
+                label,
+                location: Some(Location::from(target.as_path())),
+                icon: None,
+                scheme: false,
+                current,
+                separated: false,
+            });
+        }
+        if segments.is_empty() {
+            segments.push(Self {
+                label: path.display().to_string(),
+                location: Some(Location::from(path)),
+                icon: None,
+                scheme: false,
+                current: mark_leaf_current,
+                separated: false,
+            });
+        }
+        segments
+    }
+
+    fn for_archive(address: &gds::service::archive::ArchiveAddress) -> Vec<Self> {
+        use gds::service::archive::{ArchiveAddress, ArchivePath};
+
+        let archive_path = address.archive_path();
+        let mut segments = archive_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| Self::for_filesystem(parent, false))
+            .unwrap_or_default();
+        let archive_name = archive_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| archive_path.display().to_string());
+        segments.push(Self {
+            label: archive_name,
+            location: Some(Location::Archive(ArchiveAddress::root(archive_path))),
+            icon: Some(IconName::FileArchive),
+            scheme: false,
+            current: address.is_root(),
+            separated: false,
+        });
+        let inner_segments: Vec<&str> = address.inner().segments().collect();
+        let total = inner_segments.len();
+        let mut acc = ArchivePath::root();
+        for (index, seg) in inner_segments.into_iter().enumerate() {
+            if let Ok(next) = acc.child(seg) {
+                acc = next;
+            } else {
+                break;
+            }
+            segments.push(Self {
+                label: seg.to_owned(),
+                location: Some(Location::Archive(ArchiveAddress::new(
+                    archive_path,
+                    acc.clone(),
+                ))),
+                icon: None,
+                scheme: false,
+                current: index + 1 == total,
+                separated: true,
+            });
+        }
+        segments
     }
 
     fn scheme_prefix(label: String, icon: IconName) -> Self {

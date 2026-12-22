@@ -9,7 +9,7 @@ use zgui::reactive::{UnsyncCallback, enter_non_reactive_zone};
 use zgui::view;
 
 use super::super::inspection::Inspection;
-use super::actions::{change_volume, place_location};
+use super::actions::{change_volume, place_location, toggle_show_hidden};
 use super::columns::{column_menu, sort_entries};
 use super::surface::page_menu;
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
     shared::ui::actions::Command,
 };
 
-struct Action {
+pub(super) struct Action {
     label: &'static str,
     icon: IconName,
     command: Option<Command>,
@@ -39,7 +39,7 @@ struct Action {
 }
 
 impl Action {
-    fn new(
+    pub(super) fn new(
         label: &'static str,
         icon: IconName,
         command: Command,
@@ -56,7 +56,12 @@ impl Action {
         }
     }
 
-    fn custom(label: &'static str, icon: IconName, run: fn(&Context), enabled: bool) -> Self {
+    pub(super) fn custom(
+        label: &'static str,
+        icon: IconName,
+        run: fn(&Context),
+        enabled: bool,
+    ) -> Self {
         Self {
             label,
             icon,
@@ -67,7 +72,7 @@ impl Action {
         }
     }
 
-    fn checked(self, checked: bool) -> Self {
+    pub(super) fn checked(self, checked: bool) -> Self {
         Self { checked, ..self }
     }
 }
@@ -119,9 +124,12 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
         let tab = state.tab();
         let loading = tab.navigation.is_loading();
         let contents_loaded = match tab.contents {
-            Contents::EmptyRemote | Contents::Unavailable(_) => false,
-            Contents::Remote { .. } => true,
-            _ => !matches!(tab.navigation.location(), Location::Remote(_)),
+            Contents::EmptyRemote | Contents::EmptyArchive | Contents::Unavailable(_) => false,
+            Contents::Remote { .. } | Contents::Archive { .. } => true,
+            _ => !matches!(
+                tab.navigation.location(),
+                Location::Remote(_) | Location::Archive(_)
+            ),
         };
         (
             tab.id,
@@ -244,6 +252,9 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
             actions
         }
         Location::Remote(_) if !contents_loaded => Vec::new(),
+        Location::Archive(_) => {
+            super::archive::archive_page_actions(ctx, contents_loaded, busy, grid)
+        }
         Location::Remote(_) => {
             let remote_busy = busy || ctx.is_background_task_busy(&remote_task_key(tab_id));
             let favorite = ctx.read(|state| state.places.is_favorite(&location));
@@ -268,7 +279,7 @@ fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
                     "show-hidden",
                     IconName::Eye,
                     Command::Hidden,
-                    toggle_remote_hidden,
+                    toggle_show_hidden,
                     !remote_busy,
                 )
                 .checked(show_hidden),
@@ -712,12 +723,6 @@ pub(super) fn special_page_actions(ctx: &Context) -> AnyView {
             })
         })
     })
-}
-
-fn toggle_remote_hidden(ctx: &Context) {
-    ctx.edit_preferences(|prefs| {
-        prefs.files.show_hidden = !prefs.files.show_hidden;
-    });
 }
 
 fn toggle_collection_favorite(ctx: &Context) {

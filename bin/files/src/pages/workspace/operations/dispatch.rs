@@ -14,8 +14,14 @@ use super::super::{
     },
 };
 use super::{
-    devices::DeviceOps, lifecycle::Lifecycle, local::LocalOps, paste::PasteOps, picker::PickerOps,
-    remote::RemoteOps, tags::TagOps,
+    archive_preview::{ArchivePreviewOps, is_candidate_archive_name},
+    devices::DeviceOps,
+    lifecycle::Lifecycle,
+    local::LocalOps,
+    paste::PasteOps,
+    picker::PickerOps,
+    remote::RemoteOps,
+    tags::TagOps,
 };
 use crate::{
     entities::{
@@ -66,6 +72,9 @@ impl Dispatch<'_> {
                 Row::File(entry) if entry.is_desktop_file() => {
                     lifecycle.open_desktop_entry(entry.path.clone(), false);
                 }
+                Row::File(entry) if is_candidate_archive_name(&entry.path) => {
+                    ArchivePreviewOps(self.0).open_local_maybe_archive(entry, true);
+                }
                 Row::File(entry) => {
                     lifecycle.open_file(entry.path.clone(), OpenMode::DefaultApplication);
                 }
@@ -99,6 +108,8 @@ impl Dispatch<'_> {
                     PickerOps(self.0).activate_picker_path(entry.path.clone());
                 } else if entry.is_desktop_file() {
                     Lifecycle(self.0).open_desktop_entry(entry.path.clone(), new_tab);
+                } else if is_candidate_archive_name(&entry.path) {
+                    ArchivePreviewOps(self.0).open_local_maybe_archive(entry, new_tab);
                 } else {
                     Lifecycle(self.0).open_file(entry.path.clone(), OpenMode::DefaultApplication);
                 }
@@ -121,6 +132,7 @@ impl Dispatch<'_> {
                 }
             }
             Row::Remote(entry) => RemoteOps(self.0).activate_remote(entry, new_tab),
+            Row::Archive(row) => ArchivePreviewOps(self.0).activate_archive_row(row, new_tab),
             Row::Volume(volume) => DeviceOps(self.0).open_volume(&volume.id, new_tab),
             Row::Trash(_) => {}
         }
@@ -144,7 +156,7 @@ impl Dispatch<'_> {
             Row::Remote(entry) => RemoteOps(self.0).rename_remote(entry),
             Row::Volume(volume) => DeviceOps(self.0).rename_volume(volume),
             Row::File(entry) => LocalOps(self.0).rename_local(entry),
-            Row::Place(_) | Row::Trash(_) | Row::Tag(_) => {}
+            Row::Place(_) | Row::Trash(_) | Row::Tag(_) | Row::Archive(_) => {}
         }
     }
 

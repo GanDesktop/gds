@@ -10,7 +10,6 @@ use gds::i18n as gds_i18n;
 use gds::service::{
     desktop::OpenMode,
     remote::{self, EntryKind},
-    task_manager::Scope,
 };
 use gds::ui::IconName;
 use tokio::sync::{mpsc, watch};
@@ -35,7 +34,10 @@ use crate::{
     },
     features::{
         connect_server::Intent,
-        file_operations::remote::{self as remote_transfer, Resource},
+        file_operations::{
+            PreviewDirGuard,
+            remote::{self as remote_transfer, Resource},
+        },
         pick_files,
     },
     shared::i18n,
@@ -61,15 +63,18 @@ pub(super) fn server_affected_tab_ids(tabs: &[Tab], connection_key: &str) -> Vec
 pub(super) struct UriPayload {
     pub(super) local: Vec<PathBuf>,
     pub(super) remote: Vec<remote::Address>,
+    pub(super) archive: Vec<gds::service::archive::ArchiveAddress>,
 }
 
 pub(super) fn classify_uri_payload(uris: &[String]) -> UriPayload {
     let mut local = Vec::new();
     let mut remote = Vec::new();
+    let mut archive = Vec::new();
     for raw in uris {
         match scheme::parse(raw) {
             Ok(Location::Directory(path)) => local.push(PathBuf::from(path)),
             Ok(Location::Remote(address)) => remote.push(address),
+            Ok(Location::Archive(address)) => archive.push(address),
             _ => {
                 let candidate = Path::new(raw);
                 if candidate.is_absolute() {
@@ -78,7 +83,11 @@ pub(super) fn classify_uri_payload(uris: &[String]) -> UriPayload {
             }
         }
     }
-    UriPayload { local, remote }
+    UriPayload {
+        local,
+        remote,
+        archive,
+    }
 }
 
 pub(super) fn renamed_remote_address(
@@ -106,55 +115,6 @@ pub(super) fn format_transfer_progress(p: &remote_transfer::Progress) -> Option<
         EntryPresentation::format_size(p.bytes),
         p.current
     ))
-}
-
-/// RAII guard offloading preview directory cleanup onto `scope.spawn_blocking_named` on both
-/// explicit cancellation/failure and unexpected future drop, preventing synchronous filesystem
-/// cleanup on a Tokio async worker thread.
-struct PreviewDirGuard<T: Send + 'static> {
-    scope: Scope,
-    dir: Option<T>,
-    cleanup: fn(T),
-}
-
-impl<T: Send + 'static> PreviewDirGuard<T> {
-    fn new(scope: Scope, dir: T, cleanup: fn(T)) -> Self {
-        Self {
-            scope,
-            dir: Some(dir),
-            cleanup,
-        }
-    }
-
-    fn dir(&self) -> Option<&T> {
-        self.dir.as_ref()
-    }
-
-    fn take(&mut self) -> Option<T> {
-        self.dir.take()
-    }
-
-    async fn cleanup_now(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            let cleanup = self.cleanup;
-            let _ = self
-                .scope
-                .spawn_blocking_named("Clean up remote preview", move || cleanup(dir))
-                .await;
-        }
-    }
-}
-
-impl<T: Send + 'static> Drop for PreviewDirGuard<T> {
-    fn drop(&mut self) {
-        if let Some(dir) = self.dir.take() {
-            let cleanup = self.cleanup;
-            drop(
-                self.scope
-                    .spawn_blocking_named("Clean up dropped remote preview", move || cleanup(dir)),
-            );
-        }
-    }
 }
 
 enum PreviewOutcome {
@@ -335,17 +295,14 @@ impl RemoteOps<'_> {
                         Ok(Err(error)) => return PreviewOutcome::Failed(error.to_string()),
                         Err(error) => return PreviewOutcome::Failed(error.to_string()),
                     };
-                    let mut preview_guard = PreviewDirGuard::new(scope.clone(), allocated, |dir| {
-                        let _ = dir.cleanup();
-                    });
+                    let mut preview_guard = PreviewDirGuard::new(scope.clone(), allocated);
                     if cancel.is_cancelled() {
                         preview_guard.cleanup_now().await;
                         return PreviewOutcome::Cancelled;
                     }
                     let dir_path = preview_guard
-                        .dir()
-                        .expect("allocated preview directory")
                         .path()
+                        .expect("allocated preview directory")
                         .to_path_buf();
                     let expected_file = dir_path.join(address.name());
                     let report = remote_transfer::copy(
@@ -759,6 +716,17 @@ impl RemoteOps<'_> {
         options: pick_files::Options,
         on_picked: impl Fn(&Context, Vec<PathBuf>) + 'static,
     ) {
+        let home = self.0.read_untracked(|state| state.home.clone());
+        self.open_transfer_picker_at(title, home, options, on_picked);
+    }
+
+    pub(super) fn open_transfer_picker_at(
+        &self,
+        title: String,
+        start: PathBuf,
+        options: pick_files::Options,
+        on_picked: impl Fn(&Context, Vec<PathBuf>) + 'static,
+    ) {
         let (snapshot, home) = self
             .0
             .read_untracked(|state| ((*state.places).clone(), state.home.clone()));
@@ -766,7 +734,7 @@ impl RemoteOps<'_> {
         places.accept(snapshot);
         let launch = LaunchOptions {
             places: Ok(places),
-            start: home.clone(),
+            start,
             home,
             picker: Some(options),
         };

@@ -15,8 +15,8 @@ use crate::{
     entities::location::volumes,
     pages::workspace::state::{
         model::{
-            ConfirmOptions, ConflictSettlement, PluginInputRequest, Prompt, UnlockSubmission,
-            UnlockVolumeRequest,
+            ArchivePasswordRequest, CompressRequest, ConfirmOptions, ConflictSettlement,
+            PluginInputRequest, Prompt, UnlockSubmission, UnlockVolumeRequest,
         },
         name_form::{NameForm, NamePurpose, PromptDecisionSlot},
     },
@@ -107,7 +107,8 @@ impl PromptHost {
 fn cancel_prompt_settlement(prompt: Prompt) {
     match prompt {
         Prompt::Conflict { settlement, .. }
-        | Prompt::PluginInput(PluginInputRequest { settlement, .. }) => {
+        | Prompt::PluginInput(PluginInputRequest { settlement, .. })
+        | Prompt::ArchivePassword(ArchivePasswordRequest { settlement, .. }) => {
             settlement.cancel();
         }
         Prompt::Confirm {
@@ -123,7 +124,10 @@ fn cancel_prompt_settlement(prompt: Prompt) {
 fn prompt_settlement_id(prompt: &Prompt) -> Option<u64> {
     match prompt {
         Prompt::Conflict { settlement, .. }
-        | Prompt::PluginInput(PluginInputRequest { settlement, .. }) => Some(settlement.id()),
+        | Prompt::PluginInput(PluginInputRequest { settlement, .. })
+        | Prompt::ArchivePassword(ArchivePasswordRequest { settlement, .. }) => {
+            Some(settlement.id())
+        }
         Prompt::Confirm {
             settlement: Some(settlement),
             ..
@@ -153,6 +157,8 @@ impl Context {
             Prompt::Closed
             | Prompt::About
             | Prompt::Name { .. }
+            | Prompt::ArchivePassword(_)
+            | Prompt::Compress(_)
             | Prompt::PluginInput(_)
             | Prompt::Conflict { .. }
             | Prompt::Confirm { .. } => true,
@@ -344,6 +350,53 @@ impl Context {
             }),
         });
         self.enqueue_prompt(prompt);
+    }
+
+    pub(in crate::pages::workspace) fn archive_password_prompt(
+        &self,
+        archive_path: &std::path::Path,
+        initial_error: Option<String>,
+        respond: impl Fn(Option<String>) + 'static,
+    ) -> u64 {
+        let id = NEXT_CONFLICT_PROMPT_ID.fetch_add(1, Ordering::Relaxed);
+        let respond = Rc::new(respond);
+        let cancel_respond = Rc::clone(&respond);
+        let settlement = ConflictSettlement::new(id, move || {
+            cancel_respond(None);
+        });
+        let disarm = settlement.clone();
+        let weak = self.downgrade();
+        let archive_name = archive_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| archive_path.display().to_string());
+        self.enqueue_prompt(Prompt::ArchivePassword(ArchivePasswordRequest {
+            archive_name,
+            initial_error,
+            respond: Rc::new(move |value| {
+                disarm.disarm();
+                if let Some(ctx) = weak.upgrade() {
+                    respond(value);
+                    ctx.advance_prompt_queue_if_closed();
+                }
+            }),
+            settlement,
+        }));
+        id
+    }
+
+    pub(in crate::pages::workspace) fn compress_prompt(&self, request: CompressRequest) {
+        let weak = self.downgrade();
+        let inner_submit = request.submit;
+        self.enqueue_prompt(Prompt::Compress(CompressRequest {
+            submit: Rc::new(move |submission| {
+                inner_submit(submission);
+                if let Some(ctx) = weak.upgrade() {
+                    ctx.advance_prompt_queue_if_closed();
+                }
+            }),
+            ..request
+        }));
     }
 
     pub(in crate::pages::workspace) fn conflict_prompt(

@@ -5,7 +5,10 @@ use tokio::sync::mpsc;
 use zgui::reactive::spawn_local;
 
 use super::super::{
-    projection::rows::{Loaded, Rows, sync_pinned_navigation},
+    projection::{
+        capabilities::LocationCapabilities,
+        rows::{Loaded, Rows, sync_pinned_navigation},
+    },
     state::{
         context::Context,
         model::{Contents, Tab},
@@ -56,7 +59,11 @@ impl RemoteLoader<'_> {
         address: remote::Address,
         on_fallback_network: fn(&Context, u64),
     ) {
-        if self.0.read_untracked(|state| state.picker.is_some()) {
+        let in_picker = self.0.read_untracked(|state| state.picker.is_some());
+        if in_picker
+            && !LocationCapabilities::for_location(&Location::Remote(address.clone()))
+                .allowed_in_picker
+        {
             let applied = {
                 let mut state = self.0.0.state.borrow_mut();
                 state.tab_by_id(id).is_some_and(|tab| {

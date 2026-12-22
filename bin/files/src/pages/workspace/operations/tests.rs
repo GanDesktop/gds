@@ -67,6 +67,7 @@ fn classify_uri_payload_separates_local_and_remote_uris() {
     let payload = classify_uri_payload(&[
         "file:///tmp/demo.txt".to_owned(),
         "sftp://alice@example.com/srv/notes.md".to_owned(),
+        "archive:///tmp/data.zip!docs/readme.txt".to_owned(),
         "/tmp/plain".to_owned(),
     ]);
     assert_eq!(
@@ -75,6 +76,12 @@ fn classify_uri_payload_separates_local_and_remote_uris() {
     );
     assert_eq!(payload.remote.len(), 1);
     assert_eq!(payload.remote[0].host(), "example.com");
+    assert_eq!(payload.archive.len(), 1);
+    assert_eq!(
+        payload.archive[0].archive_path(),
+        PathBuf::from("/tmp/data.zip").as_path()
+    );
+    assert_eq!(payload.archive[0].inner().as_str(), "docs/readme.txt");
 }
 
 #[test]

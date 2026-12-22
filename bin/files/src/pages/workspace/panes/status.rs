@@ -116,6 +116,7 @@ impl Entry {
                 Row::Trash(entry) => entry.original_path.to_string_lossy().into_owned(),
                 Row::Place(location) => location.display_address(),
                 Row::Remote(entry) => entry.address.to_string(),
+                Row::Archive(entry) => entry.address.display_address(),
                 Row::Tag(tag) => tag.clone(),
                 Row::Volume(volume) => volume.name.clone(),
             },

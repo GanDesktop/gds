@@ -123,12 +123,15 @@ def main():
         install(binaries / binary, destination)
         install(project / "LICENSE", f"usr/share/licenses/{binary}/LICENSE")
 
+    files_mime_types = ";".join(
+        tomllib.loads((project / "assets/files/mime-types.toml").read_text())["mime_types"]
+    ) + ";"
     image_mime_types = ";".join(
         tomllib.loads((project / "assets/images/mime-types.toml").read_text())["mime_types"]
     ) + ";"
     for app, app_id, arguments, categories, mime_types in [
         ("mail", "io.github.GanDesktop.Mail", "%U", "Network;Email;", "x-scheme-handler/mailto;message/rfc822;"),
-        ("files", "io.github.GanDesktop.GdsFiles", "%U", "System;FileTools;FileManager;", "inode/directory;"),
+        ("files", "io.github.GanDesktop.GdsFiles", "%U", "System;FileTools;FileManager;", files_mime_types),
         ("images", "io.github.GanDesktop.GdsImages", "%f", "Graphics;2DGraphics;RasterGraphics;Viewer;",
          image_mime_types),
     ]:

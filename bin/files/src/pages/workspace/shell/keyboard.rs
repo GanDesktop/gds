@@ -283,9 +283,11 @@ impl Keyboard<'_> {
             Prompt::Name { .. }
             | Prompt::Conflict { .. }
             | Prompt::UnlockVolume(_)
+            | Prompt::ArchivePassword(_)
+            | Prompt::Compress(_)
             | Prompt::PluginInput(_) => {
                 let _ = ctx.prompts().decisions().handle_key_down(event);
-                // `NameForm` / `ConflictDialog` / `UnlockVolumeDialog` / `PluginInput` own Enter/Escape and guard against IME preedit.
+                // `NameForm` / `ConflictDialog` / `UnlockVolumeDialog` / `ArchivePassword` / `PluginInput` own Enter/Escape and guard against IME preedit.
                 return;
             }
             Prompt::About => {

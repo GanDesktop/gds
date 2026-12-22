@@ -1011,6 +1011,7 @@ impl WorkspaceView<'_> {
             Location::Network => i18n::text("network-loading"),
             Location::Volumes => i18n::text("device-discovering"),
             Location::Tags(_) => i18n::text("tags-loading"),
+            Location::Archive(_) => i18n::text("archive-loading"),
             _ => i18n::text("loading"),
         }
     }
@@ -1233,6 +1234,7 @@ impl WorkspaceView<'_> {
                     Contents::Places(items) => Some(items.len()),
                     Contents::Recent(entries) => Some(entries.len()),
                     Contents::Remote { listing, .. } => Some(listing.entries.len()),
+                    Contents::Archive { entries, .. } => Some(entries.len()),
                     Contents::Tags { entries, .. } if !tab.is_pure_tag_catalogue() => {
                         Some(entries.len())
                     }

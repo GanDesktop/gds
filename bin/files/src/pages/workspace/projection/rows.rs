@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -16,14 +15,18 @@ use super::super::state::{
     menus::{ColumnScope, Surface},
     model::{CachedSortOrder, Contents, Row, State, Tab},
 };
-use super::geometry::Geometry;
+use super::{
+    capabilities::{ContentsCapabilities, LocationCapabilities, sortable_columns_for_contents},
+    geometry::Geometry,
+    virtual_entry::{AsVirtualEntry, matches_virtual_filter, sort_virtual_entries},
+};
 use crate::{
     entities::{
         file::{
             ViewMode,
             columns::Column,
             directory::{self, MimeGeneration},
-            sorting::{self, Sort},
+            sorting::Sort,
             ui::EntryPresentation,
         },
         location::{
@@ -191,15 +194,25 @@ impl Rows<'_> {
     }
 
     pub(in crate::pages::workspace) fn sortable_columns(&self) -> Vec<Column> {
-        self.0.read(sortable_columns_for)
+        self.0
+            .read(|state| sortable_columns_for_contents(&state.tab().contents))
     }
 
     pub(in crate::pages::workspace) fn sortable_columns_untracked(&self) -> Vec<Column> {
-        self.0.read_untracked(sortable_columns_for)
+        self.0
+            .read_untracked(|state| sortable_columns_for_contents(&state.tab().contents))
     }
 
     pub(in crate::pages::workspace) fn configurable_columns_untracked(&self) -> bool {
-        self.0.read_untracked(is_configurable_columns)
+        self.0.read_untracked(|state| {
+            let tab = state.tab();
+            ContentsCapabilities::for_contents(
+                &tab.contents,
+                tab.is_pure_tag_catalogue(),
+                tab.navigation.path().is_some(),
+            )
+            .configurable_columns
+        })
     }
 
     pub(in crate::pages::workspace) fn reproject(&self, id: u64) {
@@ -213,7 +226,7 @@ impl Rows<'_> {
             let Some(tab) = state.tab_by_id(id) else {
                 return;
             };
-            if !location_supports_grid(tab.navigation.location()) {
+            if !LocationCapabilities::for_location(tab.navigation.location()).supports_grid {
                 tab.mode = ViewMode::List;
             }
             let show_hidden = pref_show_hidden || tab.reveal_hidden;
@@ -386,7 +399,9 @@ impl Rows<'_> {
                     .collect(),
                 Contents::Places(locations) => locations
                     .iter()
-                    .filter(|loc| !in_picker || !matches!(loc, Location::Remote(_)))
+                    .filter(|loc| {
+                        !in_picker || LocationCapabilities::for_location(loc).allowed_in_picker
+                    })
                     .filter(|loc| {
                         filter_lower.is_empty()
                             || loc.label().to_lowercase().contains(&filter_lower)
@@ -425,10 +440,45 @@ impl Rows<'_> {
                     .map(Row::Trash)
                     .collect(),
                 Contents::Remote { listing, .. } => {
-                    let mut filtered =
-                        filter_remote_entries(&listing.entries, &filter_lower, show_hidden);
-                    sort_remote_entries(&MimeGeneration::current(), &mut filtered, sort);
+                    let mut filtered: Vec<_> = listing
+                        .entries
+                        .iter()
+                        .filter(|entry| {
+                            matches_virtual_filter(
+                                entry.as_virtual_entry(),
+                                &filter_lower,
+                                show_hidden,
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                    sort_virtual_entries(
+                        &MimeGeneration::current(),
+                        &mut filtered,
+                        sort,
+                        AsVirtualEntry::as_virtual_entry,
+                    );
                     filtered.into_iter().map(Row::Remote).collect()
+                }
+                Contents::Archive { entries, .. } => {
+                    let mut filtered: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| {
+                            matches_virtual_filter(
+                                entry.as_virtual_entry(),
+                                &filter_lower,
+                                show_hidden,
+                            )
+                        })
+                        .cloned()
+                        .collect();
+                    sort_virtual_entries(
+                        &MimeGeneration::current(),
+                        &mut filtered,
+                        sort,
+                        AsVirtualEntry::as_virtual_entry,
+                    );
+                    filtered.into_iter().map(Row::Archive).collect()
                 }
                 Contents::Volumes => volumes_snapshot
                     .iter()
@@ -441,7 +491,9 @@ impl Rows<'_> {
                     .cloned()
                     .map(Row::Volume)
                     .collect(),
-                Contents::EmptyRemote | Contents::Unavailable(_) => Vec::new(),
+                Contents::EmptyRemote | Contents::EmptyArchive | Contents::Unavailable(_) => {
+                    Vec::new()
+                }
             };
 
             tab.backing = SelectionBacking::from_items(rows.iter().map(Row::key));
@@ -546,7 +598,7 @@ impl Rows<'_> {
         let is_active = {
             let mut state = self.0.0.state.borrow_mut();
             let is_active = state.tab().id == id;
-            let mode = if location_supports_grid(location) {
+            let mode = if LocationCapabilities::for_location(location).supports_grid {
                 state.places.effective_view_mode(location)
             } else {
                 ViewMode::List
@@ -833,107 +885,4 @@ pub(in crate::pages::workspace) fn sync_pinned_navigation(
     let order = pinned_tab_locations(&state.tabs);
     state.places.reorder_pinned(order);
     true
-}
-
-pub(in crate::pages::workspace) const fn location_supports_grid(location: &Location) -> bool {
-    !matches!(
-        location,
-        Location::Trash | Location::Volumes | Location::Network
-    )
-}
-
-pub(in crate::pages::workspace) fn filter_remote_entries(
-    entries: &[gds::service::remote::Entry],
-    filter_lower: &str,
-    show_hidden: bool,
-) -> Vec<gds::service::remote::Entry> {
-    entries
-        .iter()
-        .filter(|entry| {
-            (show_hidden || !entry.name.starts_with('.'))
-                && (filter_lower.is_empty() || entry.name.to_lowercase().contains(filter_lower))
-        })
-        .cloned()
-        .collect()
-}
-
-fn remote_type_sort_rank(
-    generation: &MimeGeneration,
-    entry: &gds::service::remote::Entry,
-) -> (u8, Option<directory::ContentCategory>) {
-    match entry.kind {
-        gds::service::remote::EntryKind::Directory => (0, None),
-        gds::service::remote::EntryKind::File => (
-            1,
-            generation
-                .detect_from_name(OsStr::new(&entry.name))
-                .map(|ct| ct.category),
-        ),
-        gds::service::remote::EntryKind::SymbolicLink => (2, None),
-        gds::service::remote::EntryKind::Other => (3, None),
-    }
-}
-
-pub(in crate::pages::workspace) fn sort_remote_entries(
-    generation: &MimeGeneration,
-    entries: &mut [gds::service::remote::Entry],
-    sort: sorting::Sort,
-) {
-    use std::cmp::Ordering;
-    entries.sort_by(|left, right| {
-        let dirs_first = (right.kind == gds::service::remote::EntryKind::Directory)
-            .cmp(&(left.kind == gds::service::remote::EntryKind::Directory));
-        if dirs_first != Ordering::Equal {
-            return dirs_first;
-        }
-        let primary = match sort.key {
-            sorting::Key::Size => left.size.cmp(&right.size),
-            sorting::Key::Modified | sorting::Key::Accessed => left.modified.cmp(&right.modified),
-            sorting::Key::Type | sorting::Key::DetailedType => {
-                remote_type_sort_rank(generation, left)
-                    .cmp(&remote_type_sort_rank(generation, right))
-            }
-            _ => Ordering::Equal,
-        };
-        let ordered = match sort.direction {
-            sorting::Direction::Ascending => primary,
-            sorting::Direction::Descending => primary.reverse(),
-        };
-        let tie = left.name.cmp(&right.name);
-        if ordered == Ordering::Equal {
-            match sort.direction {
-                sorting::Direction::Ascending => tie,
-                sorting::Direction::Descending => tie.reverse(),
-            }
-        } else {
-            ordered.then(tie)
-        }
-    });
-}
-
-pub(in crate::pages::workspace) fn sortable_columns_for(state: &State) -> Vec<Column> {
-    match &state.tab().contents {
-        Contents::Directory => Column::ALL.to_vec(),
-        Contents::Tags { entries, .. } if !entries.is_empty() => {
-            vec![Column::Name, Column::Modified, Column::Type, Column::Size]
-        }
-        Contents::Remote { .. } => {
-            vec![Column::Name, Column::Modified, Column::Type, Column::Size]
-        }
-        Contents::Trash(_)
-        | Contents::Recent(_)
-        | Contents::Places(_)
-        | Contents::Network { .. }
-        | Contents::Tags { .. }
-        | Contents::Volumes
-        | Contents::EmptyRemote
-        | Contents::Unavailable(_) => Vec::new(),
-    }
-}
-
-fn is_configurable_columns(state: &State) -> bool {
-    matches!(
-        state.tab().contents,
-        Contents::Directory | Contents::Tags { .. }
-    ) && !state.tab().is_pure_tag_catalogue()
 }
