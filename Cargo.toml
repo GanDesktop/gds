@@ -481,8 +481,10 @@ zbus = { version = "5.19", default-features = false, features = ["tokio"], optio
 rustix = { version = "1.1", features = ["fs", "event"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-# Owner/group names come from the system NSS interfaces (`getpwuid_r` /
-# `getgrgid_r`); we do not parse passwd files ourselves.
+# Single-record owner/group lookups use the thread-safe system NSS interfaces
+# (`getpwuid_r` / `getgrgid_r` / `getgroups`); only root's local picker dropdown
+# enumerates `/etc/passwd` and `/etc/group` to avoid non-thread-safe `getpwent`
+# / `getgrent` network enumeration.
 nix = { version = "0.31", features = ["user", "fs", "process", "signal"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
