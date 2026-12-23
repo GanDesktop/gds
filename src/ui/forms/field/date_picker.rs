@@ -15,8 +15,8 @@ use zgui_ui_primitives::{Align, Binding, Controllable, Placement, Side};
 
 use super::calendar_grid::{CalendarGridVariant, CalendarMonthGridProps, attr_flag};
 use super::datetime_model::{
-    WeekStartDay, days_in_month, format_date_display, format_year_label, is_zh, month_full_label,
-    month_short_label, parse_flexible_date, shift_month,
+    MonthYearOrder, WeekStartDay, days_in_month, format_date_display, format_year_label,
+    month_full_label, month_short_label, month_year_order, parse_flexible_date, shift_month,
 };
 use super::{clear_draft_signals, install_field_stylesheets, prevent_trigger_blur};
 use crate::ui::button::IconButtonProps;
@@ -130,7 +130,7 @@ impl DatePickerState {
         if self.editing.get() {
             self.draft.get()
         } else {
-            format_date_display(self.chosen.get(), is_zh())
+            format_date_display(self.chosen.get())
         }
     }
 
@@ -404,7 +404,7 @@ fn YearMenuList(state: DatePickerState, align: MenuAlign) -> impl IntoView {
                 for year in move || start_year..=end_year, key = |y: &i32| *y {
                     DropdownMenuItem(
                         selected = Signal::derive_local(move || state.view_year.get() == year),
-                        label = Signal::derive_local(move || format_year_label(year, is_zh())),
+                        label = Signal::derive_local(move || format_year_label(year)),
                         on_pick = UnsyncCallback::new(move |()| state.select_year(year)),
                     )
                 }
@@ -424,12 +424,12 @@ fn HeaderDropdown(state: DatePickerState, kind: HeaderMenu, align: MenuAlign) ->
                     HeaderMenu::Month => format!(
                         "{} ({})",
                         i18n_text_or("form-date-pick-month", "Choose month"),
-                        month_full_label(state.view_month.get(), is_zh())
+                        month_full_label(state.view_month.get())
                     ),
                     HeaderMenu::Year => format!(
                         "{} ({})",
                         i18n_text_or("form-date-pick-year", "Choose year"),
-                        format_year_label(state.view_year.get(), is_zh())
+                        format_year_label(state.view_year.get())
                     ),
                 },
             ));
@@ -443,8 +443,8 @@ fn HeaderDropdown(state: DatePickerState, kind: HeaderMenu, align: MenuAlign) ->
             ) {
                 text(class = "gds-date-picker__select-label") {
                     {move || match kind {
-                        HeaderMenu::Month => month_short_label(state.view_month.get(), is_zh()).to_owned(),
-                        HeaderMenu::Year => format_year_label(state.view_year.get(), is_zh()),
+                        HeaderMenu::Month => month_short_label(state.view_month.get()),
+                        HeaderMenu::Year => format_year_label(state.view_year.get()),
                     }}
                 }
                 Icon(name = IconName::ChevronDown, size = 12.0)
@@ -457,7 +457,7 @@ fn HeaderDropdown(state: DatePickerState, kind: HeaderMenu, align: MenuAlign) ->
                                 for month in move || 1..=12_u32, key = |m: &u32| *m {
                                     DropdownMenuItem(
                                         selected = Signal::derive_local(move || state.view_month.get() == month),
-                                        label = Signal::derive_local(move || month_full_label(month, is_zh()).to_owned()),
+                                        label = Signal::derive_local(move || month_full_label(month)),
                                         on_pick = UnsyncCallback::new(move |()| state.select_month(month)),
                                     )
                                 }
@@ -491,10 +491,9 @@ fn DatePickerPopup(state: DatePickerState) -> impl IntoView {
             )
             row(class = "gds-date-picker__dropdowns") {
                 {move || {
-                    let (first, second) = if is_zh() {
-                        (HeaderMenu::Year, HeaderMenu::Month)
-                    } else {
-                        (HeaderMenu::Month, HeaderMenu::Year)
+                    let (first, second) = match month_year_order() {
+                        MonthYearOrder::YearFirst => (HeaderMenu::Year, HeaderMenu::Month),
+                        MonthYearOrder::MonthFirst => (HeaderMenu::Month, HeaderMenu::Year),
                     };
                     view! {
                         HeaderDropdown(state = state, kind = first, align = MenuAlign::Start)

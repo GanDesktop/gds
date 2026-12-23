@@ -38,9 +38,11 @@ pub use chip_input::{ChipAppearance, ChipInputShell, ChipInputShellProps, ChipIt
 pub use date_picker::{DatePickerField, DatePickerFieldProps};
 pub use datetime_model::{
     CalendarDayCell, TimeSlotOption, WeekStartDay, build_month_cells, build_time_slots,
-    days_in_month, format_date_display, format_month_year, format_relative_duration,
-    format_time_display, format_year_label, month_full_label, month_short_label,
-    parse_flexible_date, parse_flexible_time, shift_month, weekday_short_initials,
+    build_time_slots_in, days_in_month, format_date_display, format_date_display_in,
+    format_month_year, format_month_year_in, format_relative_duration, format_relative_duration_in,
+    format_time_display, format_year_label, format_year_label_in, month_full_label,
+    month_full_label_in, month_short_label, month_short_label_in, parse_flexible_date,
+    parse_flexible_time, shift_month, weekday_short_initials, weekday_short_initials_in,
 };
 pub use input::{InputField, InputFieldProps};
 pub use multi_select::{

@@ -12,8 +12,7 @@ use zgui_ui_primitives::{Binding, Controllable};
 use super::calendar_grid::{CalendarGridVariant, CalendarMonthGridProps, is_activate_key};
 use super::date_picker::DatePickerFieldProps;
 use super::datetime_model::{
-    WeekStartDay, format_month_year, format_year_label, is_zh, month_full_label, month_short_label,
-    shift_month,
+    WeekStartDay, format_month_year, format_year_label, month_short_label, shift_month,
 };
 use super::install_field_stylesheets;
 use super::time_field::{HourCycle, TimeFieldProps, TimePrecision};
@@ -80,7 +79,7 @@ pub fn MiniCalendar(
                 text(class = "gds-period-picker__title") {
                     {move || {
                         let cur = month_ctrl.get();
-                        format_month_year(cur.year(), cur.month(), is_zh())
+                        format_month_year(cur.year(), cur.month())
                     }}
                 }
                 row(class = "gds-period-picker__nav") {
@@ -140,7 +139,7 @@ pub fn MonthPicker(
         column(class = "gds-period-picker", class = class, {..attrs}) {
             row(class = "gds-period-picker__head") {
                 text(class = "gds-period-picker__title") {
-                    {move || format_year_label(year_ctrl.get(), is_zh())}
+                    {move || format_year_label(year_ctrl.get())}
                 }
                 row(class = "gds-period-picker__nav") {
                     IconButton(
@@ -162,7 +161,6 @@ pub fn MonthPicker(
                     let yr = year_ctrl.get();
                     let today_d = today_sig.get();
                     let sel = selected.and_then(|s| s.get());
-                    let zh = is_zh();
                     month_grid_cells(yr)
                         .chunks(4)
                         .map(|row_cells| {
@@ -171,12 +169,8 @@ pub fn MonthPicker(
                                 .map(|&(y, m)| {
                                     let is_today = y == today_d.year() && m == today_d.month();
                                     let is_sel = sel == Some((y, m));
-                                    let short_lbl = month_short_label(m, zh).to_owned();
-                                    let a11y_lbl = format!(
-                                        "{} {}",
-                                        month_full_label(m, zh),
-                                        format_year_label(y, zh)
-                                    );
+                                    let short_lbl = month_short_label(m);
+                                    let a11y_lbl = format_month_year(y, m);
                                     AnyView::new(view! {
                                         control(
                                             class = "gds-period-picker__cell",
@@ -262,7 +256,6 @@ pub fn YearPicker(
                     let start = base_ctrl.get();
                     let today_yr = current_year.get();
                     let sel = selected.and_then(|s| s.get());
-                    let zh = is_zh();
                     decade_grid_years(start)
                         .chunks(4)
                         .map(|row_years| {
@@ -271,7 +264,7 @@ pub fn YearPicker(
                                 .map(|&yr| {
                                     let is_today = yr == today_yr;
                                     let is_sel = sel == Some(yr);
-                                    let a11y_lbl = format_year_label(yr, zh);
+                                    let a11y_lbl = format_year_label(yr);
                                     AnyView::new(view! {
                                         control(
                                             class = "gds-period-picker__cell",

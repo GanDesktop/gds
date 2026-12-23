@@ -1,10 +1,13 @@
 //! Pure calendar/time parsing, localization formatting, grid layout, and slot generation
 //! shared by [`super::DatePickerField`] and [`super::TimePickerField`].
 
-use chrono::{Datelike, Duration, Month, NaiveDate, NaiveTime, Timelike, Weekday};
+use std::sync::LazyLock;
+
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
+use zgui::reactive::prelude::With;
 
 use crate::app::Gds;
-use crate::i18n::Language;
+use crate::i18n::{Catalog, FluentArgs, Language};
 
 /// First day of each calendar row in [`super::DatePickerField`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,10 +32,104 @@ pub struct TimeSlotOption {
     pub duration_hint: Option<String>,
 }
 
-/// Returns `true` when the active GDS UI locale is Chinese (`zh-CN`).
-#[must_use]
-pub(super) fn is_zh() -> bool {
-    Gds::try_current().is_some_and(|g| g.i18n().language_untracked() == Language::Chinese)
+/// Order of month and year selectors in calendar headers, inferred from `datetime-month-year`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MonthYearOrder {
+    MonthFirst,
+    YearFirst,
+}
+
+static DEFAULT_ENGLISH_CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    Catalog::new(Language::English, &[]).expect("bundled English Fluent catalog is valid")
+});
+
+fn with_active_catalog<R>(f: impl FnOnce(&Catalog) -> R) -> R {
+    if let Some(gds) = Gds::try_current() {
+        gds.i18n().catalog().with(|catalog| f(catalog))
+    } else {
+        f(&DEFAULT_ENGLISH_CATALOG)
+    }
+}
+
+const MONTH_FULL_KEYS: [&str; 12] = [
+    "datetime-month-full-1",
+    "datetime-month-full-2",
+    "datetime-month-full-3",
+    "datetime-month-full-4",
+    "datetime-month-full-5",
+    "datetime-month-full-6",
+    "datetime-month-full-7",
+    "datetime-month-full-8",
+    "datetime-month-full-9",
+    "datetime-month-full-10",
+    "datetime-month-full-11",
+    "datetime-month-full-12",
+];
+
+const MONTH_SHORT_KEYS: [&str; 12] = [
+    "datetime-month-short-1",
+    "datetime-month-short-2",
+    "datetime-month-short-3",
+    "datetime-month-short-4",
+    "datetime-month-short-5",
+    "datetime-month-short-6",
+    "datetime-month-short-7",
+    "datetime-month-short-8",
+    "datetime-month-short-9",
+    "datetime-month-short-10",
+    "datetime-month-short-11",
+    "datetime-month-short-12",
+];
+
+const WEEKDAYS_MONDAY_FIRST: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
+
+const WEEKDAYS_SUNDAY_FIRST: [Weekday; 7] = [
+    Weekday::Sun,
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+];
+
+fn weekday_short_key(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Mon => "datetime-weekday-short-mon",
+        Weekday::Tue => "datetime-weekday-short-tue",
+        Weekday::Wed => "datetime-weekday-short-wed",
+        Weekday::Thu => "datetime-weekday-short-thu",
+        Weekday::Fri => "datetime-weekday-short-fri",
+        Weekday::Sat => "datetime-weekday-short-sat",
+        Weekday::Sun => "datetime-weekday-short-sun",
+    }
+}
+
+fn weekday_initial_key(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Mon => "datetime-weekday-initial-mon",
+        Weekday::Tue => "datetime-weekday-initial-tue",
+        Weekday::Wed => "datetime-weekday-initial-wed",
+        Weekday::Thu => "datetime-weekday-initial-thu",
+        Weekday::Fri => "datetime-weekday-initial-fri",
+        Weekday::Sat => "datetime-weekday-initial-sat",
+        Weekday::Sun => "datetime-weekday-initial-sun",
+    }
+}
+
+fn lookup_month_key(keys: &[&'static str; 12], month: u32) -> Option<&'static str> {
+    month
+        .checked_sub(1)
+        .and_then(|i| usize::try_from(i).ok())
+        .and_then(|i| keys.get(i).copied())
 }
 
 fn normalize_fullwidth(raw: &str) -> String {
@@ -62,14 +159,6 @@ const ZH_WEEKDAYS: &[&str] = &[
     "周六",
     "周日",
     "周天",
-];
-
-const MONTHS_ZH: [&str; 12] = [
-    "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
-];
-
-const MONTHS_EN_SHORT: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 fn strip_zh_weekday(raw: &str) -> &str {
@@ -215,88 +304,117 @@ pub fn parse_flexible_time(raw: &str) -> Option<NaiveTime> {
     }
 }
 
-fn weekday_label_zh(weekday: Weekday) -> &'static str {
-    match weekday {
-        Weekday::Mon => "周一",
-        Weekday::Tue => "周二",
-        Weekday::Wed => "周三",
-        Weekday::Thu => "周四",
-        Weekday::Fri => "周五",
-        Weekday::Sat => "周六",
-        Weekday::Sun => "周日",
+/// Full localized month label from `catalog` (`"1月"`..`"12月"` in `zh-CN`, `"January"`..`"December"` in `en-US`).
+#[must_use]
+pub fn month_full_label_in(catalog: &Catalog, month: u32) -> String {
+    lookup_month_key(&MONTH_FULL_KEYS, month)
+        .map_or_else(String::new, |key| catalog.message(key, None))
+}
+
+/// Full localized month label in the active GDS locale (falls back to bundled `en-US` outside a `Gds` context).
+#[must_use]
+pub fn month_full_label(month: u32) -> String {
+    with_active_catalog(|catalog| month_full_label_in(catalog, month))
+}
+
+/// Short localized month label from `catalog` (`"1月"`..`"12月"` in `zh-CN`, `"Jan"`..`"Dec"` in `en-US`).
+#[must_use]
+pub fn month_short_label_in(catalog: &Catalog, month: u32) -> String {
+    lookup_month_key(&MONTH_SHORT_KEYS, month)
+        .map_or_else(String::new, |key| catalog.message(key, None))
+}
+
+/// Short localized month label in the active GDS locale (falls back to bundled `en-US` outside a `Gds` context).
+#[must_use]
+pub fn month_short_label(month: u32) -> String {
+    with_active_catalog(|catalog| month_short_label_in(catalog, month))
+}
+
+/// Formats a date for trigger display using `catalog` (`"2027年1月8日 周五"` or `"Fri, Jan 8, 2027"`).
+#[must_use]
+pub fn format_date_display_in(catalog: &Catalog, date: NaiveDate) -> String {
+    let mut args = FluentArgs::new();
+    args.set(
+        "weekday",
+        catalog.message(weekday_short_key(date.weekday()), None),
+    );
+    args.set("month", month_short_label_in(catalog, date.month()));
+    args.set("month_num", date.month().to_string());
+    args.set("day", date.day().to_string());
+    args.set("year", date.year().to_string());
+    catalog.message("datetime-date-display", Some(&args))
+}
+
+/// Formats a date for trigger display in the active GDS locale.
+#[must_use]
+pub fn format_date_display(date: NaiveDate) -> String {
+    with_active_catalog(|catalog| format_date_display_in(catalog, date))
+}
+
+/// Formats a month-year heading using `catalog` (`"2027年1月"` or `"January 2027"`).
+#[must_use]
+pub fn format_month_year_in(catalog: &Catalog, year: i32, month: u32) -> String {
+    let mut args = FluentArgs::new();
+    args.set("year", year.to_string());
+    args.set("month", month_full_label_in(catalog, month));
+    args.set("month_num", month.to_string());
+    catalog.message("datetime-month-year", Some(&args))
+}
+
+/// Formats a month-year heading in the active GDS locale.
+#[must_use]
+pub fn format_month_year(year: i32, month: u32) -> String {
+    with_active_catalog(|catalog| format_month_year_in(catalog, year, month))
+}
+
+/// Infers whether month-year headings place the year before the month in `catalog`.
+#[must_use]
+pub(super) fn month_year_order_in(catalog: &Catalog) -> MonthYearOrder {
+    let mut args = FluentArgs::new();
+    args.set("year", "__Y__");
+    args.set("month", "__M__");
+    args.set("month_num", "__M__");
+    let rendered = catalog.message("datetime-month-year", Some(&args));
+    match (rendered.find("__Y__"), rendered.find("__M__")) {
+        (Some(y), Some(m)) if y < m => MonthYearOrder::YearFirst,
+        _ => MonthYearOrder::MonthFirst,
     }
 }
 
-fn month_full_en(month: u32) -> &'static str {
-    u8::try_from(month)
-        .ok()
-        .and_then(|m| Month::try_from(m).ok())
-        .map_or("", |m| m.name())
+/// Infers whether month-year headings place the year before the month in the active GDS locale.
+#[must_use]
+pub(super) fn month_year_order() -> MonthYearOrder {
+    with_active_catalog(month_year_order_in)
 }
 
-/// Full localized month label (`"1月"`..`"12月"` in Chinese, `"January"`..`"December"` in English).
+/// Formats a single year cell or heading using `catalog` (`"2027年"` or `"2027"`).
 #[must_use]
-pub fn month_full_label(month: u32, zh: bool) -> &'static str {
-    if zh {
-        month_short_label(month, true)
-    } else {
-        month_full_en(month)
-    }
+pub fn format_year_label_in(catalog: &Catalog, year: i32) -> String {
+    let mut args = FluentArgs::new();
+    args.set("year", year.to_string());
+    catalog.message("datetime-year-label", Some(&args))
 }
 
-/// Short localized month label (`"1月"`..`"12月"` in Chinese, `"Jan"`..`"Dec"` in English).
+/// Formats a single year cell or heading in the active GDS locale.
 #[must_use]
-pub fn month_short_label(month: u32, zh: bool) -> &'static str {
-    let idx = month.checked_sub(1).and_then(|i| usize::try_from(i).ok());
-    let table = if zh { &MONTHS_ZH } else { &MONTHS_EN_SHORT };
-    idx.and_then(|i| table.get(i).copied()).unwrap_or("")
+pub fn format_year_label(year: i32) -> String {
+    with_active_catalog(|catalog| format_year_label_in(catalog, year))
 }
 
-/// Formats a date for trigger display (`"2027年1月8日 周五"` or `"Fri, Jan 8, 2027"`).
+/// Returns the 7 column header abbreviations from `catalog` ordered according to `week_start`.
 #[must_use]
-pub fn format_date_display(date: NaiveDate, zh: bool) -> String {
-    if zh {
-        format!(
-            "{}年{}月{}日 {}",
-            date.year(),
-            date.month(),
-            date.day(),
-            weekday_label_zh(date.weekday())
-        )
-    } else {
-        date.format("%a, %b %-d, %Y").to_string()
-    }
+pub fn weekday_short_initials_in(catalog: &Catalog, week_start: WeekStartDay) -> [String; 7] {
+    let order = match week_start {
+        WeekStartDay::Monday => WEEKDAYS_MONDAY_FIRST,
+        WeekStartDay::Sunday => WEEKDAYS_SUNDAY_FIRST,
+    };
+    order.map(|day| catalog.message(weekday_initial_key(day), None))
 }
 
-/// Formats a month-year heading (`"2027年1月"` or `"January 2027"`).
+/// Returns the 7 column header abbreviations in the active GDS locale ordered according to `week_start`.
 #[must_use]
-pub fn format_month_year(year: i32, month: u32, zh: bool) -> String {
-    if zh {
-        format!("{year}年{month}月")
-    } else {
-        format!("{} {year}", month_full_en(month))
-    }
-}
-
-/// Formats a single year cell or heading (`"2027年"` or `"2027"`).
-#[must_use]
-pub fn format_year_label(year: i32, zh: bool) -> String {
-    if zh {
-        format!("{year}年")
-    } else {
-        year.to_string()
-    }
-}
-
-/// Returns the 7 column header abbreviations ordered according to `week_start`.
-#[must_use]
-pub fn weekday_short_initials(week_start: WeekStartDay, zh: bool) -> [&'static str; 7] {
-    match (week_start, zh) {
-        (WeekStartDay::Monday, true) => ["一", "二", "三", "四", "五", "六", "日"],
-        (WeekStartDay::Sunday, true) => ["日", "一", "二", "三", "四", "五", "六"],
-        (WeekStartDay::Monday, false) => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
-        (WeekStartDay::Sunday, false) => ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
-    }
+pub fn weekday_short_initials(week_start: WeekStartDay) -> [String; 7] {
+    with_active_catalog(|catalog| weekday_short_initials_in(catalog, week_start))
 }
 
 /// Formats a time in 24-hour (`"06:40"`) or 12-hour (`"6:40 AM"`, `"2:30 PM"`) form.
@@ -309,38 +427,32 @@ pub fn format_time_display(time: NaiveTime, use_24h: bool) -> String {
     }
 }
 
-/// Formats a relative duration offset in minutes (`"30 min"` / `"30 分钟"`, `"1 hr"` / `"1 小时"`,
-/// `"1.5 hrs"` / `"1.5 小时"`, `"1h 15m"` / `"1 小时 15 分"`).
+/// Formats a relative duration offset in minutes using `catalog` (`"30 min"` / `"30 分钟"`,
+/// `"1 hr"` / `"1 小时"`, `"1.5 hrs"` / `"1.5 小时"`, `"1h 15m"` / `"1 小时 15 分"`).
 #[must_use]
-pub fn format_relative_duration(minutes: u32, zh: bool) -> String {
+pub fn format_relative_duration_in(catalog: &Catalog, minutes: u32) -> String {
+    let mut args = FluentArgs::new();
     if minutes < 60 {
-        return if zh {
-            format!("{minutes} 分钟")
-        } else {
-            format!("{minutes} min")
-        };
+        args.set("minutes", i64::from(minutes));
+        return catalog.message("datetime-duration-minutes", Some(&args));
     }
     let hours = minutes / 60;
     let rem = minutes % 60;
+    args.set("hours", i64::from(hours));
     if rem == 0 {
-        if zh {
-            format!("{hours} 小时")
-        } else if hours == 1 {
-            "1 hr".to_owned()
-        } else {
-            format!("{hours} hrs")
-        }
+        catalog.message("datetime-duration-hours", Some(&args))
     } else if rem == 30 {
-        if zh {
-            format!("{hours}.5 小时")
-        } else {
-            format!("{hours}.5 hrs")
-        }
-    } else if zh {
-        format!("{hours} 小时 {rem} 分")
+        catalog.message("datetime-duration-half-hours", Some(&args))
     } else {
-        format!("{hours}h {rem}m")
+        args.set("minutes", i64::from(rem));
+        catalog.message("datetime-duration-hours-minutes", Some(&args))
     }
+}
+
+/// Formats a relative duration offset in minutes in the active GDS locale.
+#[must_use]
+pub fn format_relative_duration(minutes: u32) -> String {
+    with_active_catalog(|catalog| format_relative_duration_in(catalog, minutes))
 }
 
 /// Shifts `(year, month)` by `delta` months, wrapping years cleanly.
@@ -383,13 +495,13 @@ pub fn build_month_cells(year: i32, month: u32, week_start: WeekStartDay) -> Vec
         .collect()
 }
 
-/// Builds time slot options across 24 hours with optional relative duration hints from `reference_start`.
+/// Builds time slot options across 24 hours with optional relative duration hints formatted via `catalog`.
 #[must_use]
-pub fn build_time_slots(
+pub fn build_time_slots_in(
+    catalog: &Catalog,
     step_minutes: u16,
     use_24h: bool,
     reference_start: Option<NaiveTime>,
-    zh: bool,
 ) -> Vec<TimeSlotOption> {
     let step = u32::from(step_minutes.clamp(1, 60));
     let base_minutes = reference_start.map_or(0, |t| t.hour() * 60 + t.minute());
@@ -400,7 +512,8 @@ pub fn build_time_slots(
         let hour = total / 60;
         let minute = total % 60;
         if let Some(time) = NaiveTime::from_hms_opt(hour, minute, 0) {
-            let duration_hint = reference_start.map(|_| format_relative_duration(offset, zh));
+            let duration_hint =
+                reference_start.map(|_| format_relative_duration_in(catalog, offset));
             slots.push(TimeSlotOption {
                 time,
                 label: format_time_display(time, use_24h),
@@ -410,6 +523,18 @@ pub fn build_time_slots(
         offset += step;
     }
     slots
+}
+
+/// Builds time slot options across 24 hours in the active GDS locale with optional relative duration hints.
+#[must_use]
+pub fn build_time_slots(
+    step_minutes: u16,
+    use_24h: bool,
+    reference_start: Option<NaiveTime>,
+) -> Vec<TimeSlotOption> {
+    with_active_catalog(|catalog| {
+        build_time_slots_in(catalog, step_minutes, use_24h, reference_start)
+    })
 }
 
 /// Finds the exact matching slot index, or the slot closest in linear minutes to `target`.

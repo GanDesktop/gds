@@ -10,7 +10,7 @@ use zgui_ui::{
 use zgui_ui_primitives::{Align, Binding, Controllable, Placement, Side};
 
 use super::datetime_model::{
-    TimeSlotOption, build_time_slots, format_time_display, is_zh, nearest_time_slot_index,
+    TimeSlotOption, build_time_slots, format_time_display, nearest_time_slot_index,
     parse_flexible_time,
 };
 use super::virtual_dropdown::{
@@ -68,7 +68,7 @@ impl TimePickerState {
         let chosen = Controllable::new(value, default_time, on_change);
         let slots = Memo::new(move |_| {
             let ref_start = reference_start.and_then(|sig| sig.get());
-            build_time_slots(step_minutes, use_24h.get(), ref_start, is_zh())
+            build_time_slots(step_minutes, use_24h.get(), ref_start)
         });
         let filtered = Memo::new(move |_| {
             if !editing.get() {

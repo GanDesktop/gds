@@ -7,7 +7,7 @@ use zgui::app::Fonts;
 use zgui::geom::{CssPx, DevicePx, Point, Size};
 use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RwSignal, UnsyncCallback};
+use zgui::reactive::{LocalStorage, Memo, RwSignal, UnsyncCallback};
 use zgui::vocab::{
     KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction, PointerButton,
     PointerEvent, Timestamp,
@@ -15,14 +15,16 @@ use zgui::vocab::{
 use zgui_platform_headless::{Harness, OffscreenSurface};
 
 use super::datetime_model::{
-    WeekStartDay, build_month_cells, build_time_slots, days_in_month, format_date_display,
-    format_month_year, format_relative_duration, format_time_display, format_year_label,
-    month_full_label, month_short_label, parse_flexible_date, parse_flexible_time, shift_month,
-    weekday_short_initials,
+    MonthYearOrder, WeekStartDay, build_month_cells, build_time_slots_in, days_in_month,
+    format_date_display, format_date_display_in, format_month_year, format_month_year_in,
+    format_relative_duration, format_relative_duration_in, format_time_display,
+    format_year_label_in, month_full_label_in, month_short_label_in, month_year_order,
+    month_year_order_in, parse_flexible_date, parse_flexible_time, shift_month,
+    weekday_short_initials, weekday_short_initials_in,
 };
 use super::{DatePickerFieldProps, TimePickerFieldProps};
 use crate::app::{Gds, test_support::noop_renderer};
-use crate::i18n::Language;
+use crate::i18n::{Catalog, Language};
 use crate::service::task_manager::Scope;
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -87,6 +89,8 @@ fn parse_flexible_date_accepts_expected_formats_and_rejects_invalid() {
 #[test]
 fn parse_flexible_date_round_trips_formatted_locales_and_english_months() {
     let reference = date(2027, 6, 15);
+    let zh = Catalog::new(Language::Chinese, &[]).expect("zh-CN catalog");
+    let en = Catalog::new(Language::English, &[]).expect("en-US catalog");
     for sample in [
         date(2026, 12, 13),
         date(2027, 1, 8),
@@ -95,11 +99,11 @@ fn parse_flexible_date_round_trips_formatted_locales_and_english_months() {
         date(2030, 10, 31),
     ] {
         assert_eq!(
-            parse_flexible_date(&format_date_display(sample, true), reference),
+            parse_flexible_date(&format_date_display_in(&zh, sample), reference),
             Some(sample)
         );
         assert_eq!(
-            parse_flexible_date(&format_date_display(sample, false), reference),
+            parse_flexible_date(&format_date_display_in(&en, sample), reference),
             Some(sample)
         );
     }
@@ -175,35 +179,47 @@ fn parse_flexible_time_accepts_24h_12h_compact_and_fullwidth() {
 
 #[test]
 fn formatters_and_calendar_grid_cover_locales_and_leap_years() {
+    let zh = Catalog::new(Language::Chinese, &[]).expect("zh-CN catalog");
+    let en = Catalog::new(Language::English, &[]).expect("en-US catalog");
     let sample = date(2027, 1, 8);
-    assert_eq!(format_date_display(sample, true), "2027年1月8日 周五");
-    assert_eq!(format_date_display(sample, false), "Fri, Jan 8, 2027");
-    assert_eq!(format_month_year(2027, 1, true), "2027年1月");
-    assert_eq!(format_month_year(2027, 1, false), "January 2027");
-    assert_eq!(format_year_label(2027, true), "2027年");
-    assert_eq!(format_year_label(2027, false), "2027");
-    assert_eq!(month_short_label(1, true), "1月");
-    assert_eq!(month_short_label(12, false), "Dec");
-    assert_eq!(month_full_label(1, true), "1月");
-    assert_eq!(month_full_label(12, true), "12月");
-    assert_eq!(month_full_label(1, false), "January");
-    assert_eq!(month_full_label(12, false), "December");
-    assert_eq!(weekday_short_initials(WeekStartDay::Monday, false)[0], "Mo");
-    assert_eq!(weekday_short_initials(WeekStartDay::Sunday, true)[0], "日");
+    assert_eq!(format_date_display_in(&zh, sample), "2027年1月8日 周五");
+    assert_eq!(format_date_display_in(&en, sample), "Fri, Jan 8, 2027");
+    assert_eq!(format_month_year_in(&zh, 2027, 1), "2027年1月");
+    assert_eq!(format_month_year_in(&en, 2027, 1), "January 2027");
+    assert_eq!(month_year_order_in(&zh), MonthYearOrder::YearFirst);
+    assert_eq!(month_year_order_in(&en), MonthYearOrder::MonthFirst);
+    assert_eq!(format_year_label_in(&zh, 2027), "2027年");
+    assert_eq!(format_year_label_in(&en, 2027), "2027");
+    assert_eq!(month_short_label_in(&zh, 1), "1月");
+    assert_eq!(month_short_label_in(&en, 12), "Dec");
+    assert_eq!(month_full_label_in(&zh, 1), "1月");
+    assert_eq!(month_full_label_in(&zh, 12), "12月");
+    assert_eq!(month_full_label_in(&en, 1), "January");
+    assert_eq!(month_full_label_in(&en, 12), "December");
+    assert_eq!(month_full_label_in(&en, 0), "");
+    assert_eq!(month_short_label_in(&zh, 13), "");
+    assert_eq!(
+        weekday_short_initials_in(&en, WeekStartDay::Monday)[0],
+        "Mo"
+    );
+    assert_eq!(
+        weekday_short_initials_in(&zh, WeekStartDay::Sunday)[0],
+        "日"
+    );
     assert_eq!(format_time_display(time(6, 40), true), "06:40");
     assert_eq!(format_time_display(time(6, 40), false), "6:40 AM");
     assert_eq!(format_time_display(time(14, 30), false), "2:30 PM");
     assert_eq!(format_time_display(time(0, 5), false), "12:05 AM");
     assert_eq!(format_time_display(time(12, 0), false), "12:00 PM");
 
-    assert_eq!(format_relative_duration(0, false), "0 min");
-    assert_eq!(format_relative_duration(30, true), "30 分钟");
-    assert_eq!(format_relative_duration(60, false), "1 hr");
-    assert_eq!(format_relative_duration(120, false), "2 hrs");
-    assert_eq!(format_relative_duration(90, false), "1.5 hrs");
-    assert_eq!(format_relative_duration(90, true), "1.5 小时");
-    assert_eq!(format_relative_duration(75, false), "1h 15m");
-    assert_eq!(format_relative_duration(75, true), "1 小时 15 分");
+    assert_eq!(format_relative_duration_in(&en, 0), "0 min");
+    assert_eq!(format_relative_duration_in(&zh, 30), "30 分钟");
+    assert_eq!(format_relative_duration_in(&en, 60), "1 hr");
+    assert_eq!(format_relative_duration_in(&en, 120), "2 hrs");
+    assert_eq!(format_relative_duration_in(&en, 90), "1.5 hrs");
+    assert_eq!(format_relative_duration_in(&zh, 90), "1.5 小时");
+    assert_eq!(format_relative_duration_in(&en, 75), "1h 15m");
+    assert_eq!(format_relative_duration_in(&zh, 75), "1 小时 15 分");
 
     assert_eq!(shift_month(2027, 1, -1), (2026, 12));
     assert_eq!(shift_month(2026, 12, 1), (2027, 1));
@@ -224,13 +240,16 @@ fn formatters_and_calendar_grid_cover_locales_and_leap_years() {
 
 #[test]
 fn build_time_slots_supports_default_and_non_aligned_reference_start() {
-    let default_slots = build_time_slots(15, true, None, false);
+    let en = Catalog::new(Language::English, &[]).expect("en-US catalog");
+    let zh = Catalog::new(Language::Chinese, &[]).expect("zh-CN catalog");
+
+    let default_slots = build_time_slots_in(&en, 15, true, None);
     assert_eq!(default_slots.len(), 96);
     assert_eq!(default_slots[0].time, time(0, 0));
     assert_eq!(default_slots[0].duration_hint, None);
     assert_eq!(default_slots[95].time, time(23, 45));
 
-    let rel_en = build_time_slots(15, true, Some(time(6, 40)), false);
+    let rel_en = build_time_slots_in(&en, 15, true, Some(time(6, 40)));
     assert_eq!(rel_en.len(), 96);
     assert_eq!(rel_en[0].time, time(6, 40));
     assert_eq!(rel_en[0].duration_hint.as_deref(), Some("0 min"));
@@ -239,10 +258,93 @@ fn build_time_slots_supports_default_and_non_aligned_reference_start() {
     assert_eq!(rel_en[4].time, time(7, 40));
     assert_eq!(rel_en[4].duration_hint.as_deref(), Some("1 hr"));
 
-    let rel_zh = build_time_slots(15, true, Some(time(6, 40)), true);
+    let rel_zh = build_time_slots_in(&zh, 15, true, Some(time(6, 40)));
     assert_eq!(rel_zh[2].time, time(7, 10));
     assert_eq!(rel_zh[2].duration_hint.as_deref(), Some("30 分钟"));
     assert_eq!(rel_zh[4].duration_hint.as_deref(), Some("1 小时"));
+}
+
+#[test]
+fn custom_fluent_catalog_formats_third_locale_without_rust_changes() {
+    let ja = Catalog::new(
+        Language::English,
+        &[r#"
+datetime-month-full-1 = 1月
+datetime-month-short-1 = 1月
+datetime-weekday-short-fri = 金
+datetime-weekday-initial-mon = 月
+datetime-weekday-initial-tue = 火
+datetime-weekday-initial-wed = 水
+datetime-weekday-initial-thu = 木
+datetime-weekday-initial-fri = 金
+datetime-weekday-initial-sat = 土
+datetime-weekday-initial-sun = 日
+datetime-date-display = { $year }年{ $month_num }月{ $day }日({ $weekday })
+datetime-month-year = { $year }年{ $month_num }月
+datetime-year-label = { $year }年
+datetime-duration-minutes = { $minutes }分
+datetime-duration-hours = { $hours }時間
+datetime-duration-half-hours = { $hours }.5時間
+datetime-duration-hours-minutes = { $hours }時間{ $minutes }分
+"#],
+    )
+    .expect("custom third-locale Fluent catalog");
+
+    let sample = date(2027, 1, 8);
+    assert_eq!(format_date_display_in(&ja, sample), "2027年1月8日(金)");
+    assert_eq!(format_month_year_in(&ja, 2027, 1), "2027年1月");
+    assert_eq!(month_year_order_in(&ja), MonthYearOrder::YearFirst);
+    assert_eq!(format_year_label_in(&ja, 2027), "2027年");
+    assert_eq!(month_full_label_in(&ja, 1), "1月");
+    assert_eq!(month_short_label_in(&ja, 1), "1月");
+    assert_eq!(
+        weekday_short_initials_in(&ja, WeekStartDay::Monday),
+        ["月", "火", "水", "木", "金", "土", "日"]
+    );
+    assert_eq!(format_relative_duration_in(&ja, 30), "30分");
+    assert_eq!(format_relative_duration_in(&ja, 60), "1時間");
+    assert_eq!(format_relative_duration_in(&ja, 90), "1.5時間");
+    assert_eq!(format_relative_duration_in(&ja, 75), "1時間15分");
+    let slots = build_time_slots_in(&ja, 30, true, Some(time(9, 0)));
+    assert_eq!(slots[3].duration_hint.as_deref(), Some("1.5時間"));
+}
+
+#[test]
+fn active_locale_formatters_react_to_runtime_i18n_switches() {
+    zgui::reactive::install().expect("install reactive runtime");
+    let root = zgui::reactive::Mounted::new();
+    root.with(|| {
+        let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
+        gds.i18n().install(Language::English).expect("en-US");
+
+        let sample = date(2027, 1, 8);
+        let date_label = Memo::new(move |_| format_date_display(sample));
+        let heading = Memo::new(|_| format_month_year(2027, 1));
+        let initials = Memo::new(|_| weekday_short_initials(WeekStartDay::Monday));
+        let duration = Memo::new(|_| format_relative_duration(90));
+        let order = Memo::new(|_| month_year_order());
+
+        assert_eq!(date_label.get(), "Fri, Jan 8, 2027");
+        assert_eq!(heading.get(), "January 2027");
+        assert_eq!(initials.get()[0], "Mo");
+        assert_eq!(duration.get(), "1.5 hrs");
+        assert_eq!(order.get(), MonthYearOrder::MonthFirst);
+
+        gds.i18n().install(Language::Chinese).expect("zh-CN");
+
+        assert_eq!(date_label.get(), "2027年1月8日 周五");
+        assert_eq!(heading.get(), "2027年1月");
+        assert_eq!(initials.get()[0], "一");
+        assert_eq!(duration.get(), "1.5 小时");
+        assert_eq!(order.get(), MonthYearOrder::YearFirst);
+
+        gds.i18n()
+            .install(Language::English)
+            .expect("restore en-US");
+        assert_eq!(date_label.get(), "Fri, Jan 8, 2027");
+        assert_eq!(order.get(), MonthYearOrder::MonthFirst);
+    });
+    root.unmount();
 }
 
 struct NodeSnap {

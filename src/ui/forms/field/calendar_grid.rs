@@ -10,8 +10,7 @@ use zgui::vocab::{Key, Modifiers, NamedKey, Role, UiState};
 use zgui::{component, view};
 
 use super::datetime_model::{
-    CalendarDayCell, WeekStartDay, build_month_cells, format_date_display, is_zh,
-    weekday_short_initials,
+    CalendarDayCell, WeekStartDay, build_month_cells, format_date_display, weekday_short_initials,
 };
 use super::prevent_trigger_blur;
 use crate::ui::shortcut::Shortcut;
@@ -73,7 +72,7 @@ fn CalendarDayCellView(
             A11yBinding::new(Role::Button)
                 .label(move || {
                     cell.get()
-                        .map_or_else(String::new, |c| format_date_display(c.date, is_zh()))
+                        .map_or_else(String::new, |c| format_date_display(c.date))
                 })
                 .selected(move || is_selected.get()),
         );
@@ -163,14 +162,14 @@ pub(super) fn CalendarMonthGrid(
     #[prop(optional)] on_select: Option<UnsyncCallback<NaiveDate>>,
 ) -> impl IntoView {
     let cells = Memo::new(move |_| build_month_cells(year.get(), month.get(), week_start.get()));
-    let headers = Signal::derive_local(move || weekday_short_initials(week_start.get(), is_zh()));
+    let headers = Signal::derive_local(move || weekday_short_initials(week_start.get()));
 
     match variant {
         CalendarGridVariant::Popup { .. } => Either::Left(view! {
             box(class = "gds-date-picker__weekdays", a11y:hidden = true) {
                 for idx in move || 0..7_usize, key = |i: &usize| *i {
                     text(class = "gds-date-picker__weekday") {
-                        {move || headers.get()[idx]}
+                        {move || headers.with(|h| h[idx].clone())}
                     }
                 }
             }
@@ -198,7 +197,7 @@ pub(super) fn CalendarMonthGrid(
                 }))}
                 for idx in move || 0..7_usize, key = |i: &usize| *i {
                     text(class = "gds-mini-cal__dow") {
-                        {move || headers.get()[idx]}
+                        {move || headers.with(|h| h[idx].clone())}
                     }
                 }
             }
