@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use gds::ui::IconName;
 use zgui::prelude::*;
-use zgui::reactive::spawn_local;
 
 use super::super::{
     projection::{
@@ -22,6 +21,7 @@ use super::super::{
 use super::{
     archive::{ArchiveLoader, archive_fallback_location},
     enrichment::EnrichmentRunner,
+    loader::{reject_picker_navigation, validate_directories_and_apply},
     remote::RemoteLoader,
 };
 use crate::{
@@ -86,17 +86,11 @@ impl Navigator<'_> {
     fn dispatch_tab_transition(&self, id: u64, transition: TabTransition) {
         let rows = Rows(self.0);
         let location = transition.location().clone();
-        let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        if in_picker && !LocationCapabilities::for_location(&location).allowed_in_picker {
-            let notice_key = if matches!(location, Location::Archive(_)) {
-                "archive-picker-local"
-            } else {
-                "remote-picker-local"
-            };
-            self.0.report_notice(i18n::text_untracked(notice_key));
-            if transition.sync_address_on_reject() && self.0.is_active_tab(id) {
-                rows.sync_address();
-            }
+        if reject_picker_navigation(
+            self.0,
+            &location,
+            transition.sync_address_on_reject().then_some(id),
+        ) {
             return;
         }
         if self
@@ -550,17 +544,10 @@ impl Navigator<'_> {
     }
 
     pub(in crate::pages::workspace) fn new_tab(&self, location: Option<Location>) {
-        let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        if in_picker
-            && let Some(loc) = location.as_ref()
-            && !LocationCapabilities::for_location(loc).allowed_in_picker
+        if location
+            .as_ref()
+            .is_some_and(|loc| reject_picker_navigation(self.0, loc, None))
         {
-            let notice_key = if matches!(loc, Location::Archive(_)) {
-                "archive-picker-local"
-            } else {
-                "remote-picker-local"
-            };
-            self.0.report_notice(i18n::text_untracked(notice_key));
             return;
         }
         let rows = Rows(self.0);
@@ -643,32 +630,13 @@ impl Navigator<'_> {
         index: usize,
         on_done: impl FnOnce(bool) + 'static,
     ) {
-        if paths.is_empty() {
-            on_done(false);
-            return;
-        }
-        let weak = self.0.downgrade();
-        let task = self.0.services().tasks.spawn_blocking_named(
+        validate_directories_and_apply(
+            self.0,
             "Validate folders for new tabs",
-            move || {
-                let all_dirs = paths.iter().all(|path| path.is_dir());
-                (paths, all_dirs)
-            },
+            paths,
+            move |ctx, paths| Navigator(ctx).open_new_tabs_at_directories(paths, index),
+            on_done,
         );
-        self.0.services().owner.with(|| {
-            drop(spawn_local(async move {
-                let Ok((paths, true)) = task.await else {
-                    on_done(false);
-                    return;
-                };
-                let Some(ctx) = weak.upgrade() else {
-                    on_done(false);
-                    return;
-                };
-                let succeeded = Navigator(&ctx).open_new_tabs_at_directories(paths, index);
-                on_done(succeeded);
-            }));
-        });
     }
 
     pub(in crate::pages::workspace) fn select_tab(&self, index: usize) {

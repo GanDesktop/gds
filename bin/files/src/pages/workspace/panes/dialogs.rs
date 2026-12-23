@@ -5,6 +5,7 @@ mod compress;
 mod conflict;
 mod name_form;
 mod plugin_input;
+mod shared;
 mod unlock_volume;
 
 pub(in crate::pages::workspace) use archive_password::{

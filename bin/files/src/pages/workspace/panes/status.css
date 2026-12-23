@@ -28,7 +28,8 @@
     box-sizing: border-box;
 }
 
-.gds-files-status-button.gds-files-status-button:hover {
+.gds-files-status-button.gds-files-status-button:hover,
+.gds-files-status-button.gds-files-status-button[data-open="true"] {
     background-color: var(--gds-hover);
 }
 
@@ -67,23 +68,14 @@
     position: absolute;
     top: 0px;
     right: 0px;
-    min-width: 12px;
-    height: 12px;
-    border-radius: 999px;
-    padding: 0px 3px;
-    background-color: var(--gds-primary);
-    color: var(--gds-primary-foreground, var(--gds-selection-foreground));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
     pointer-events: none;
 }
 
-.gds-files-status-badge-text.gds-files-status-badge-text {
-    font-size: var(--gds-text-2xs, 10px);
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
+.gds-files-status-badge .gds-badge {
+    min-width: 12px;
+    min-height: 12px;
+    height: 12px;
+    padding: 0px 3px;
 }
 
 .gds-files-status-label-clip {

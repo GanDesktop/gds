@@ -10,7 +10,6 @@ use super::{
 };
 
 pub(super) const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const PNG_IEND_CHUNK: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
 const JPEG_EXIF_HEADER: &[u8; 6] = b"Exif\0\0";
 const MAX_PNG_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_PNG_CHUNK_LEN: usize = 0x7FFF_FFFF;
@@ -42,79 +41,48 @@ pub fn rewrite_container_metadata(
 }
 
 pub(super) fn inspect_png_text_chunks(bytes: &[u8], fields: &mut EditableFields) {
-    if bytes.len() < 8 || bytes[..8] != PNG_SIG {
-        return;
-    }
-
-    let mut pos = 8usize;
-    let mut ihdr_raw: Option<&[u8]> = None;
-    let mut text_chunks: Vec<&[u8]> = Vec::new();
-    let mut raw_budget = MAX_PNG_TEXT_BYTES;
-
-    while let Ok(chunk) = read_png_chunk(bytes, &mut pos, false) {
-        if chunk.kind == *b"IHDR" && ihdr_raw.is_none() {
-            ihdr_raw = Some(chunk.raw);
-        } else if matches!(&chunk.kind, b"tEXt" | b"iTXt" | b"zTXt")
-            && chunk.data.len() <= raw_budget
-        {
-            raw_budget -= chunk.data.len();
-            text_chunks.push(chunk.raw);
-        }
-        if chunk.kind == *b"IEND" {
-            break;
-        }
-    }
-
-    let Some(ihdr) = ihdr_raw else {
+    let mut decoder = png::Decoder::new_with_limits(
+        std::io::Cursor::new(bytes),
+        png::Limits {
+            bytes: MAX_PNG_TEXT_BYTES.saturating_mul(4),
+        },
+    );
+    decoder.set_ignore_iccp_chunk(true);
+    let Ok(mut reader) = decoder.read_info() else {
         return;
     };
-    let mut decoder = png::StreamingDecoder::new();
-    if !feed_png_bytes(&mut decoder, &PNG_SIG) || !feed_png_bytes(&mut decoder, ihdr) {
-        return;
-    }
-    for raw in text_chunks {
-        if !feed_png_bytes(&mut decoder, raw) {
-            return;
-        }
-    }
-    let _ = feed_png_bytes(&mut decoder, &PNG_IEND_CHUNK);
+    // Advance past IDAT without decompressing pixels so post-IDAT text chunks populate `info`.
+    let _ = reader.finish();
 
-    let Some(info) = decoder.info() else {
-        return;
-    };
+    let info = reader.info();
     let mut text_budget = MAX_PNG_TEXT_BYTES;
 
     for chunk in &info.utf8_text {
         let mut owned = chunk.clone();
         if owned.decompress_text_with_limit(text_budget).is_ok()
             && let Ok(text) = owned.get_text()
+            && text.len() <= text_budget
         {
             text_budget = text_budget.saturating_sub(text.len());
             assign_png_text_field(fields, &owned.keyword, text);
         }
     }
     for chunk in &info.uncompressed_latin1_text {
-        assign_png_text_field(fields, &chunk.keyword, chunk.text.clone());
+        if chunk.text.len() <= text_budget {
+            text_budget = text_budget.saturating_sub(chunk.text.len());
+            assign_png_text_field(fields, &chunk.keyword, chunk.text.clone());
+        }
     }
     for chunk in &info.compressed_latin1_text {
         let mut owned = chunk.clone();
         if owned.decompress_text_with_limit(text_budget).is_ok()
             && let Ok(text) = owned.get_text()
+            && text.len() <= text_budget
         {
             text_budget = text_budget.saturating_sub(text.len());
             assign_png_text_field(fields, &owned.keyword, text);
         }
     }
-}
-
-fn feed_png_bytes(decoder: &mut png::StreamingDecoder, mut slice: &[u8]) -> bool {
-    while !slice.is_empty() {
-        match decoder.update(slice, None) {
-            Ok((consumed, _)) if consumed > 0 => slice = &slice[consumed..],
-            Ok(_) | Err(_) => return false,
-        }
-    }
-    true
 }
 
 fn assign_png_text_field(fields: &mut EditableFields, key: &str, value: String) {

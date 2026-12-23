@@ -23,7 +23,9 @@ use zgui::reactive::{
 };
 use zgui::view::install_stylesheet;
 use zgui::view::time::{IntervalHandle, set_interval};
-use zgui::vocab::{ImeEvent, Key, Modifiers, NamedKey, PointerButton, ScrollDelta, Timestamp};
+use zgui::vocab::{
+    ImeEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, ScrollDelta, Timestamp,
+};
 use zgui::{component, include_css, view};
 
 use super::Terminal;
@@ -32,6 +34,7 @@ use super::input;
 use super::palette::Palette;
 use crate::app::Gds;
 use crate::service::terminal::Status;
+use crate::ui::shortcut::Shortcut;
 use grid::{GridState, TerminalGrid};
 use ime::PreeditState;
 
@@ -101,53 +104,39 @@ fn mouse_button_code(button: Option<PointerButton>) -> u8 {
     }
 }
 
-fn is_copy_shortcut(key: &Key, unmodified: &Key, modifiers: Modifiers) -> bool {
-    let matches_c = matches!(unmodified, Key::Character(c) if c.eq_ignore_ascii_case("c"))
-        || matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
-    if !matches_c {
-        return false;
-    }
-    if cfg!(target_os = "macos") {
-        (modifiers.meta() && !modifiers.control() && !modifiers.alt())
-            || (modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.meta())
-    } else {
-        modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.meta()
-    }
+fn matches_terminal_clipboard_key(
+    event: &KeyEvent,
+    modifiers: Modifiers,
+    ch: &'static str,
+) -> bool {
+    Shortcut::new(Key::character(ch), Modifiers::CONTROL | Modifiers::SHIFT)
+        .matches_event(event, modifiers)
+        || (cfg!(target_os = "macos")
+            && Shortcut::new(Key::character(ch), Modifiers::META).matches_event(event, modifiers))
 }
 
-fn is_paste_shortcut(key: &Key, unmodified: &Key, modifiers: Modifiers) -> bool {
-    if modifiers.shift()
-        && !modifiers.control()
-        && !modifiers.alt()
-        && !modifiers.meta()
-        && *key == Key::Named(NamedKey::Insert)
-    {
-        return true;
-    }
-    let matches_v = matches!(unmodified, Key::Character(v) if v.eq_ignore_ascii_case("v"))
-        || matches!(key, Key::Character(v) if v.eq_ignore_ascii_case("v"));
-    if !matches_v {
-        return false;
-    }
-    if cfg!(target_os = "macos") {
-        (modifiers.meta() && !modifiers.control() && !modifiers.alt())
-            || (modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.meta())
-    } else {
-        modifiers.control() && modifiers.shift() && !modifiers.alt() && !modifiers.meta()
-    }
+fn is_copy_shortcut(event: &KeyEvent, modifiers: Modifiers) -> bool {
+    matches_terminal_clipboard_key(event, modifiers, "c")
+}
+
+fn is_paste_shortcut(event: &KeyEvent, modifiers: Modifiers) -> bool {
+    Shortcut::new(Key::Named(NamedKey::Insert), Modifiers::SHIFT).matches_event(event, modifiers)
+        || matches_terminal_clipboard_key(event, modifiers, "v")
 }
 
 fn scroll_shortcut(key: &Key, modifiers: Modifiers) -> Option<Scroll> {
-    if !modifiers.shift() || modifiers.control() || modifiers.alt() || modifiers.meta() {
-        return None;
-    }
-    match key {
-        Key::Named(NamedKey::PageUp) => Some(Scroll::PageUp),
-        Key::Named(NamedKey::PageDown) => Some(Scroll::PageDown),
-        Key::Named(NamedKey::Home) => Some(Scroll::Top),
-        Key::Named(NamedKey::End) => Some(Scroll::Bottom),
-        _ => None,
-    }
+    [
+        (NamedKey::PageUp, Scroll::PageUp),
+        (NamedKey::PageDown, Scroll::PageDown),
+        (NamedKey::Home, Scroll::Top),
+        (NamedKey::End, Scroll::Bottom),
+    ]
+    .into_iter()
+    .find_map(|(named, scroll)| {
+        Shortcut::new(Key::Named(named), Modifiers::SHIFT)
+            .matches(key, modifiers)
+            .then_some(scroll)
+    })
 }
 
 fn pointer_local_dev(
@@ -433,7 +422,7 @@ pub fn TerminalView(
                 return;
             }
 
-            if is_copy_shortcut(&ev.key, &ev.key_without_modifiers, ev.modifiers) {
+            if is_copy_shortcut(ev, ev.modifiers) {
                 if let Some(session) = terminal.session()
                     && let Some(text) = session.with_term(|term| term.selection_to_string())
                     && let Some(clip) = clipboard.as_ref()
@@ -445,7 +434,7 @@ pub fn TerminalView(
                 return;
             }
 
-            if is_paste_shortcut(&ev.key, &ev.key_without_modifiers, ev.modifiers) {
+            if is_paste_shortcut(ev, ev.modifiers) {
                 if let Some(clip) = clipboard.as_ref() {
                     let term = terminal.clone();
                     clip.read_text(ClipboardKind::Standard, move |maybe_text| {

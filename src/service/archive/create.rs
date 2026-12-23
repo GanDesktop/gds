@@ -18,6 +18,7 @@ use sevenz_rust2::{
 use tempfile::NamedTempFile;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use walkdir::WalkDir;
 use zip::{AesMode, CompressionMethod, ZipWriter, write::SimpleFileOptions};
 use zstd::stream::write::Encoder as ZstdEncoder;
 
@@ -311,80 +312,64 @@ fn collect_sources(
             .ok_or_else(|| Error::InvalidAddress(source.display().to_string()))?
             .to_string_lossy()
             .into_owned();
-        collect_recursive(
-            source,
-            &root_name,
-            &src_meta,
-            destination,
-            dest_abs,
-            cancel,
-            &mut items,
-        )?;
+        for entry in WalkDir::new(source)
+            .follow_links(false)
+            .follow_root_links(false)
+            .sort_by_file_name()
+        {
+            check_cancelled(cancel)?;
+            let entry = entry.map_err(std::io::Error::from)?;
+            let disk_path = entry.path();
+            let archive_name = archive_entry_name(source, &root_name, disk_path)?;
+            let file_type = entry.file_type();
+            if file_type.is_symlink() {
+                let target = fs::read_link(disk_path)?;
+                items.push(SourceItem {
+                    disk_path: disk_path.to_path_buf(),
+                    archive_name,
+                    kind: SourceEntryKind::Symlink { target },
+                    size: 0,
+                });
+            } else if file_type.is_file() {
+                let canon = fs::canonicalize(disk_path)?;
+                if canon == dest_abs {
+                    return Err(Error::DestinationInsideSource {
+                        destination: destination.to_path_buf(),
+                        source_path: disk_path.to_path_buf(),
+                    });
+                }
+                let meta = entry.metadata().map_err(std::io::Error::from)?;
+                items.push(SourceItem {
+                    disk_path: disk_path.to_path_buf(),
+                    archive_name,
+                    kind: SourceEntryKind::File,
+                    size: meta.len(),
+                });
+            } else if file_type.is_dir() {
+                items.push(SourceItem {
+                    disk_path: disk_path.to_path_buf(),
+                    archive_name,
+                    kind: SourceEntryKind::Directory,
+                    size: 0,
+                });
+            }
+        }
     }
     Ok(items)
 }
 
-fn collect_recursive(
-    disk_path: &Path,
-    archive_name: &str,
-    meta: &fs::Metadata,
-    destination: &Path,
-    dest_abs: &Path,
-    cancel: &CancellationToken,
-    out: &mut Vec<SourceItem>,
-) -> Result<(), Error> {
-    check_cancelled(cancel)?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(disk_path)?;
-        out.push(SourceItem {
-            disk_path: disk_path.to_path_buf(),
-            archive_name: archive_name.to_owned(),
-            kind: SourceEntryKind::Symlink { target },
-            size: 0,
-        });
-        return Ok(());
-    }
-    if meta.is_file() {
-        let canon = fs::canonicalize(disk_path)?;
-        if canon == dest_abs {
-            return Err(Error::DestinationInsideSource {
-                destination: destination.to_path_buf(),
-                source_path: disk_path.to_path_buf(),
-            });
-        }
-        out.push(SourceItem {
-            disk_path: disk_path.to_path_buf(),
-            archive_name: archive_name.to_owned(),
-            kind: SourceEntryKind::File,
-            size: meta.len(),
-        });
-        return Ok(());
-    }
-    if meta.is_dir() {
-        out.push(SourceItem {
-            disk_path: disk_path.to_path_buf(),
-            archive_name: archive_name.to_owned(),
-            kind: SourceEntryKind::Directory,
-            size: 0,
-        });
-        let mut children: Vec<_> = fs::read_dir(disk_path)?.collect::<Result<Vec<_>, _>>()?;
-        children.sort_by_key(|entry| entry.file_name());
-        for child in children {
-            let child_path = child.path();
-            let child_meta = fs::symlink_metadata(&child_path)?;
-            let child_name = format!("{archive_name}/{}", child.file_name().to_string_lossy());
-            collect_recursive(
-                &child_path,
-                &child_name,
-                &child_meta,
-                destination,
-                dest_abs,
-                cancel,
-                out,
-            )?;
+fn archive_entry_name(source: &Path, root_name: &str, disk_path: &Path) -> Result<String, Error> {
+    let relative = disk_path
+        .strip_prefix(source)
+        .map_err(|_| Error::InvalidAddress(disk_path.display().to_string()))?;
+    let mut archive_name = root_name.to_owned();
+    for component in relative.components() {
+        if let Component::Normal(part) = component {
+            archive_name.push('/');
+            archive_name.push_str(&part.to_string_lossy());
         }
     }
-    Ok(())
+    Ok(archive_name)
 }
 
 fn write_zip(

@@ -50,73 +50,7 @@ pub(super) fn has_placeholder(arg: &str, code: char) -> bool {
 
 /// Parse an XDG `Exec` string into argv tokens following GLib `g_shell_parse_argv` quoting rules.
 pub(super) fn parse_exec_argv(input: &str) -> Result<Vec<String>, &'static str> {
-    let mut args = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-        } else if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some(next @ ('"' | '\\' | '$' | '`' | '\n')) => {
-                        chars.next();
-                        if next != '\n' {
-                            current.push(next);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-        } else {
-            match ch {
-                '\'' => {
-                    in_single = true;
-                    in_token = true;
-                }
-                '"' => {
-                    in_double = true;
-                    in_token = true;
-                }
-                '\\' => {
-                    in_token = true;
-                    if let Some(next) = chars.next()
-                        && next != '\n'
-                    {
-                        current.push(next);
-                    }
-                }
-                c if c.is_ascii_whitespace() => {
-                    if in_token {
-                        args.push(std::mem::take(&mut current));
-                        in_token = false;
-                    }
-                }
-                _ => {
-                    in_token = true;
-                    current.push(ch);
-                }
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err("unterminated quote in Exec entry");
-    }
-    if in_token {
-        args.push(current);
-    }
-    Ok(args)
+    shell_words::split(input).map_err(|_| "unterminated quote in Exec entry")
 }
 
 pub(super) fn expand_exec_argv(

@@ -1,27 +1,21 @@
 //! Remote directory listing and connection-prompt orchestration for workspace tabs.
 
 use gds::service::remote;
-use tokio::sync::mpsc;
-use zgui::reactive::spawn_local;
 
 use super::super::{
-    projection::{
-        capabilities::LocationCapabilities,
-        rows::{Loaded, Rows, sync_pinned_navigation},
-    },
+    projection::rows::{Loaded, Rows},
     state::{
         context::Context,
         model::{Contents, Tab},
     },
 };
-use super::loader::clear_aborted_load;
+use super::{
+    loader::{finish_tab_contents_load, reject_picker_load},
+    tabs::Navigator,
+};
 use crate::{
-    entities::location::{
-        Location,
-        navigation::{LoadOutcome, LoadRequest},
-    },
+    entities::location::{Location, navigation::LoadRequest},
     features::connect_server::Intent,
-    shared::i18n,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,30 +53,7 @@ impl RemoteLoader<'_> {
         address: remote::Address,
         on_fallback_network: fn(&Context, u64),
     ) {
-        let in_picker = self.0.read_untracked(|state| state.picker.is_some());
-        if in_picker
-            && !LocationCapabilities::for_location(&Location::Remote(address.clone()))
-                .allowed_in_picker
-        {
-            let applied = {
-                let mut state = self.0.0.state.borrow_mut();
-                state.tab_by_id(id).is_some_and(|tab| {
-                    if !tab.navigation.is_current_request(&request) {
-                        return false;
-                    }
-                    tab.navigation.cancel_pending();
-                    tab.clear_load_work(request.id());
-                    true
-                })
-            };
-            if applied {
-                self.0
-                    .report_notice(i18n::text_untracked("remote-picker-local"));
-                if self.0.is_active_tab(id) {
-                    Rows(self.0).sync_address();
-                }
-                self.0.changed();
-            }
+        if reject_picker_load(self.0, id, &request, &Location::Remote(address.clone())) {
             return;
         }
 
@@ -120,87 +91,38 @@ impl RemoteLoader<'_> {
             return;
         };
 
-        let scope = {
-            let mut state = self.0.0.state.borrow_mut();
-            let Some(tab) = state.tab_by_id(id) else {
-                return;
-            };
-            if !tab.navigation.is_current_request(&request) {
-                return;
-            }
-            let work = self.0.services().tasks.named_child("Load remote folder");
-            let scope = (*work).clone();
-            tab.set_load_work(request.id(), work);
-            scope
-        };
-        self.0.changed();
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
         let list_address = address.clone();
         let list_session = session.clone();
-        drop(scope.spawn_named("List remote directory", async move {
-            let result = list_session.list(&list_address).await;
-            let _ = tx.send(result);
-        }));
-
-        let weak = self.0.downgrade();
-        self.0.services().owner.with(|| {
-            drop(spawn_local(async move {
-                let Some(result) = rx.recv().await else {
-                    if let Some(ctx) = weak.upgrade() {
-                        clear_aborted_load(&ctx, id, &request);
-                    }
-                    return;
-                };
-                let Some(ctx) = weak.upgrade() else {
-                    return;
-                };
-                match result {
-                    Ok(listing) => {
-                        let mut need_save = false;
-                        let applied_loc = ctx.update(|state| {
-                            let tab = state.tab_by_id(id)?;
-                            let prior_pin = tab.pinned.then(|| tab.navigation.location().clone());
-                            match tab.navigation.finish_load(&request, Ok(None)) {
-                                Ok(LoadOutcome::Applied) => {
-                                    tab.clear_load_work(request.id());
-                                    tab.enrichment = None;
-                                    tab.contents = Contents::Remote { listing, session };
-                                    let loc = Location::Remote(address);
-                                    if request.records_recent() {
-                                        state.places.record(loc.clone());
-                                        need_save = true;
-                                    }
-                                    if let Some(old_loc) = prior_pin
-                                        && sync_pinned_navigation(state, &old_loc, &loc)
-                                    {
-                                        need_save = true;
-                                    }
-                                    Some(loc)
-                                }
-                                Ok(LoadOutcome::Stale) | Err(_) => None,
-                            }
-                        });
-                        if let Some(loc) = applied_loc {
-                            if need_save {
-                                ctx.save_places();
-                            }
-                            let rows = Rows(&ctx);
-                            rows.apply_location_view_settings(id, &loc);
-                            rows.reproject(id);
-                            rows.restore_active_scroll_if(id);
-                        }
-                    }
-                    Err(error) => {
-                        let _ = Rows(&ctx).finish_collection_load(
-                            id,
-                            &request,
-                            Loaded::Unavailable(error.to_string()),
-                        );
-                    }
+        Navigator(self.0).spawn_tab_load(
+            id,
+            request,
+            "Load remote folder",
+            false,
+            move |scope, _cancel, tx| {
+                drop(scope.spawn_named("List remote directory", async move {
+                    let result = list_session.list(&list_address).await;
+                    let _ = tx.send(result);
+                }));
+            },
+            move |ctx, id, request, result| match result {
+                Ok(listing) => {
+                    let _ = finish_tab_contents_load(
+                        ctx,
+                        id,
+                        request,
+                        Location::Remote(address),
+                        Contents::Remote { listing, session },
+                    );
                 }
-            }));
-        });
+                Err(error) => {
+                    let _ = Rows(ctx).finish_collection_load(
+                        id,
+                        request,
+                        Loaded::Unavailable(error.to_string()),
+                    );
+                }
+            },
+        );
     }
 
     pub(super) fn handle_prompt_result(

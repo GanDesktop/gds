@@ -14,17 +14,7 @@ use crate::persistence::path_stamp::PathStamp;
 
 const SCHEMA_VERSION: u32 = 2;
 const CACHE_SUBPATH: &str = "gds/typography.json";
-const ENV_KEYS: [&str; 9] = [
-    "HOME",
-    "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "FONTCONFIG_FILE",
-    "FONTCONFIG_PATH",
-    "FONTCONFIG_SYSROOT",
-];
+const LOCALE_ENV_KEYS: [&str; 3] = ["LANG", "LC_ALL", "LC_CTYPE"];
 
 pub(crate) struct SystemFamilies {
     pub sans_serif: String,
@@ -184,8 +174,9 @@ impl CacheEntry {
 }
 
 fn current_env() -> Vec<(String, Option<String>)> {
-    ENV_KEYS
+    super::FONTCONFIG_ENV_KEYS
         .iter()
+        .chain(LOCALE_ENV_KEYS.iter())
         .map(|key| ((*key).to_owned(), env::var(key).ok()))
         .collect()
 }
@@ -215,35 +206,15 @@ fn query_installed_families() -> QueriedInstalled {
 }
 
 fn append_standard_paths(paths: &mut Vec<PathBuf>) {
-    const SYSTEM_PATHS: [&str; 10] = [
-        "/etc/fonts",
-        "/etc/fonts/fonts.conf",
-        "/etc/fonts/local.conf",
-        "/etc/fonts/conf.d",
-        "/usr/local/etc/fonts",
-        "/usr/local/etc/fonts/fonts.conf",
-        "/usr/local/etc/fonts/local.conf",
-        "/usr/local/etc/fonts/conf.d",
-        "/usr/share/fonts",
-        "/usr/local/share/fonts",
-    ];
-    for path in SYSTEM_PATHS {
-        paths.push(PathBuf::from(path));
+    let standard = super::standard_fontconfig_paths();
+    paths.extend(standard.config_files);
+    for dir in &standard.config_dirs {
+        if dir.file_name() == Some(std::ffi::OsStr::new("conf.d")) {
+            append_dir_entries(dir, paths);
+        }
     }
-    append_dir_entries(Path::new("/etc/fonts/conf.d"), paths);
-    append_dir_entries(Path::new("/usr/local/etc/fonts/conf.d"), paths);
-
-    if let Some(dirs) = BaseDirs::new() {
-        let user_fc = dirs.config_dir().join("fontconfig");
-        let user_conf_d = user_fc.join("conf.d");
-        paths.push(user_fc.join("fonts.conf"));
-        paths.push(user_conf_d.clone());
-        paths.push(user_fc);
-        paths.push(dirs.data_dir().join("fonts"));
-        paths.push(dirs.home_dir().join(".fonts.conf"));
-        paths.push(dirs.home_dir().join(".fonts"));
-        append_dir_entries(&user_conf_d, paths);
-    }
+    paths.extend(standard.config_dirs);
+    paths.extend(standard.font_dirs);
 }
 
 fn append_dir_entries(dir: &Path, paths: &mut Vec<PathBuf>) {

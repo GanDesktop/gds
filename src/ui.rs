@@ -34,7 +34,7 @@ pub use forms::{
     segmented, select, settings, switch, toggle_group,
 };
 pub(crate) use interaction::shortcut;
-pub use interaction::{actions, drag, keytips, region};
+pub use interaction::{actions, drag, ime, keytips, region};
 pub use layout::{frame, navigation, page, resizable, sidebar, split, window};
 pub(crate) use primitives::metadata;
 pub use primitives::{
@@ -76,6 +76,7 @@ pub use hover_card::{
     HoverCardTriggerProps,
 };
 pub use icon::{Icon, IconName, IconProps};
+pub use ime::ImeComposition;
 pub use kbd::{Kbd, KbdGroup, KbdGroupProps, KbdProps};
 pub use link::{Link, LinkProps, LinkTone};
 pub use list::ListSurface;
@@ -115,5 +116,5 @@ pub use themed_icon::{
 };
 pub use tree::{
     TreeCheckState, TreeEntry, TreeItem, TreeKeyAction, TreeView, TreeViewProps,
-    compute_check_states, toggle_tree_check, visible_tree_window,
+    compute_check_states, toggle_tree_check,
 };

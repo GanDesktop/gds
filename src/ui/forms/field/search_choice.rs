@@ -1,42 +1,27 @@
 use std::collections::HashMap;
 
-use zgui::geom::{DevicePx, Point};
 use zgui::prelude::*;
 use zgui::reactive::{
-    LocalStorage, Memo, RenderEffect, RwSignal, UnsyncCallback, on_cleanup_local,
+    LocalStorage, Memo, RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local,
 };
-use zgui::view::{
-    AttrName, ClassName, CustomPropertyName, ScrollBehavior, ScrollTarget, ShowProps,
-};
-use zgui::vocab::{HasPopup, Key, Live, NamedKey, PointerButton, Role, UiState};
+use zgui::view::{AttrName, ClassName, CustomPropertyName};
+use zgui::vocab::{HasPopup, Key, NamedKey, PointerButton, Role, UiState};
 use zgui::{component, view};
 use zgui_ui::{
     AnchoredSurfaceProps, InputGroupAddonAlign, InputGroupAddonProps, InputGroupProps, InputProps,
-    OverlayState, Virtualize,
 };
 use zgui_ui_primitives::{Align, Binding, Controllable, Placement, Side};
 
 use super::input::InputFieldProps;
-use super::{install_field_stylesheets, quote_css_string};
-use crate::app::Gds;
+use super::virtual_dropdown::{
+    VirtualDropdownListProps, VirtualDropdownRowProps, VirtualDropdownState,
+};
+use super::{clear_draft_signals, install_field_stylesheets, quote_css_string};
 use crate::ui::icon::{IconName, IconProps};
-use crate::ui::support::{i18n_text_or, node_scale};
+use crate::ui::support::i18n_text_or;
 
-const DEFAULT_CHOICE_ROW_HEIGHT: f32 = 32.0;
-const MIN_CHOICE_ROW_HEIGHT: f32 = 28.0;
 const POPUP_MAX_LIST_HEIGHT: f32 = 376.0;
-const POPUP_OVERSCAN: usize = 3;
 const PAGE_JUMP_ROWS: usize = 10;
-
-fn choice_row_height() -> f32 {
-    Gds::try_current().map_or(DEFAULT_CHOICE_ROW_HEIGHT, |gds| {
-        gds.appearance()
-            .typography()
-            .scaled(DEFAULT_CHOICE_ROW_HEIGHT)
-            .round()
-            .max(MIN_CHOICE_ROW_HEIGHT)
-    })
-}
 
 /// Option entry for [`SearchChoiceField`], supporting display labels plus hidden search keywords.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,29 +123,15 @@ impl SearchCatalogue {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ScrollRequest {
-    None,
-    Top,
-    CenterIndex(usize),
-    RevealIndex(usize),
-}
-
 #[derive(Clone, Copy)]
 struct SearchChoiceState {
-    surface: OverlayState,
+    dropdown: VirtualDropdownState,
     chosen: Controllable<String>,
     remembered: RwSignal<Option<(String, String)>, LocalStorage>,
     catalogue: Memo<SearchCatalogue>,
     filter: RwSignal<String, LocalStorage>,
     query_active: RwSignal<bool, LocalStorage>,
     filtered: Memo<Vec<usize>>,
-    active_index: RwSignal<Option<usize>, LocalStorage>,
-    resolved_active: Memo<Option<usize>>,
-    active_node: RwSignal<Option<NodeRef>, LocalStorage>,
-    scroll_req: RwSignal<ScrollRequest, LocalStorage>,
-    row_size: Signal<f32, LocalStorage>,
-    disabled: Signal<bool, LocalStorage>,
 }
 
 impl SearchChoiceState {
@@ -172,23 +143,6 @@ impl SearchChoiceState {
     ) -> Self {
         let filter = RwSignal::new_local(String::new());
         let query_active = RwSignal::new_local(false);
-        let active_node: RwSignal<Option<NodeRef>, LocalStorage> = RwSignal::new_local(None);
-
-        let surface = OverlayState::uncontrolled(
-            false,
-            Some(UnsyncCallback::new(move |open: bool| {
-                if !open {
-                    if filter.try_with_untracked(|text| !text.is_empty()) == Some(true) {
-                        filter.try_set(String::new());
-                    }
-                    if query_active.try_get_untracked() == Some(true) {
-                        query_active.try_set(false);
-                    }
-                    active_node.try_set(None);
-                }
-            })),
-        );
-
         let chosen = Controllable::new(value, String::new(), on_change);
         let remembered = RwSignal::new_local(None);
         let catalogue = Memo::new(move |_| SearchCatalogue::from_options(options.get()));
@@ -200,39 +154,19 @@ impl SearchChoiceState {
                 catalogue.with(|cat| cat.filter(&query))
             }
         });
-        let active_index = RwSignal::new_local(Some(0));
-        let resolved_active = Memo::new(move |_| {
-            let len = filtered.with(Vec::len);
-            if len == 0 {
-                None
-            } else {
-                Some(active_index.get().unwrap_or(0).min(len - 1))
-            }
+        let count = Signal::derive_local(move || filtered.with(Vec::len));
+        let dropdown = VirtualDropdownState::new(count, disabled, move || {
+            clear_draft_signals(query_active, filter);
         });
-        let scroll_req = RwSignal::new_local(ScrollRequest::None);
-        let row_size = Signal::derive_local(choice_row_height);
-
-        let disable_watch = RenderEffect::new(move |_| {
-            if disabled.get() && surface.is_open_untracked() {
-                surface.close();
-            }
-        });
-        on_cleanup_local(move || drop(disable_watch));
 
         Self {
-            surface,
+            dropdown,
             chosen,
             remembered,
             catalogue,
             filter,
             query_active,
             filtered,
-            active_index,
-            resolved_active,
-            active_node,
-            scroll_req,
-            row_size,
-            disabled,
         }
     }
 
@@ -250,7 +184,7 @@ impl SearchChoiceState {
     }
 
     fn display_text(self) -> String {
-        if self.surface.is_open() && self.query_active.get() {
+        if self.dropdown.surface.is_open() && self.query_active.get() {
             self.filter.get()
         } else {
             self.chosen_label()
@@ -258,30 +192,23 @@ impl SearchChoiceState {
     }
 
     fn reset_query(self) {
-        if self.filter.try_with_untracked(|text| !text.is_empty()) == Some(true) {
-            self.filter.try_set(String::new());
-        }
-        if self.query_active.try_get_untracked() == Some(true) {
-            self.query_active.try_set(false);
-        }
+        clear_draft_signals(self.query_active, self.filter);
     }
 
     fn set_typed_query(self, text: String) {
-        if self.disabled.get_untracked() {
+        if self.dropdown.disabled.get_untracked() {
             return;
         }
         self.filter.set(text);
         if !self.query_active.get_untracked() {
             self.query_active.set(true);
         }
-        let has_any = self.filtered.with_untracked(|items| !items.is_empty());
-        self.active_index.set(has_any.then_some(0));
-        self.scroll_req.set(ScrollRequest::Top);
-        self.surface.open();
+        self.dropdown.reset_to_top();
+        self.dropdown.surface.open();
     }
 
     fn open_on_chosen(self) {
-        if self.disabled.get_untracked() {
+        if self.dropdown.disabled.get_untracked() {
             return;
         }
         self.reset_query();
@@ -302,53 +229,11 @@ impl SearchChoiceState {
                 }))
             }
         });
-        self.active_index.set(target);
-        self.scroll_req
-            .set(target.map_or(ScrollRequest::Top, ScrollRequest::CenterIndex));
-        self.surface.open();
-    }
-
-    fn step_wrap(self, delta: isize) {
-        let len = self.filtered.with_untracked(Vec::len);
-        if len == 0 {
-            return;
-        }
-        let next = match self.resolved_active.get_untracked() {
-            Some(at) => (at as isize + delta).rem_euclid(len as isize) as usize,
-            None if delta >= 0 => 0,
-            None => len - 1,
-        };
-        self.active_index.set(Some(next));
-        self.scroll_req.set(ScrollRequest::RevealIndex(next));
-    }
-
-    fn step_page(self, down: bool) {
-        let len = self.filtered.with_untracked(Vec::len);
-        if len == 0 {
-            return;
-        }
-        let current = self.resolved_active.get_untracked().unwrap_or(0);
-        let next = if down {
-            current.saturating_add(PAGE_JUMP_ROWS).min(len - 1)
-        } else {
-            current.saturating_sub(PAGE_JUMP_ROWS)
-        };
-        self.active_index.set(Some(next));
-        self.scroll_req.set(ScrollRequest::RevealIndex(next));
-    }
-
-    fn jump_end(self, last: bool) {
-        let len = self.filtered.with_untracked(Vec::len);
-        if len == 0 {
-            return;
-        }
-        let next = if last { len - 1 } else { 0 };
-        self.active_index.set(Some(next));
-        self.scroll_req.set(ScrollRequest::RevealIndex(next));
+        self.dropdown.open_at(target);
     }
 
     fn pick_index(self, index: usize) -> bool {
-        if self.disabled.get_untracked() {
+        if self.dropdown.disabled.get_untracked() {
             return false;
         }
         let picked = self.filtered.with_untracked(|indices| {
@@ -364,22 +249,22 @@ impl SearchChoiceState {
         };
         self.remembered.set(Some((value.clone(), label)));
         self.chosen.set(value);
-        self.surface.close();
+        self.dropdown.surface.close();
         self.reset_query();
         true
     }
 
     fn handle_key_down(self, ev: &mut EventCx<'_, events::KeyDown>) {
-        if self.disabled.get_untracked() {
+        if self.dropdown.disabled.get_untracked() {
             return;
         }
-        let open = self.surface.is_open_untracked();
+        let open = self.dropdown.surface.is_open_untracked();
         let Key::Named(named) = &ev.key else {
             return;
         };
         if matches!(named, NamedKey::Tab) {
             if open {
-                self.surface.close();
+                self.dropdown.surface.close();
                 self.reset_query();
             }
             return;
@@ -392,7 +277,7 @@ impl SearchChoiceState {
                 ev.prevent_default();
                 ev.stop_propagation();
                 if open {
-                    self.step_wrap(1);
+                    self.dropdown.step_wrap(1);
                 } else {
                     self.open_on_chosen();
                 }
@@ -401,7 +286,7 @@ impl SearchChoiceState {
                 ev.prevent_default();
                 ev.stop_propagation();
                 if open {
-                    self.step_wrap(-1);
+                    self.dropdown.step_wrap(-1);
                 } else {
                     self.open_on_chosen();
                 }
@@ -409,25 +294,25 @@ impl SearchChoiceState {
             NamedKey::PageDown if open => {
                 ev.prevent_default();
                 ev.stop_propagation();
-                self.step_page(true);
+                self.dropdown.step_page(true, PAGE_JUMP_ROWS);
             }
             NamedKey::PageUp if open => {
                 ev.prevent_default();
                 ev.stop_propagation();
-                self.step_page(false);
+                self.dropdown.step_page(false, PAGE_JUMP_ROWS);
             }
             NamedKey::Home if open => {
                 ev.prevent_default();
                 ev.stop_propagation();
-                self.jump_end(false);
+                self.dropdown.jump_end(false);
             }
             NamedKey::End if open => {
                 ev.prevent_default();
                 ev.stop_propagation();
-                self.jump_end(true);
+                self.dropdown.jump_end(true);
             }
             NamedKey::Enter if open => {
-                if let Some(index) = self.resolved_active.get_untracked()
+                if let Some(index) = self.dropdown.resolved_active.get_untracked()
                     && self.pick_index(index)
                 {
                     ev.prevent_default();
@@ -437,7 +322,7 @@ impl SearchChoiceState {
             NamedKey::Escape if open => {
                 ev.prevent_default();
                 ev.stop_propagation();
-                self.surface.close();
+                self.dropdown.surface.close();
                 self.reset_query();
             }
             _ => {}
@@ -446,12 +331,7 @@ impl SearchChoiceState {
 }
 
 #[component]
-fn SearchChoiceRow(
-    state: SearchChoiceState,
-    index: usize,
-    total: Signal<usize, LocalStorage>,
-) -> impl IntoView {
-    let row_ref = NodeRef::new();
+fn SearchChoiceRow(state: SearchChoiceState, index: usize) -> impl IntoView {
     let entry = Memo::new(move |_| {
         let cat_idx = state.filtered.with(|indices| indices.get(index).copied())?;
         state.catalogue.with(|cat| {
@@ -464,126 +344,27 @@ fn SearchChoiceRow(
         let current = state.chosen.get();
         entry.with(|item| item.as_ref().is_some_and(|(val, _)| *val == current))
     });
-    let is_active = Memo::new(move |_| state.resolved_active.get() == Some(index));
-
-    let active_effect = RenderEffect::new(move |_| {
-        if is_active.get() {
-            if state.active_node.get_untracked() != Some(row_ref) {
-                state.active_node.set(Some(row_ref));
-            }
-        } else if state.active_node.get_untracked() == Some(row_ref) {
-            state.active_node.set(None);
-        }
+    let label = Signal::derive_local(move || {
+        entry.with(|item| {
+            item.as_ref()
+                .map_or_else(String::new, |(_, label)| label.clone())
+        })
     });
-    on_cleanup_local(move || {
-        drop(active_effect);
-        if state.active_node.try_get_untracked().flatten() == Some(row_ref) {
-            state.active_node.try_set(None);
-        }
-    });
-
-    let own = Attrs::new()
-        .class_toggle(ClassName::new("zui-select__item"), true)
-        .class_toggle(ClassName::new("gds-search-choice-item"), true)
-        .attribute(AttrName::new("data-index"), Some(index.to_string()))
-        .attribute(AttrName::new("data-value"), move || {
-            entry.with(|item| item.as_ref().map(|(val, _)| val.clone()))
-        })
-        .attribute(AttrName::new("data-state"), move || {
-            Some(
-                if is_chosen.get() {
-                    "checked"
-                } else {
-                    "unchecked"
-                }
-                .to_owned(),
-            )
-        })
-        .attribute(AttrName::new("data-active"), move || {
-            is_active.get().then(|| "true".to_owned())
-        })
-        .attribute(AttrName::new("data-disabled"), move || {
-            state.disabled.get().then(|| "true".to_owned())
-        })
-        .state(UiState::CHECKED, move || is_chosen.get())
-        .state(UiState::DISABLED, move || state.disabled.get())
-        .a11y_from(
-            A11yBinding::new(Role::ListBoxOption)
-                .label(move || {
-                    entry.with(|item| {
-                        item.as_ref()
-                            .map_or_else(String::new, |(_, label)| label.clone())
-                    })
-                })
-                .selected(move || is_chosen.get())
-                .disabled(move || state.disabled.get())
-                .step(move |a11y| {
-                    let len = total.try_get().unwrap_or_default().max(index + 1);
-                    a11y.set_position(index + 1, len)
-                }),
-        );
 
     view! {
-        box(
-            node_ref = row_ref,
-            on:pointer_down = |ev: &mut EventCx<'_, events::PointerDown>| {
-                if ev.button == Some(PointerButton::Primary) {
-                    ev.prevent_default();
-                    ev.activate_now();
-                }
-            },
-            on:click = move |_| {
-                state.pick_index(index);
-            },
-            on:pointer_enter = move |_| {
-                if !state.disabled.get_untracked()
-                    && state.active_index.get_untracked() != Some(index)
-                {
-                    state.active_index.set(Some(index));
-                }
-            },
-            {..own}
+        VirtualDropdownRow(
+            dropdown = state.dropdown,
+            index = index,
+            item_class = "gds-search-choice-item",
+            chosen = is_chosen,
+            a11y_label = label,
+            on_pick = UnsyncCallback::new(move |idx| {
+                state.pick_index(idx);
+            }),
+            attr:data-value = move || entry.with(|item| item.as_ref().map(|(val, _)| val.clone())),
         ) {
-            box(class = "zui-select__indicator") {
-                Show(when = move || is_chosen.get(), fallback = || ()) {
-                    Icon(name = IconName::Check, size = 14.0)
-                }
-            }
             text(class = "gds-search-choice-item__label") {
-                {move || {
-                    entry.with(|item| {
-                        item.as_ref()
-                            .map_or_else(String::new, |(_, label)| label.clone())
-                    })
-                }}
-            }
-        }
-    }
-}
-
-pub(super) fn target_scroll_offset(
-    req: ScrollRequest,
-    row_height: f32,
-    port_height: f32,
-    current_y: f32,
-) -> Option<f32> {
-    match req {
-        ScrollRequest::None => None,
-        ScrollRequest::Top => (current_y > 0.5).then_some(0.0),
-        ScrollRequest::CenterIndex(index) => {
-            let row_top = index as f32 * row_height;
-            let centered = (row_top - (port_height - row_height) * 0.5).max(0.0);
-            ((centered - current_y).abs() > 0.5).then_some(centered)
-        }
-        ScrollRequest::RevealIndex(index) => {
-            let row_top = index as f32 * row_height;
-            let row_bottom = row_top + row_height;
-            if row_top < current_y {
-                Some(row_top)
-            } else if row_bottom > current_y + port_height {
-                Some((row_bottom - port_height).max(0.0))
-            } else {
-                None
+                {move || label.get()}
             }
         }
     }
@@ -594,74 +375,18 @@ fn SearchChoicePopup(
     state: SearchChoiceState,
     empty_text: Signal<String, LocalStorage>,
 ) -> impl IntoView {
-    let viewport = NodeRef::new();
-    let scroll_pos = viewport.observe_scroll();
-    let count = Signal::derive_local(move || state.filtered.with(Vec::len));
-    let is_empty = Memo::new(move |_| count.get() == 0);
-    let seen = Virtualize::new(viewport, count, state.row_size, POPUP_OVERSCAN);
-    let window = Signal::derive_local(move || seen.window());
-
-    let scroll_effect = RenderEffect::new(move |_| {
-        let req = state.scroll_req.get();
-        if req == ScrollRequest::None || viewport.get().is_none() {
-            return;
-        }
-        let pos = scroll_pos.get();
-        let scale = node_scale(&viewport);
-        let row_h = state.row_size.get_untracked().max(1.0);
-        let measured_port = pos.scrollport.height.0 / scale;
-        let cur_y = pos.offset.y.0 / scale;
-        let effective_port = if measured_port > 0.0 {
-            measured_port
-        } else {
-            POPUP_MAX_LIST_HEIGHT
-        };
-
-        if let Some(target_y) = target_scroll_offset(req, row_h, effective_port, cur_y) {
-            viewport.scroll_to(
-                ScrollTarget::Offset(Point::new(DevicePx(0.0), DevicePx(target_y * scale))),
-                ScrollBehavior::Instant,
-            );
-        }
-        if measured_port > 0.0 || matches!(req, ScrollRequest::Top) {
-            state.scroll_req.set(ScrollRequest::None);
-        }
-    });
-    on_cleanup_local(move || drop(scroll_effect));
-
-    let list_attrs = Attrs::new().custom_property(
-        CustomPropertyName::new("gds-choice-row-height"),
-        move || state.row_size.try_get().map(|size| format!("{size}px")),
-    );
-
     view! {
-        Show(when = move || !is_empty.get(), fallback = || ()) {
-            scroll(
-                node_ref = viewport,
-                class = "gds-search-choice-list",
-                {..list_attrs.clone()}
-            ) {
-                column(
-                    class = "gds-search-choice-list__items",
-                    style:padding-top = move || window.try_get().map(|w| format!("{}px", w.lead)),
-                    style:padding-bottom = move || window.try_get().map(|w| format!("{}px", w.trail)),
-                ) {
-                    for index in move || window.try_get().map(|w| w.indices()).unwrap_or_default(),
-                        key = |index: &usize| *index
-                    {
-                        SearchChoiceRow(state = state, index = index, total = count)
-                    }
-                }
-            }
-        }
-        Show(when = move || is_empty.get(), fallback = || ()) {
-            box(
-                class = "zui-combobox__empty",
-                a11y:live = Live::Polite,
-            ) {
-                {move || empty_text.get()}
-            }
-        }
+        VirtualDropdownList(
+            dropdown = state.dropdown,
+            list_class = "gds-search-choice-list",
+            items_class = "gds-search-choice-list__items",
+            row_height_var = "gds-choice-row-height",
+            max_list_height = POPUP_MAX_LIST_HEIGHT,
+            empty_text = empty_text,
+            render_row = UnsyncCallback::new(move |index: usize| {
+                AnyView::new(view! { SearchChoiceRow(state = state, index = index) })
+            }),
+        )
     }
 }
 
@@ -688,7 +413,7 @@ pub fn SearchChoiceField(
     install_field_stylesheets();
     let empty_text = empty_text.unwrap_or_else(|| Signal::derive_local(default_search_empty_text));
     let state = SearchChoiceState::new(value, options, on_change, disabled);
-    let surface = state.surface.provide();
+    let surface = state.dropdown.surface.provide();
     crate::app::ui::register_transient_overlay(surface);
     let trigger = surface.trigger();
 
@@ -697,20 +422,7 @@ pub fn SearchChoiceField(
         move |text: String| state.set_typed_query(text),
     );
 
-    let mut semantics = A11yBinding::new(Role::ComboBox)
-        .has_popup(HasPopup::Listbox)
-        .expanded(move || surface.is_open())
-        .controls(surface.content())
-        .value(move || zgui::vocab::SharedString::from(state.display_text()))
-        .active_descendant(move || {
-            state
-                .active_node
-                .get()
-                .and_then(|node_ref| node_ref.get())
-                .map_or(zgui::vocab::NodeId(0), |id| {
-                    zgui::vocab::NodeId(id.as_u64())
-                })
-        });
+    let mut semantics = state.dropdown.combobox_a11y(move || state.display_text());
     if let Some(placeholder) = placeholder {
         semantics = semantics.placeholder(move || placeholder.get());
     }
@@ -738,14 +450,14 @@ pub fn SearchChoiceField(
 
     let on_pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
         if ev.button == Some(PointerButton::Primary)
-            && !state.disabled.get_untracked()
+            && !state.dropdown.disabled.get_untracked()
             && !surface.is_open_untracked()
         {
             state.open_on_chosen();
         }
     };
     let on_click = move |_: &mut EventCx<'_, events::Click>| {
-        if !state.disabled.get_untracked() && !surface.is_open_untracked() {
+        if !state.dropdown.disabled.get_untracked() && !surface.is_open_untracked() {
             state.open_on_chosen();
         }
     };
@@ -813,7 +525,7 @@ pub fn SearchChoiceButton(
 ) -> impl IntoView {
     install_field_stylesheets();
     let state = SearchChoiceState::new(value, options, on_change, disabled);
-    let surface = state.surface.provide();
+    let surface = state.dropdown.surface.provide();
     crate::app::ui::register_transient_overlay(surface);
     let trigger = surface.trigger();
     let search = NodeRef::new();

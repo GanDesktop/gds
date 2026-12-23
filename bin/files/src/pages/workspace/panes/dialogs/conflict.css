@@ -174,27 +174,6 @@
     min-width: 0px;
 }
 
-.gds-files-conflict__rename-head {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0px;
-}
-
-.gds-files-conflict__rename-label {
-    font-size: var(--gds-text-xs, 12px);
-    font-weight: 600;
-    color: var(--gds-foreground);
-}
-
-.gds-files-conflict__error {
-    margin: 0px;
-    color: var(--gds-error);
-    font-size: var(--gds-text-xs, 12px);
-}
-
 .gds-files-conflict__batch {
     display: flex;
     flex-direction: column;

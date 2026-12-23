@@ -8,15 +8,11 @@ mod noctalia;
 use directories::BaseDirs;
 use std::path::{Path, PathBuf};
 
+use crate::appearance::desktop::{SessionDesktop, current_desktop_env};
+
 use super::{Error, Loaded, Mode, ModePreference, read};
 
 const DEFAULT_WAYLAND_DISPLAY: &str = "wayland-0";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SessionDesktop {
-    Kde,
-    Gnome,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ActiveDesktop {
@@ -34,27 +30,9 @@ struct Session<'a> {
     dms_socket: Option<&'a Path>,
 }
 
-impl SessionDesktop {
-    fn current() -> Option<Self> {
-        Self::from_env(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
-    }
-
-    fn from_env(desktop: &str) -> Option<Self> {
-        for name in desktop.split(':') {
-            if name.eq_ignore_ascii_case("KDE") {
-                return Some(Self::Kde);
-            }
-            if name.eq_ignore_ascii_case("GNOME") {
-                return Some(Self::Gnome);
-            }
-        }
-        None
-    }
-}
-
 impl ActiveDesktop {
     fn current(dirs: &BaseDirs) -> Option<Self> {
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let desktop = current_desktop_env().unwrap_or_default();
         let runtime = runtime_dir(dirs);
         let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
         let dms_socket = std::env::var_os("DMS_SOCKET").map(PathBuf::from);

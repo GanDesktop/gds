@@ -14,6 +14,7 @@ use tokio::sync::mpsc::Sender;
 #[cfg(any(target_os = "linux", test))]
 use gds::service::desktop::mountinfo;
 
+use super::super::snapshot::FileIdentity;
 use super::directory_sizes;
 
 /// Mount filesystem types skipped when probing top-level trash directories so
@@ -200,25 +201,11 @@ fn collect_topdir_trash_info(topdir: &Path, uid: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DirectoryIdentity {
-    device: u64,
-    inode: u64,
-}
-
-impl DirectoryIdentity {
-    fn of(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let metadata = fs::metadata(path).ok()?;
-        if !metadata.is_dir() {
-            return None;
-        }
-        Some(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
+fn directory_identity(path: &Path) -> Option<FileIdentity> {
+    let metadata = fs::metadata(path).ok()?;
+    metadata
+        .is_dir()
+        .then(|| FileIdentity::from_metadata(&metadata))
 }
 
 /// Resolve the existing canonical prefix even when the watched trash directory
@@ -241,7 +228,7 @@ fn resolved_target(path: &Path) -> Option<PathBuf> {
 pub struct TrashWatch {
     requested: Vec<PathBuf>,
     info_targets: Vec<PathBuf>,
-    directories: BTreeMap<PathBuf, DirectoryIdentity>,
+    directories: BTreeMap<PathBuf, FileIdentity>,
     sender: Sender<()>,
     subscription: Option<WatchSubscription>,
 }
@@ -295,7 +282,7 @@ impl TrashWatch {
             // directories are watched directly for `.trashinfo` child events,
             // while ancestors catch creation/replacement of missing `Trash/info`.
             for ancestor in target.ancestors() {
-                let Some(identity) = DirectoryIdentity::of(ancestor) else {
+                let Some(identity) = directory_identity(ancestor) else {
                     continue;
                 };
                 directories.insert(ancestor.to_path_buf(), identity);

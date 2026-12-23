@@ -7,7 +7,7 @@ use gds::app::Gds;
 use gds::i18n;
 use gds::ui::button::{ApplicationMenuButtonProps, IconButtonProps};
 use gds::ui::feedback::dialog::{DialogDecision, DialogSize, ModalDialogProps};
-use gds::ui::menu::{AnchoredMenuProps, MenuEntry, MenuIcon, PointMenuProps, render_entries};
+use gds::ui::menu::{AnchoredMenuProps, MenuEntry, PointMenuProps, render_entries};
 use gds::ui::{IconName, Shortcut};
 use zgui::geom::{Css, CssPx, Point};
 use zgui::prelude::*;
@@ -19,6 +19,7 @@ use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use super::super::inspection::Inspection;
 use super::actions::{show_about, show_help};
+use super::builder::{MenuItemBuilder, labeled_item, localized_item};
 use super::columns::{apply_columns, columns_dialog};
 use super::custom_actions;
 use super::entries::context_popup_entries;
@@ -336,58 +337,34 @@ pub(super) fn menu_key(ctx: &Context, event: &KeyEvent) -> bool {
     false
 }
 
-fn app_entry(
-    ctx: &Context,
-    label: String,
-    icon: IconName,
-    shortcut: Option<Shortcut>,
-    disabled: bool,
-    action: impl Fn(&Context) + 'static,
-) -> MenuEntry {
-    let weak = ctx.downgrade();
-    MenuEntry::Item {
-        label,
-        icon: Some(MenuIcon::from(icon)),
-        tooltip: None,
-        shortcut,
-        disabled,
-        destructive: false,
-        on_select: UnsyncCallback::new(move |()| {
-            if let Some(ctx) = weak.upgrade() {
-                ctx.services().owner.with(|| action(&ctx));
-            }
-        }),
-    }
-}
-
 fn app_entries(ctx: &Context) -> Vec<MenuEntry> {
     let in_picker = ctx.read_untracked(|state| state.picker.is_some());
     let lifecycle = Lifecycle(ctx);
     let undo_enabled = lifecycle.history_available(false);
     let redo_enabled = lifecycle.history_available(true);
     let mut entries = vec![
-        app_entry(
+        labeled_item(
             ctx,
             lifecycle.history_label(false),
-            IconName::Undo2,
-            Some(Command::Undo.shortcut()),
+            Some(IconName::Undo2),
+            Some(Command::Undo),
             !undo_enabled,
             |c| LocalOps(c).replay(false),
         ),
-        app_entry(
+        labeled_item(
             ctx,
             lifecycle.history_label(true),
-            IconName::Redo2,
-            Some(Command::Redo.shortcut()),
+            Some(IconName::Redo2),
+            Some(Command::Redo),
             !redo_enabled,
             |c| LocalOps(c).replay(true),
         ),
         MenuEntry::Separator,
-        app_entry(
+        localized_item(
             ctx,
-            i18n::text_untracked(Command::NewWindow.label_id()),
-            IconName::Plus,
-            Some(Command::NewWindow.shortcut()),
+            Command::NewWindow.label_id(),
+            Some(IconName::Plus),
+            Some(Command::NewWindow),
             in_picker,
             |c| {
                 let path = c.read_untracked(|state| {
@@ -401,43 +378,40 @@ fn app_entries(ctx: &Context) -> Vec<MenuEntry> {
                 (c.services().new_window)(path);
             },
         ),
-        app_entry(
+        localized_item(
             ctx,
-            i18n::text_untracked(Command::Settings.label_id()),
-            IconName::Settings,
-            Some(Command::Settings.shortcut()),
+            Command::Settings.label_id(),
+            Some(IconName::Settings),
+            Some(Command::Settings),
             false,
             |c| UiState(c).show_settings(),
         ),
-        app_entry(
+        localized_item(
             ctx,
-            i18n::text_untracked(Command::Help.label_id()),
-            IconName::BookOpen,
-            Some(Command::Help.shortcut()),
+            Command::Help.label_id(),
+            Some(IconName::BookOpen),
+            Some(Command::Help),
             false,
             show_help,
         ),
     ];
     if Gds::current().ui().logs().is_enabled() {
-        entries.push(MenuEntry::Item {
-            label: i18n::text_untracked("logs-title"),
-            icon: Some(MenuIcon::from(IconName::List)),
-            tooltip: None,
-            shortcut: Some(Shortcut::new(
-                Key::character("l"),
-                Modifiers::CONTROL | Modifiers::SHIFT,
-            )),
-            disabled: false,
-            destructive: false,
-            on_select: UnsyncCallback::new(|()| {
-                gds::ui::logs::open();
-            }),
-        });
+        entries.push(
+            MenuItemBuilder::localized("logs-title")
+                .icon(IconName::List)
+                .shortcut(Some(Shortcut::new(
+                    Key::character("l"),
+                    Modifiers::CONTROL | Modifiers::SHIFT,
+                )))
+                .build_callback(UnsyncCallback::new(|()| {
+                    gds::ui::logs::open();
+                })),
+        );
     }
-    entries.push(app_entry(
+    entries.push(localized_item(
         ctx,
-        i18n::text_untracked("about"),
-        IconName::Info,
+        "about",
+        Some(IconName::Info),
         None,
         false,
         show_about,
@@ -637,53 +611,72 @@ pub(super) fn row_menu(ctx: &Context, target_view: AnyView, index: usize) -> Any
     })
 }
 
-pub(super) fn context_menu_region(
+fn context_menu_box(
     ctx: &Context,
+    class: &'static str,
     full_width: bool,
+    prevent_secondary_default: bool,
     target_view: AnyView,
-    build: impl Fn(f32, f32) -> Surface + 'static,
+    on_open: impl Fn(&Context, f32, f32) + 'static,
 ) -> AnyView {
     let host_ref = NodeRef::new();
-    let build = Rc::new(build);
+    let on_open = Rc::new(on_open);
     let open_ptr = ctx.clone();
-    let build_ptr = Rc::clone(&build);
+    let on_open_ptr = Rc::clone(&on_open);
     let open_ctx = ctx.clone();
-    let build_ctx = Rc::clone(&build);
+    let on_open_ctx = Rc::clone(&on_open);
     let open_key = ctx.clone();
     AnyView::new(view! {
         box(
             node_ref = host_ref,
-            class = "gds-files-menu-wrap",
+            class = class,
             style:flex-direction = full_width.then(|| "column".to_owned()),
             style:width = full_width.then(|| "100%".to_owned()),
             on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
                 if ev.button == Some(PointerButton::Secondary) {
-                    ev.prevent_default();
+                    if prevent_secondary_default {
+                        ev.prevent_default();
+                    }
                     ev.stop_propagation();
-                    open_context_surface(&open_ptr, build_ptr(ev.position.x.0, ev.position.y.0));
+                    on_open_ptr(&open_ptr, ev.position.x.0, ev.position.y.0);
                 }
             },
             on:context_menu = move |ev: &mut EventCx<'_, events::ContextMenu>| {
                 ev.prevent_default();
                 ev.stop_propagation();
-                open_context_surface(&open_ctx, build_ctx(ev.position.x.0, ev.position.y.0));
+                on_open_ctx(&open_ctx, ev.position.x.0, ev.position.y.0);
             },
             on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
                 if is_context_menu_shortcut(ev)
-                    && let Some(bounds) = host_ref.window_bounds()
+                    && let Some(bounds) = gds::ui::support::node_css_bounds(&host_ref)
                 {
-                    let scale = host_ref.scale().max(0.01);
-                    let x = (bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale;
-                    let y = (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale;
+                    let x = bounds.origin.x.0 + bounds.size.width.0 * 0.5;
+                    let y = bounds.origin.y.0 + bounds.size.height.0 * 0.5;
                     ev.prevent_default();
                     ev.stop_propagation();
-                    open_context_surface(&open_key, build(x, y));
+                    on_open(&open_key, x, y);
                 }
             }
         ) {
             {target_view}
         }
     })
+}
+
+pub(super) fn context_menu_region(
+    ctx: &Context,
+    full_width: bool,
+    target_view: AnyView,
+    build: impl Fn(f32, f32) -> Surface + 'static,
+) -> AnyView {
+    context_menu_box(
+        ctx,
+        "gds-files-menu-wrap",
+        full_width,
+        true,
+        target_view,
+        move |open, x, y| open_context_surface(open, build(x, y)),
+    )
 }
 
 pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
@@ -735,49 +728,14 @@ pub(super) fn directory_menu(ctx: &Context, target_view: AnyView) -> AnyView {
 }
 
 pub(super) fn tab_menu(ctx: &Context, target_view: AnyView, id: u64) -> AnyView {
-    let host_ref = NodeRef::new();
-    let open_ptr = ctx.clone();
-    let open_ctx = ctx.clone();
-    let open_key = ctx.clone();
-    AnyView::new(view! {
-        box(
-            node_ref = host_ref,
-            class = "gds-files-menu-wrap gds-files-sidebar-row-wrap",
-            on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
-                if ev.button == Some(PointerButton::Secondary) {
-                    ev.stop_propagation();
-                    open_ptr.services().menus.surface.set(Surface::Tab {
-                        id,
-                        x: ev.position.x.0,
-                        y: ev.position.y.0,
-                    });
-                }
-            },
-            on:context_menu = move |ev: &mut EventCx<'_, events::ContextMenu>| {
-                ev.prevent_default();
-                ev.stop_propagation();
-                open_ctx.services().menus.surface.set(Surface::Tab {
-                    id,
-                    x: ev.position.x.0,
-                    y: ev.position.y.0,
-                });
-            },
-            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                if is_context_menu_shortcut(ev)
-                    && let Some(bounds) = host_ref.window_bounds()
-                {
-                    let scale = host_ref.scale().max(0.01);
-                    let x = (bounds.origin.x.0 + bounds.size.width.0 * 0.5) / scale;
-                    let y = (bounds.origin.y.0 + bounds.size.height.0 * 0.5) / scale;
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                    open_key.services().menus.surface.set(Surface::Tab { id, x, y });
-                }
-            }
-        ) {
-            {target_view}
-        }
-    })
+    context_menu_box(
+        ctx,
+        "gds-files-menu-wrap gds-files-sidebar-row-wrap",
+        false,
+        false,
+        target_view,
+        move |open, x, y| open.services().menus.surface.set(Surface::Tab { id, x, y }),
+    )
 }
 
 pub(super) fn menu_overlay(ctx: &Context) -> AnyView {

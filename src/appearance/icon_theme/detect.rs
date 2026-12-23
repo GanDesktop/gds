@@ -4,32 +4,12 @@ use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DesktopHint {
-    Kde,
-    Gnome,
-    Other,
-}
-
-impl DesktopHint {
-    fn from_env_str(raw: &str) -> Self {
-        for item in raw.split(':') {
-            if item.eq_ignore_ascii_case("KDE") {
-                return Self::Kde;
-            }
-            if item.eq_ignore_ascii_case("GNOME") {
-                return Self::Gnome;
-            }
-        }
-        Self::Other
-    }
-}
+use crate::appearance::desktop::SessionDesktop;
 
 /// Detects the active desktop icon theme name with an explicit optional Portal value.
 #[must_use]
 pub fn detect_system_icon_theme_with_portal(portal_icon_theme: Option<&str>) -> String {
-    let desktop =
-        DesktopHint::from_env_str(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    let desktop = SessionDesktop::current();
     let config_dir = BaseDirs::new().map(|dirs| dirs.config_dir().to_path_buf());
     detect_from_sources(desktop, config_dir.as_deref(), portal_icon_theme)
 }
@@ -51,7 +31,7 @@ pub fn system_theme_watch_paths() -> Vec<PathBuf> {
 }
 
 fn detect_from_sources(
-    desktop: DesktopHint,
+    desktop: Option<SessionDesktop>,
     config_dir: Option<&Path>,
     portal_icon_theme: Option<&str>,
 ) -> String {
@@ -66,14 +46,14 @@ fn detect_from_sources(
     let qt5 = || read_cfg("qt5ct/qt5ct.conf", "Appearance", "icon_theme");
 
     match desktop {
-        DesktopHint::Kde => kde()
+        Some(SessionDesktop::Kde) => kde()
             .or_else(portal)
             .or_else(gtk4)
             .or_else(gtk3)
             .or_else(qt6)
             .or_else(qt5)
             .unwrap_or_else(|| "breeze".to_owned()),
-        DesktopHint::Gnome | DesktopHint::Other => portal()
+        Some(SessionDesktop::Gnome) | None => portal()
             .or_else(gtk4)
             .or_else(gtk3)
             .or_else(kde)
@@ -124,7 +104,7 @@ pub(super) fn detect_for_test(
     portal_icon_theme: Option<&str>,
 ) -> String {
     detect_from_sources(
-        DesktopHint::from_env_str(desktop),
+        SessionDesktop::from_env(desktop),
         config_dir,
         portal_icon_theme,
     )

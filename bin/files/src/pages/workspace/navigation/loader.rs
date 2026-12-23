@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 use zgui::reactive::spawn_local;
 
 use super::super::{
-    projection::rows::{self, Loaded, Rows, sync_pinned_navigation},
+    projection::{
+        capabilities::LocationCapabilities,
+        rows::{self, Loaded, Rows, sync_pinned_navigation},
+    },
     state::{
         context::Context,
         model::{Contents, Tab},
@@ -43,7 +46,7 @@ pub(super) fn apply_aborted_load(tab: &mut Tab, request: &LoadRequest) -> bool {
     true
 }
 
-pub(super) fn clear_aborted_load(ctx: &Context, id: u64, request: &LoadRequest) {
+pub(super) fn clear_aborted_load(ctx: &Context, id: u64, request: &LoadRequest) -> bool {
     let cleared = {
         let mut state = ctx.0.state.borrow_mut();
         state
@@ -56,6 +59,131 @@ pub(super) fn clear_aborted_load(ctx: &Context, id: u64, request: &LoadRequest) 
         }
         ctx.changed();
     }
+    cleared
+}
+
+fn picker_disallowed_notice_key(ctx: &Context, location: &Location) -> Option<&'static str> {
+    let in_picker = ctx.read_untracked(|state| state.picker.is_some());
+    if !in_picker || LocationCapabilities::for_location(location).allowed_in_picker {
+        return None;
+    }
+    Some(if matches!(location, Location::Archive(_)) {
+        "archive-picker-local"
+    } else {
+        "remote-picker-local"
+    })
+}
+
+pub(super) fn reject_picker_navigation(
+    ctx: &Context,
+    location: &Location,
+    sync_tab_id: Option<u64>,
+) -> bool {
+    let Some(notice_key) = picker_disallowed_notice_key(ctx, location) else {
+        return false;
+    };
+    ctx.report_notice(i18n::text_untracked(notice_key));
+    if let Some(id) = sync_tab_id
+        && ctx.is_active_tab(id)
+    {
+        Rows(ctx).sync_address();
+    }
+    true
+}
+
+pub(super) fn reject_picker_load(
+    ctx: &Context,
+    id: u64,
+    request: &LoadRequest,
+    location: &Location,
+) -> bool {
+    let Some(notice_key) = picker_disallowed_notice_key(ctx, location) else {
+        return false;
+    };
+    if clear_aborted_load(ctx, id, request) {
+        ctx.report_notice(i18n::text_untracked(notice_key));
+    }
+    true
+}
+
+pub(super) fn finish_tab_contents_load(
+    ctx: &Context,
+    id: u64,
+    request: &LoadRequest,
+    location: Location,
+    contents: Contents,
+) -> bool {
+    let mut need_save = false;
+    let applied = {
+        let mut state = ctx.0.state.borrow_mut();
+        let Some(tab) = state.tab_by_id(id) else {
+            return false;
+        };
+        let prior_pin = tab.pinned.then(|| tab.navigation.location().clone());
+        match tab.navigation.finish_load(request, Ok(None)) {
+            Ok(LoadOutcome::Applied) => {
+                tab.clear_load_work(request.id());
+                tab.enrichment = None;
+                tab.contents = contents;
+                if request.records_recent() {
+                    state.places.record(location.clone());
+                    need_save = true;
+                }
+                if let Some(old_loc) = prior_pin
+                    && sync_pinned_navigation(&mut state, &old_loc, &location)
+                {
+                    need_save = true;
+                }
+                true
+            }
+            Ok(LoadOutcome::Stale) | Err(_) => false,
+        }
+    };
+    if !applied {
+        return false;
+    }
+    if need_save {
+        ctx.save_places();
+    }
+    let rows = Rows(ctx);
+    rows.apply_location_view_settings(id, &location);
+    rows.reproject(id);
+    rows.restore_active_scroll_if(id);
+    true
+}
+
+pub(super) fn validate_directories_and_apply(
+    ctx: &Context,
+    task_name: &'static str,
+    paths: Vec<PathBuf>,
+    apply: impl FnOnce(&Context, Vec<PathBuf>) -> bool + 'static,
+    on_done: impl FnOnce(bool) + 'static,
+) {
+    if paths.is_empty() {
+        on_done(false);
+        return;
+    }
+    let weak = ctx.downgrade();
+    let task = ctx
+        .services()
+        .tasks
+        .spawn_blocking_named(task_name, move || {
+            let all_dirs = paths.iter().all(|path| path.is_dir());
+            (paths, all_dirs)
+        });
+    ctx.services().owner.with(|| {
+        drop(spawn_local(async move {
+            let Ok((paths, true)) = task.await else {
+                on_done(false);
+                return;
+            };
+            let Some(ctx) = weak.upgrade() else {
+                on_done(false);
+                return;
+            };
+            on_done(apply(&ctx, paths));
+        }));
+    });
 }
 
 pub(super) enum DirLoadMsg {
@@ -156,7 +284,7 @@ impl Navigator<'_> {
         });
     }
 
-    fn spawn_tab_load<T: Send + 'static>(
+    pub(super) fn spawn_tab_load<T: Send + 'static>(
         &self,
         id: u64,
         request: LoadRequest,
@@ -191,7 +319,7 @@ impl Navigator<'_> {
             drop(spawn_local(async move {
                 let Some(result) = rx.recv().await else {
                     if let Some(ctx) = weak.upgrade() {
-                        clear_aborted_load(&ctx, id, &request);
+                        let _ = clear_aborted_load(&ctx, id, &request);
                     }
                     return;
                 };
@@ -550,7 +678,7 @@ impl Navigator<'_> {
                     }
                 }
                 if !done_received && let Some(ctx) = weak.upgrade() {
-                    clear_aborted_load(&ctx, id, &request);
+                    let _ = clear_aborted_load(&ctx, id, &request);
                 }
             }));
         });

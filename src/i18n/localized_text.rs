@@ -48,6 +48,19 @@ impl LocalizedText {
                         return Some(text.clone());
                     }
                 }
+                for locale in locales {
+                    let wanted = locale.trim().replace('-', "_").to_ascii_lowercase();
+                    let base = wanted.split_once('@').map_or(wanted.as_str(), |(b, _)| b);
+                    let mut prefix = base.split_once('.').map_or(base, |(b, _)| b);
+                    while let Some((parent, _)) = prefix.rsplit_once('_') {
+                        if !parent.is_empty()
+                            && let Some((_, text)) = normalized.iter().find(|(k, _)| k == parent)
+                        {
+                            return Some(text.clone());
+                        }
+                        prefix = parent;
+                    }
+                }
                 for fallback_key in ["default", "en", "en_us"] {
                     if let Some((_, text)) = normalized.iter().find(|(k, _)| k == fallback_key) {
                         return Some(text.clone());
@@ -109,5 +122,39 @@ mod tests {
         let empty = LocalizedText::from(" \u{202E}\n ");
         assert!(!empty.has_content());
         assert_eq!(empty.resolve(&[]), None);
+    }
+
+    #[test]
+    fn falls_back_to_parent_language_subtag_without_breaking_exact_precedence() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("default".to_owned(), "Default".to_owned());
+        map.insert("zh".to_owned(), "中文".to_owned());
+        map.insert("zh-Hans".to_owned(), "简体".to_owned());
+        let localized = LocalizedText::Localized(map);
+
+        assert_eq!(
+            localized.resolve(&["zh-TW".to_owned()]).as_deref(),
+            Some("中文")
+        );
+        assert_eq!(
+            localized.resolve(&["zh-Hans-CN".to_owned()]).as_deref(),
+            Some("简体")
+        );
+
+        let mut modifier_map = std::collections::BTreeMap::new();
+        modifier_map.insert("sr@latin".to_owned(), "Latin".to_owned());
+        modifier_map.insert("sr".to_owned(), "Cyrillic".to_owned());
+        let modifier_text = LocalizedText::Localized(modifier_map);
+        assert_eq!(
+            modifier_text
+                .resolve(&[
+                    "sr_RS@latin".to_owned(),
+                    "sr_RS".to_owned(),
+                    "sr@latin".to_owned(),
+                    "sr".to_owned(),
+                ])
+                .as_deref(),
+            Some("Latin")
+        );
     }
 }

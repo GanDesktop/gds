@@ -4,13 +4,13 @@ use std::{cell::Cell, rc::Rc};
 
 use gds::ui::feedback::dialog::{
     DialogDecision, DialogDescriptionProps, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
-    handle_dialog_key_down,
 };
 use gds::ui::{IconName, IconProps};
 use zgui::prelude::*;
 use zgui::reactive::{RwSignal, UnsyncCallback};
 use zgui::view;
-use zgui::vocab::{Key, NamedKey};
+
+use super::super::shared::handle_modal_root_key_down;
 
 use super::form::{
     ConflictActions, RenameFormState, render_apply_all_section, render_footer_actions,
@@ -310,16 +310,7 @@ pub(in crate::pages::workspace) fn render_conflict_dialog(
                 ConflictKind::SameEntry => "same",
             },
             on:key_down = move |event| {
-                if dialog_ime.is_active() {
-                    return;
-                }
-                if event.key == Key::Named(NamedKey::Escape) {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    dialog_escape();
-                    return;
-                }
-                handle_dialog_key_down(false, decision_cb, event);
+                handle_modal_root_key_down(&dialog_ime, dialog_escape.as_ref(), decision_cb, event);
             },
         ) {
             DialogHeader {

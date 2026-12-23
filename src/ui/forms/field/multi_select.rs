@@ -2,14 +2,13 @@
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
-use zgui::view::{AttrName, CustomPropertyName};
+use zgui::view::ListenerOptions;
 use zgui::vocab::{Key, NamedKey, PointerButton, Role};
 use zgui::{component, view};
-use zgui_ui::InputProps;
 use zgui_ui_primitives::{Align, Binding, Controllable, Placement, Side};
 
-use super::{install_field_stylesheets, quote_css_string};
-use crate::ui::badge::{TagProps, TagSize, TagTone};
+use super::chip_input::{ChipInputShellProps, ChipItem, handle_backspace_pop_chip};
+use super::install_field_stylesheets;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::popover::AnchoredPopoverProps;
 use crate::ui::support::i18n_text_or;
@@ -96,6 +95,26 @@ pub fn toggle_multi_value(selected: &mut Vec<String>, value: &str, max_values: O
     selected.push(value.to_owned());
 }
 
+fn creatable_candidate(
+    creatable: bool,
+    raw: &str,
+    options: &[MultiSelectOption],
+    chosen: &[String],
+) -> Option<String> {
+    if !creatable {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exists = options
+        .iter()
+        .any(|o| o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed))
+        || chosen.iter().any(|v| v.eq_ignore_ascii_case(trimmed));
+    (!exists).then(|| trimmed.to_owned())
+}
+
 /// Searchable multi-select combobox with inline removable [`Tag`](crate::ui::Tag) chips and optional creatable values.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 #[component]
@@ -158,182 +177,120 @@ pub fn MultiSelectField(
         Signal::derive_local(|| i18n_text_or("multiselect-empty", "No matching options"))
     });
 
-    let own = Attrs::new()
-        .attribute(
-            AttrName::new("data-compact"),
-            compact.then(|| "true".to_owned()),
-        )
-        .attribute(AttrName::new("data-disabled"), move || {
-            disabled.get().then(|| "true".to_owned())
-        })
-        .attribute(AttrName::new("data-invalid"), move || {
-            invalid.get().then(|| "true".to_owned())
-        });
-
-    let mut input_attrs = Attrs::new()
-        .custom_property(
-            CustomPropertyName::new("zui-field-placeholder"),
-            move || {
-                let show = chosen.get().is_empty();
-                Some(if show {
-                    quote_css_string(&ph.get())
-                } else {
-                    "\"\"".to_owned()
-                })
-            },
-        )
-        .a11y_from(A11yBinding::unspecified().placeholder(move || ph.get()));
-    if let Some(lbl) = label {
-        input_attrs = input_attrs.a11y_from(A11yBinding::unspecified().label(move || lbl.get()));
-    }
+    let chips = Signal::derive_local(move || {
+        let opts = options.get();
+        chosen
+            .get()
+            .into_iter()
+            .map(|val| {
+                let opt = opts.iter().find(|o| o.value == val);
+                ChipItem {
+                    label: opt.map(|o| o.label.clone()).unwrap_or(val),
+                    dot_color: opt.and_then(|o| o.swatch_css.clone()),
+                }
+            })
+            .collect()
+    });
 
     let can_create_text = move || {
-        if !creatable {
-            return None;
-        }
         let raw = query.get();
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let exists = options.with(|list| {
-            list.iter().any(|o| {
-                o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed)
-            })
-        }) || chosen.get().iter().any(|v| v.eq_ignore_ascii_case(trimmed));
-        (!exists).then(|| trimmed.to_owned())
+        let selected = chosen.get();
+        options.with(|list| creatable_candidate(creatable, &raw, list, &selected))
     };
 
     let can_create_text_untracked = move || {
-        if !creatable {
-            return None;
-        }
         let raw = query.get_untracked();
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let exists = options.with_untracked(|list| {
-            list.iter().any(|o| {
-                o.value.eq_ignore_ascii_case(trimmed) || o.label.eq_ignore_ascii_case(trimmed)
-            })
-        }) || chosen
-            .get_untracked()
-            .iter()
-            .any(|v| v.eq_ignore_ascii_case(trimmed));
-        (!exists).then(|| trimmed.to_owned())
+        let selected = chosen.get_untracked();
+        options.with_untracked(|list| creatable_candidate(creatable, &raw, list, &selected))
     };
+
+    let entry_attrs = Attrs::new()
+        .listener(
+            events::FOCUS_IN,
+            ListenerOptions::DEFAULT,
+            move |_: &mut EventCx<'_, events::FocusIn>| {
+                if !disabled.get_untracked() {
+                    open.set(true);
+                }
+            },
+        )
+        .listener(
+            events::KEY_DOWN,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if disabled.get_untracked() {
+                    return;
+                }
+                if handle_backspace_pop_chip(ev, query.with_untracked(String::is_empty), chosen) {
+                    return;
+                }
+                let list = filtered.get_untracked();
+                match ev.key {
+                    Key::Named(NamedKey::ArrowDown) => {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        open.set(true);
+                        if !list.is_empty() {
+                            active_idx.update(|i| *i = (*i + 1) % list.len());
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        open.set(true);
+                        if !list.is_empty() {
+                            active_idx.update(|i| *i = (*i + list.len() - 1) % list.len());
+                        }
+                    }
+                    Key::Named(NamedKey::Enter) => {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        let idx = active_idx.get_untracked();
+                        if let Some(opt) = list.get(idx).filter(|o| !o.disabled) {
+                            toggle_value(opt.value.clone());
+                            query.set(String::new());
+                        } else if let Some(created) = can_create_text_untracked() {
+                            toggle_value(created);
+                            query.set(String::new());
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        open.set(false);
+                    }
+                    _ => {}
+                }
+            },
+        );
 
     view! {
         box(class = "gds-multi-select-host", class = class, {..attrs}) {
-            row(
-                node_ref = anchor,
-                class = "gds-multi-select",
-                {..own},
-                on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
-                    if ev.button == Some(PointerButton::Primary) && !disabled.get_untracked() {
-                        open.set(true);
-                        entry_ref.focus();
+            ChipInputShell(
+                chips = chips,
+                on_remove = UnsyncCallback::new(move |idx: usize| {
+                    if let Some(val) = chosen.get_untracked().get(idx).cloned() {
+                        toggle_value(val);
                     }
-                },
-            ) {
-                row(class = "gds-multi-select__chips") {
-                    {move || {
-                        let is_disabled = disabled.get();
-                        let opts = options.get();
-                        chosen
-                            .get()
-                            .into_iter()
-                            .map(|val| {
-                                let opt = opts.iter().find(|o| o.value == val);
-                                let display = opt
-                                    .map(|o| o.label.clone())
-                                    .unwrap_or_else(|| val.clone());
-                                let swatch = opt.and_then(|o| o.swatch_css.clone());
-                                let remove_val = val.clone();
-                                AnyView::new(view! {
-                                    Tag(
-                                        tone = TagTone::Secondary,
-                                        size = TagSize::Xs,
-                                        dot_color = Signal::stored_local(swatch),
-                                        closable = Signal::stored_local(!is_disabled),
-                                        on_close = UnsyncCallback::new(move |()| {
-                                            toggle_value(remove_val.clone());
-                                        }),
-                                    ) { {display} }
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                    }}
-                    Input(
-                        value = query_bind,
-                        disabled = disabled,
-                        invalid = invalid,
-                        labelled_by = labelled_by,
-                        node_ref = entry_ref,
-                        class = "gds-multi-select__entry",
-                        {..input_attrs},
-                        on:focus_in = move |_| {
-                            if !disabled.get_untracked() {
-                                open.set(true);
-                            }
-                        },
-                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                            if disabled.get_untracked() {
-                                return;
-                            }
-                            let list = filtered.get_untracked();
-                            match ev.key {
-                                Key::Named(NamedKey::ArrowDown) => {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    open.set(true);
-                                    if !list.is_empty() {
-                                        active_idx.update(|i| *i = (*i + 1) % list.len());
-                                    }
-                                }
-                                Key::Named(NamedKey::ArrowUp) => {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    open.set(true);
-                                    if !list.is_empty() {
-                                        active_idx.update(|i| *i = (*i + list.len() - 1) % list.len());
-                                    }
-                                }
-                                Key::Named(NamedKey::Enter) => {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    let idx = active_idx.get_untracked();
-                                    if let Some(opt) = list.get(idx).filter(|o| !o.disabled) {
-                                        toggle_value(opt.value.clone());
-                                        query.set(String::new());
-                                    } else if let Some(created) = can_create_text_untracked() {
-                                        toggle_value(created);
-                                        query.set(String::new());
-                                    }
-                                }
-                                Key::Named(NamedKey::Escape) => {
-                                    ev.prevent_default();
-                                    ev.stop_propagation();
-                                    open.set(false);
-                                }
-                                Key::Named(NamedKey::Backspace)
-                                    if query.with_untracked(String::is_empty) =>
-                                {
-                                    let mut next = chosen.get_untracked();
-                                    if next.pop().is_some() {
-                                        ev.prevent_default();
-                                        ev.stop_propagation();
-                                        chosen.set(next);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        },
-                    )
-                }
-                Icon(name = IconName::ChevronDown, size = 14.0, class = "gds-multi-select__chevron")
-            }
+                }),
+                entry_value = query_bind,
+                entry_ref = entry_ref,
+                shell_ref = anchor,
+                shell_class = "gds-multi-select",
+                chips_class = "gds-multi-select__chips",
+                entry_class = "gds-multi-select__entry",
+                compact = compact,
+                disabled = disabled,
+                invalid = invalid,
+                placeholder = ph,
+                label = label,
+                labelled_by = labelled_by,
+                on_shell_activate = UnsyncCallback::new(move |()| open.set(true)),
+                entry_attrs = entry_attrs,
+                trailing = AnyView::new(view! {
+                    Icon(name = IconName::ChevronDown, size = 14.0, class = "gds-multi-select__chevron")
+                }),
+            )
 
             AnchoredPopover(
                 anchor = anchor,

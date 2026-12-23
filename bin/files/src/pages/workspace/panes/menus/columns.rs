@@ -23,6 +23,7 @@ use zgui::vocab::PointerButton;
 use zgui::{include_css, view};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
+use super::builder::owner_toggle;
 use super::surface::anchored_menu_surface;
 
 use crate::{
@@ -225,34 +226,22 @@ pub(super) fn sort_entries(ctx: &Context) -> Vec<MenuEntry> {
     });
     let mut entries: Vec<MenuEntry> = sortable
         .into_iter()
-        .map(|column| {
-            let weak = ctx.downgrade();
-            MenuEntry::Checkbox {
-                label: i18n::text_untracked(column.label_id()),
-                shortcut: None,
-                checked: current_sort.key == column,
-                disabled: false,
-                on_toggle: UnsyncCallback::new(move |_| {
-                    if let Some(ctx) = weak.upgrade() {
-                        ctx.services().owner.with(|| set_sort_key(&ctx, column));
-                    }
-                }),
-            }
+        .map(|column| MenuEntry::Checkbox {
+            label: i18n::text_untracked(column.label_id()),
+            shortcut: None,
+            checked: current_sort.key == column,
+            disabled: false,
+            on_toggle: owner_toggle(ctx, move |c| set_sort_key(c, column)),
         })
         .collect();
 
     entries.push(MenuEntry::Separator);
-    let weak = ctx.downgrade();
     entries.push(MenuEntry::Checkbox {
         label: i18n::text_untracked("sort-descending"),
         shortcut: None,
         checked: current_sort.direction == Direction::Descending,
         disabled: false,
-        on_toggle: UnsyncCallback::new(move |_| {
-            if let Some(ctx) = weak.upgrade() {
-                ctx.services().owner.with(|| toggle_sort_direction(&ctx));
-            }
-        }),
+        on_toggle: owner_toggle(ctx, toggle_sort_direction),
     });
     entries
 }

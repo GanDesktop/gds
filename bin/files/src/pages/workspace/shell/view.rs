@@ -6,13 +6,9 @@ mod prompts;
 #[cfg(test)]
 pub(in crate::pages::workspace) mod tests;
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
-use gds::app::Gds;
-use gds::appearance::motion::{WORKSPACE_DURATION_MS, ease_out_cubic, use_transition};
+use gds::appearance::motion::{WORKSPACE_DURATION_MS, use_transition};
 use gds::i18n;
 use gds::ui::button::{
     ButtonProps as GdsButtonProps, ButtonSize, ButtonVariant as GdsButtonVariant, IconButtonProps,
@@ -28,12 +24,11 @@ use gds::ui::page::{
     PageTableAreaProps, PageTitleProps,
 };
 use gds::ui::window::{HeightTier, WindowControlsProps};
-use gds::ui::{EmptyStateProps, IconName, SpinnerProps};
+use gds::ui::{BannerTone, EmptyStateProps, IconName, InlineBannerProps, SpinnerProps};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, enter_non_reactive_zone, on_cleanup_local};
-use zgui::view::time::{FrameHandle, Timers};
 use zgui::view::{Scoped, current_host, events, install_stylesheet};
-use zgui::vocab::{Role, Timestamp};
+use zgui::vocab::Role;
 use zgui::{include_css, view};
 use zgui_ui::{ButtonProps, ButtonVariant};
 
@@ -79,95 +74,22 @@ fn install_workspace_stylesheets() {
 /// Animates content opacity `0.88 -> 1.0` over `160ms` (`motion.md`) when switching tabs, while
 /// keeping initial mount and reduced-motion switches at `1.0`.
 fn use_tab_enter_opacity(active_tab_id: Signal<u64, LocalStorage>) -> Signal<f32, LocalStorage> {
-    #[derive(Default)]
-    struct TabFadeState {
-        started_at: Cell<Option<Timestamp>>,
-        frame_handle: RefCell<Option<FrameHandle>>,
-    }
-
-    impl TabFadeState {
-        fn reset(&self) {
-            self.started_at.set(None);
-            let old = self.frame_handle.borrow_mut().take();
-            drop(old);
-        }
-
-        fn step(&self, at: Timestamp) -> (f32, bool) {
-            let start = self.started_at.get().unwrap_or_else(|| {
-                self.started_at.set(Some(at));
-                at
-            });
-            let elapsed = (at - start).as_secs_f32();
-            let duration = (WORKSPACE_DURATION_MS as f32) / 1000.0;
-            let progress = (elapsed / duration).clamp(0.0, 1.0);
-            if progress >= 1.0 {
-                self.reset();
-                (1.0, true)
-            } else {
-                let eased = ease_out_cubic(progress);
-                let current = TAB_ENTER_INITIAL_OPACITY + (1.0 - TAB_ENTER_INITIAL_OPACITY) * eased;
-                (current, false)
-            }
-        }
-
-        fn schedule_frame(self: &Rc<Self>, timers: &Timers, opacity: RwSignal<f32, LocalStorage>) {
-            let timers_next = timers.clone();
-            let state_next = Rc::clone(self);
-            let handle = timers.request_frame(move |at| {
-                let reduced = Gds::try_current()
-                    .is_some_and(|gds| gds.appearance().motion().reduced_untracked());
-                if reduced {
-                    state_next.reset();
-                    opacity.set(1.0);
-                    return;
-                }
-                let (value, done) = state_next.step(at);
-                opacity.set(value);
-                if !done {
-                    state_next.schedule_frame(&timers_next, opacity);
-                }
-            });
-            let previous = self.frame_handle.borrow_mut().replace(handle);
-            drop(previous);
-        }
-
-        fn restart(self: &Rc<Self>, timers: Option<&Timers>, opacity: RwSignal<f32, LocalStorage>) {
-            let reduced =
-                Gds::try_current().is_some_and(|gds| gds.appearance().motion().reduced_untracked());
-            self.reset();
-            if reduced {
-                opacity.set(1.0);
-            } else if let Some(timers) = timers {
-                opacity.set(TAB_ENTER_INITIAL_OPACITY);
-                self.schedule_frame(timers, opacity);
-            } else {
-                opacity.set(1.0);
-            }
-        }
-    }
-
-    let opacity = RwSignal::new_local(1.0_f32);
-    let timers = zgui::reactive::is_ui_thread()
-        .then(Timers::current)
-        .flatten();
-    let state = Rc::new(TabFadeState::default());
-
-    let watch_state = Rc::clone(&state);
+    let phase = RwSignal::new_local(false);
     let tab_fx = RenderEffect::new(move |prev_tab: Option<u64>| {
         let current = active_tab_id.get();
-        if prev_tab.is_none_or(|prev| prev == current) {
-            return current;
+        if prev_tab.is_some_and(|prev| prev != current) {
+            phase.update(|flip| *flip = !*flip);
         }
-        watch_state.restart(timers.as_ref(), opacity);
         current
     });
+    on_cleanup_local(move || drop(tab_fx));
 
-    on_cleanup_local(move || {
-        drop(tab_fx);
-        state.reset();
-    });
-
-    opacity.into()
+    let target = Signal::derive_local(move || if phase.get() { 1.0_f32 } else { 0.0_f32 });
+    let animated = use_transition(target, WORKSPACE_DURATION_MS);
+    Signal::derive_local(move || {
+        let remaining = (target.get() - animated.get()).abs().clamp(0.0, 1.0);
+        1.0 - (1.0 - TAB_ENTER_INITIAL_OPACITY) * remaining
+    })
 }
 
 #[derive(Clone, PartialEq)]
@@ -925,16 +847,25 @@ impl WorkspaceView<'_> {
         Collections::install_surfaces_stylesheet();
         let message = self.loading_label(location);
         let cancel = self.0.clone();
+        let actions = AnyView::new(view! {
+            Button(
+                variant = ButtonVariant::Outline,
+                on:click = move |_| Navigator(&cancel).cancel_location_load(),
+            ) {{i18n::text("operation-cancel")}}
+        });
         AnyView::new(view! {
-            PageNotice(class = "gds-files-collection-notice") {
-                row(class = "gds-files-collection-notice__lead") {
-                    Spinner(label = message.clone())
-                    text(class = "gds-files-collection-notice__text") {{message}}
+            PageNotice {
+                InlineBanner(
+                    tone = BannerTone::Info,
+                    compact = true,
+                    actions = actions,
+                    class = "gds-files-collection-notice gds-files-notice--loading",
+                ) {
+                    row(class = "gds-files-collection-notice__lead") {
+                        Spinner(label = message.clone())
+                        text(class = "gds-inline-banner__summary gds-files-collection-notice__text") {{message}}
+                    }
                 }
-                Button(
-                    variant = ButtonVariant::Outline,
-                    on:click = move |_| Navigator(&cancel).cancel_location_load(),
-                ) {{i18n::text("operation-cancel")}}
             }
         })
     }

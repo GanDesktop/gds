@@ -354,24 +354,7 @@ fn fluent_mime_fallback_key(mime: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn format_size(bytes: u64) -> String {
-    const KIB: f64 = 1024.;
-    const MIB: f64 = KIB * 1024.;
-    const GIB: f64 = MIB * 1024.;
-    const TIB: f64 = GIB * 1024.;
-    let bytes = bytes as f64;
-    if bytes >= TIB {
-        format!("{:.1} TiB", bytes / TIB)
-    } else if bytes >= GIB {
-        format!("{:.1} GiB", bytes / GIB)
-    } else if bytes >= MIB {
-        format!("{:.1} MiB", bytes / MIB)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes / KIB)
-    } else {
-        format!("{bytes:.0} B")
-    }
-}
+pub(crate) use gds::format_byte_size as format_size;
 
 #[cfg(test)]
 mod tests;

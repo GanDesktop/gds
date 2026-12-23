@@ -17,6 +17,7 @@ use crate::features::file_operations::{
 };
 
 use super::editor::{StepOutcome, TabPhase};
+use super::tab::{TabPhaseSignal, phase_feedback_view};
 use crate::pages::workspace::{
     operations::Lifecycle,
     state::context::{Context, WeakContext},
@@ -52,7 +53,7 @@ struct PermissionEditorInner {
     mode: RwSignal<u32, LocalStorage>,
     original_mode: RefCell<u32>,
     recursive: RwSignal<bool, LocalStorage>,
-    phase: RwSignal<TabPhase, LocalStorage>,
+    phase: TabPhaseSignal,
 }
 
 #[derive(Clone)]
@@ -80,7 +81,7 @@ impl PermissionEditor {
                 mode: RwSignal::new_local(initial_mode),
                 original_mode: RefCell::new(initial_mode),
                 recursive: RwSignal::new_local(false),
-                phase: RwSignal::new_local(initial_phase),
+                phase: TabPhaseSignal::new(initial_phase),
             }))
         });
 
@@ -99,7 +100,7 @@ impl PermissionEditor {
                 mode: RwSignal::new_local(0o644),
                 original_mode: RefCell::new(0o644),
                 recursive: RwSignal::new_local(false),
-                phase: RwSignal::new_local(TabPhase::Loading),
+                phase: TabPhaseSignal::new(TabPhase::Loading),
             }))
         });
         editor.load(ctx);
@@ -140,40 +141,18 @@ impl PermissionEditor {
                         let _ = target.0.directory.try_set(is_dir);
                         let _ = target.0.mode.try_set(mode);
                         *target.0.original_mode.borrow_mut() = mode;
-                        let _ = target.0.phase.try_set(TabPhase::Ready { error: None });
+                        target.0.phase.set_ready();
                     }
                     Err(message) => {
-                        let _ = target.0.phase.try_set(TabPhase::Unavailable(message));
+                        target.0.phase.set_unavailable(message);
                     }
                 }
             },
         );
     }
 
-    pub(super) fn is_loading(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_loading).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_saving).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_saving)
-            .unwrap_or(false)
-    }
-
-    pub(super) fn can_save(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_ready).unwrap_or(false)
-    }
-
-    fn can_save_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_ready)
-            .unwrap_or(false)
+    pub(super) fn phase(&self) -> TabPhaseSignal {
+        self.0.phase
     }
 
     pub(super) fn has_changes_untracked(&self) -> bool {
@@ -184,7 +163,7 @@ impl PermissionEditor {
             .is_some_and(|mode| (mode & 0o777) != (*self.0.original_mode.borrow() & 0o777));
         let recursive_checked = self.0.directory.try_get_untracked().unwrap_or(false)
             && self.0.recursive.try_get_untracked().unwrap_or(false);
-        self.can_save_untracked() && (mode_changed || recursive_checked)
+        self.0.phase.is_ready_untracked() && (mode_changed || recursive_checked)
     }
 
     pub(super) fn save_result(
@@ -192,7 +171,7 @@ impl PermissionEditor {
         expected_identity: Option<FileIdentity>,
         on_done: impl FnOnce(StepOutcome) + 'static,
     ) {
-        if !self.can_save_untracked() {
+        if !self.0.phase.is_ready_untracked() {
             on_done(StepOutcome::Unchanged);
             return;
         }
@@ -213,14 +192,14 @@ impl PermissionEditor {
             && self.0.recursive.try_get_untracked().unwrap_or(false);
         let weak = Rc::downgrade(&self.0);
 
-        let _ = self.0.phase.try_set(TabPhase::Saving);
+        self.0.phase.set_saving();
 
         let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(StepOutcome)>));
         if recursive {
             let Some(lease) =
                 Lifecycle(&ctx).acquire_operation(&i18n::text_untracked("permissions-saving"))
             else {
-                let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
+                self.0.phase.set_ready();
                 if let Some(cb) = done.borrow_mut().take() {
                     cb(StepOutcome::Failed { committed: false });
                 }
@@ -253,7 +232,7 @@ impl PermissionEditor {
                             if failures.is_empty() {
                                 *target.0.original_mode.borrow_mut() = access;
                                 let _ = target.0.recursive.try_set(false);
-                                let _ = target.0.phase.try_set(TabPhase::Ready { error: None });
+                                target.0.phase.set_ready();
                                 if let Some(cb) = done.borrow_mut().take() {
                                     cb(StepOutcome::Saved);
                                 }
@@ -269,8 +248,7 @@ impl PermissionEditor {
                                 let msg =
                                     gds::t_untracked!("permissions-partial", succeeded, failed);
                                 ctx.report_notice(msg.clone());
-                                let _ =
-                                    target.0.phase.try_set(TabPhase::Ready { error: Some(msg) });
+                                target.0.phase.set_error(Some(msg));
                                 if let Some(cb) = done.borrow_mut().take() {
                                     cb(StepOutcome::Failed {
                                         committed: succeeded > 0,
@@ -296,7 +274,7 @@ impl PermissionEditor {
                             // Preserve the `recursive` draft so the user can retry or inspect.
                             let msg = format_cancelled_message(succeeded, failures.len());
                             ctx.report_notice(msg.clone());
-                            let _ = target.0.phase.try_set(TabPhase::Ready { error: Some(msg) });
+                            target.0.phase.set_error(Some(msg));
                             if let Some(cb) = done.borrow_mut().take() {
                                 cb(StepOutcome::Cancelled {
                                     committed: succeeded > 0,
@@ -304,7 +282,7 @@ impl PermissionEditor {
                             }
                         }
                         Err(err) => {
-                            let _ = target.0.phase.try_set(TabPhase::Ready { error: Some(err) });
+                            target.0.phase.set_error(Some(err));
                             if let Some(cb) = done.borrow_mut().take() {
                                 cb(StepOutcome::Failed { committed: false });
                             }
@@ -333,13 +311,13 @@ impl PermissionEditor {
                     match result {
                         Ok(()) => {
                             *target.0.original_mode.borrow_mut() = access;
-                            let _ = target.0.phase.try_set(TabPhase::Ready { error: None });
+                            target.0.phase.set_ready();
                             if let Some(cb) = done.borrow_mut().take() {
                                 cb(StepOutcome::Saved);
                             }
                         }
                         Err(err) => {
-                            let _ = target.0.phase.try_set(TabPhase::Ready { error: Some(err) });
+                            target.0.phase.set_error(Some(err));
                             if let Some(cb) = done.borrow_mut().take() {
                                 cb(StepOutcome::Failed { committed: false });
                             }
@@ -352,9 +330,7 @@ impl PermissionEditor {
 
     fn bit_checkbox(&self, label_key: &'static str, mask: u32) -> AnyView {
         let mode_sig = self.0.mode;
-        let phase_sig = self.0.phase;
-        let disabled =
-            Signal::derive_local(move || !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false));
+        let disabled = self.0.phase.not_ready_signal();
         let checked = bool_binding(
             Signal::derive_local(move || (mode_sig.try_get().unwrap_or(0) & mask) != 0),
             move |next: bool| {
@@ -399,7 +375,7 @@ impl PermissionEditor {
 
     pub(super) fn fields(&self) -> AnyView {
         install_permissions_stylesheet();
-        let phase_sig = self.0.phase;
+        let phase = self.0.phase;
         let rec_sig = self.0.recursive;
         let dir_sig = self.0.directory;
 
@@ -409,9 +385,7 @@ impl PermissionEditor {
 
         let recursive_view = move || {
             dir_sig.try_get().unwrap_or(false).then(|| {
-                let disabled = Signal::derive_local(move || {
-                    !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
-                });
+                let disabled = phase.not_ready_signal();
                 let checked = bool_binding(
                     Signal::derive_local(move || rec_sig.try_get().unwrap_or(false)),
                     move |next: bool| {
@@ -447,20 +421,14 @@ impl PermissionEditor {
                     {other_group}
                 }
                 {recursive_view}
-                {move || match phase_sig.try_get() {
-                    Some(TabPhase::Loading) => Some(AnyView::new(view! {
-                        text(class = "gds-files-permissions-note") {{i18n::text("permissions-loading")}}
-                    })),
-                    Some(TabPhase::Saving) => Some(AnyView::new(view! {
-                        text(class = "gds-files-permissions-note") {{i18n::text("permissions-saving")}}
-                    })),
-                    Some(TabPhase::Unavailable(err)) | Some(TabPhase::Ready { error: Some(err) }) => {
-                        Some(AnyView::new(view! {
-                            text(class = "gds-files-permissions-error") {{err}}
-                        }))
-                    }
-                    Some(TabPhase::Ready { error: None }) | None => None,
-                }}
+                {phase_feedback_view(
+                    phase,
+                    "gds-files-permissions-error",
+                    "gds-files-permissions-note",
+                    Some("permissions-loading"),
+                    Some("permissions-saving"),
+                    None,
+                )}
             }
         })
     }

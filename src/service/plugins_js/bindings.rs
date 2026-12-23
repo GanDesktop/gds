@@ -1174,14 +1174,10 @@ fn parse_terminal_request<'js>(
         .unwrap_or_else(|| first.clone());
     let cwd = resolve_opt_cwd(opts, fallback_cwd)?;
     let env = extract_env_pairs(opts)?;
-    let close_on_exit = match opts
+    let close_on_exit = opts
         .and_then(|o| o.get::<_, Option<String>>("closeOnExit").ok().flatten())
-        .as_deref()
-    {
-        Some("on_success") => CloseOnExit::OnSuccess,
-        Some("always") => CloseOnExit::Always,
-        _ => CloseOnExit::Never,
-    };
+        .and_then(|raw| serde_json::from_value::<CloseOnExit>(JsonValue::String(raw)).ok())
+        .unwrap_or_default();
     Ok(TerminalRequest {
         title,
         argv: argv.into_iter().map(OsString::from).collect(),
@@ -1757,21 +1753,24 @@ fn build_log_object<'js>(ctx: &Ctx<'js>, plugin_id: Arc<str>) -> JsResult<Object
         ("error", tracing::Level::ERROR),
     ] {
         let plugin = Arc::clone(&plugin_id);
-        let func = Function::new(ctx.clone(), move |Rest(args): Rest<Value<'js>>| {
-            let line = format_log_args(&args);
-            match level {
-                tracing::Level::DEBUG => tracing::debug!(plugin = %plugin, "{line}"),
-                tracing::Level::INFO => tracing::info!(plugin = %plugin, "{line}"),
-                tracing::Level::WARN => tracing::warn!(plugin = %plugin, "{line}"),
-                _ => tracing::error!(plugin = %plugin, "{line}"),
-            }
-        })?;
+        let func = Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, Rest(args): Rest<Value<'js>>| {
+                let line = format_log_args(&ctx, &args);
+                match level {
+                    tracing::Level::DEBUG => tracing::debug!(plugin = %plugin, "{line}"),
+                    tracing::Level::INFO => tracing::info!(plugin = %plugin, "{line}"),
+                    tracing::Level::WARN => tracing::warn!(plugin = %plugin, "{line}"),
+                    _ => tracing::error!(plugin = %plugin, "{line}"),
+                }
+            },
+        )?;
         log.set(method, func)?;
     }
     Ok(log)
 }
 
-fn format_log_args<'js>(args: &[Value<'js>]) -> String {
+fn format_log_args<'js>(ctx: &Ctx<'js>, args: &[Value<'js>]) -> String {
     args.iter()
         .map(|val| {
             if let Some(s) = val.as_string()
@@ -1779,9 +1778,14 @@ fn format_log_args<'js>(args: &[Value<'js>]) -> String {
             {
                 return text;
             }
-            match js_to_json(val, 0) {
-                Ok(json) => json.to_string(),
-                Err(_) => format!("{val:?}"),
+            match ctx.json_stringify(val.clone()) {
+                Ok(Some(json)) => json.to_string().unwrap_or_else(|_| format!("{val:?}")),
+                Ok(None) if val.is_undefined() => "undefined".to_owned(),
+                Err(JsError::Exception) => {
+                    let _ = ctx.catch();
+                    format!("{val:?}")
+                }
+                Ok(None) | Err(_) => format!("{val:?}"),
             }
         })
         .collect::<Vec<_>>()

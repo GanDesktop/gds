@@ -5,11 +5,12 @@ use gds::ui::IconName;
 use gds::ui::button::IconButtonProps;
 use gds::ui::menu::{MenuEntry, MenuIcon};
 use zgui::prelude::*;
-use zgui::reactive::{UnsyncCallback, enter_non_reactive_zone};
+use zgui::reactive::enter_non_reactive_zone;
 use zgui::view;
 
 use super::super::inspection::Inspection;
 use super::actions::{change_volume, place_location, toggle_show_hidden};
+use super::builder::{MenuItemBuilder, localized_item, owner_toggle};
 use super::columns::{column_menu, sort_entries};
 use super::surface::page_menu;
 use crate::{
@@ -85,20 +86,7 @@ fn page_menu_item(
     disabled: bool,
     action: fn(&Context),
 ) -> MenuEntry {
-    let weak = ctx.downgrade();
-    MenuEntry::Item {
-        label: i18n::text_untracked(label_id),
-        icon: Some(MenuIcon::from(icon)),
-        tooltip: None,
-        shortcut: Some(command.shortcut()),
-        disabled,
-        destructive: false,
-        on_select: UnsyncCallback::new(move |()| {
-            if let Some(ctx) = weak.upgrade() {
-                ctx.services().owner.with(|| action(&ctx));
-            }
-        }),
-    }
+    localized_item(ctx, label_id, Some(icon), Some(command), disabled, action)
 }
 
 fn special_actions(ctx: &Context) -> Option<Vec<Action>> {
@@ -413,20 +401,14 @@ fn action_entries(ctx: &Context, actions: impl IntoIterator<Item = Action>) -> V
     actions
         .into_iter()
         .map(|action| {
-            let weak = ctx.downgrade();
             let run = action.run;
-            let on_select = UnsyncCallback::new(move |()| {
-                if let Some(ctx) = weak.upgrade() {
-                    ctx.services().owner.with(|| run(&ctx));
-                }
-            });
             if action.checked && action.command != Some(Command::Favorite) {
                 MenuEntry::Checkbox {
                     label: i18n::text(action.label),
                     shortcut: action.command.map(Command::shortcut),
                     checked: true,
                     disabled: !action.enabled,
-                    on_toggle: UnsyncCallback::new(move |_| on_select.run(())),
+                    on_toggle: owner_toggle(ctx, run),
                 }
             } else {
                 let icon = if action.checked && action.command == Some(Command::Favorite) {
@@ -434,15 +416,11 @@ fn action_entries(ctx: &Context, actions: impl IntoIterator<Item = Action>) -> V
                 } else {
                     action.icon
                 };
-                MenuEntry::Item {
-                    label: i18n::text(action.label),
-                    icon: Some(MenuIcon::from(icon)),
-                    tooltip: None,
-                    shortcut: action.command.map(Command::shortcut),
-                    disabled: !action.enabled,
-                    destructive: action.command == Some(Command::DeletePermanent),
-                    on_select,
-                }
+                MenuItemBuilder::new(i18n::text(action.label))
+                    .icon(icon)
+                    .command(action.command)
+                    .disabled(!action.enabled)
+                    .build(ctx, run)
             }
         })
         .collect()
@@ -557,18 +535,11 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
         (grid && !in_search) || !columns,
         |c| Rows(c).configure_columns(),
     ));
-    let toggle_hidden = {
-        let weak = ctx.downgrade();
-        move || {
-            if let Some(ctx) = weak.upgrade() {
-                ctx.services().owner.with(|| {
-                    let visible = ctx.services().preferences.snapshot().files.show_hidden;
-                    ctx.edit_preferences(|preferences| {
-                        preferences.files.show_hidden = !visible;
-                    });
-                });
-            }
-        }
+    let toggle_hidden = |c: &Context| {
+        let visible = c.services().preferences.snapshot().files.show_hidden;
+        c.edit_preferences(|preferences| {
+            preferences.files.show_hidden = !visible;
+        });
     };
     entries.push(if show_hidden {
         MenuEntry::Checkbox {
@@ -576,18 +547,17 @@ pub(super) fn page_entries(ctx: &Context) -> Vec<MenuEntry> {
             shortcut: Some(Command::Hidden.shortcut()),
             checked: true,
             disabled: false,
-            on_toggle: UnsyncCallback::new(move |_| toggle_hidden()),
+            on_toggle: owner_toggle(ctx, toggle_hidden),
         }
     } else {
-        MenuEntry::Item {
-            label: i18n::text_untracked(Command::Hidden.label_id()),
-            icon: Some(MenuIcon::from(IconName::Eye)),
-            tooltip: None,
-            shortcut: Some(Command::Hidden.shortcut()),
-            disabled: false,
-            destructive: false,
-            on_select: UnsyncCallback::new(move |()| toggle_hidden()),
-        }
+        page_menu_item(
+            ctx,
+            Command::Hidden.label_id(),
+            IconName::Eye,
+            Command::Hidden,
+            false,
+            toggle_hidden,
+        )
     });
     entries.push(page_menu_item(
         ctx,

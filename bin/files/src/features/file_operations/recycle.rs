@@ -33,6 +33,7 @@ pub fn watch_directories() -> Vec<PathBuf> {
     Vec::new()
 }
 
+use super::snapshot::Snapshot;
 use crate::entities::file::directory::EntryKind;
 use crate::features::file_operations::transfer;
 
@@ -72,7 +73,7 @@ pub struct Entry {
     #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     original_parent: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    snapshot: Snapshot,
+    snapshot: RecordSnapshot,
 }
 
 #[cfg(test)]
@@ -98,21 +99,9 @@ impl Entry {
             payload: PathBuf::new(),
             original_parent,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            snapshot: Snapshot {
-                info: Identity {
-                    device: 0,
-                    inode: 0,
-                    length: 0,
-                    modified: 0,
-                    modified_nanos: 0,
-                },
-                payload: Identity {
-                    device: 0,
-                    inode: 0,
-                    length: 0,
-                    modified: 0,
-                    modified_nanos: 0,
-                },
+            snapshot: RecordSnapshot {
+                info: Snapshot::zeroed(),
+                payload: Snapshot::zeroed(),
             },
         }
     }
@@ -127,7 +116,7 @@ pub enum Action {
 #[derive(Debug)]
 pub struct Outcome {
     pub entry: Entry,
-    pub restored: Option<super::snapshot::Snapshot>,
+    pub restored: Option<Snapshot>,
     pub result: Result<(), Error>,
 }
 
@@ -360,7 +349,7 @@ pub fn perform_cancellable(
 }
 
 struct Applied {
-    restored: Option<super::snapshot::Snapshot>,
+    restored: Option<Snapshot>,
     result: Result<(), Error>,
 }
 
@@ -567,13 +556,13 @@ impl Entry {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn verify(&self) -> Result<fs::Metadata, Error> {
         let info = Self::inspect(&self.info)?;
-        if Identity::of(&info) != self.snapshot.info {
+        if !Snapshot::from_metadata(&info).matches_content(&self.snapshot.info) {
             return Err(Error::Stale {
                 path: self.info.clone(),
             });
         }
         let payload = Self::inspect(&self.payload)?;
-        if Identity::of(&payload) != self.snapshot.payload {
+        if !Snapshot::from_metadata(&payload).matches_content(&self.snapshot.payload) {
             return Err(Error::Stale {
                 path: self.payload.clone(),
             });
@@ -599,12 +588,12 @@ impl Entry {
         if !info_metadata.file_type().is_file() {
             return Err(Error::InvalidRecord { path: paths.info });
         }
-        let info_identity = Identity::of(&info_metadata);
+        let info_snapshot = Snapshot::from_metadata(&info_metadata);
         let kind = EntryKind::from(payload_metadata.file_type());
         let size = if payload_metadata.is_file() {
             Some(payload_metadata.len())
         } else if kind == EntryKind::Directory {
-            sizes.lookup(&paths.root, &paths.stem, info_identity.modified)
+            sizes.lookup(&paths.root, &paths.stem, info_snapshot.modified_secs())
         } else {
             None
         };
@@ -618,9 +607,9 @@ impl Entry {
             size,
             items: None,
             kind,
-            snapshot: Snapshot {
-                info: info_identity,
-                payload: Identity::of(&payload_metadata),
+            snapshot: RecordSnapshot {
+                info: info_snapshot,
+                payload: Snapshot::from_metadata(&payload_metadata),
             },
             info: paths.info,
             payload: paths.payload,
@@ -712,33 +701,8 @@ impl RecordPaths {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-    length: u64,
-    modified: i64,
-    modified_nanos: i64,
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-impl Identity {
-    fn of(metadata: &fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            length: metadata.len(),
-            modified: metadata.mtime(),
-            modified_nanos: metadata.mtime_nsec(),
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[derive(Clone, Copy, Debug)]
-struct Snapshot {
-    info: Identity,
-    payload: Identity,
+struct RecordSnapshot {
+    info: Snapshot,
+    payload: Snapshot,
 }

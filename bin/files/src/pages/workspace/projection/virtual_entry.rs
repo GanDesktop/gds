@@ -84,20 +84,59 @@ pub(in crate::pages::workspace) fn matches_virtual_filter(
         && directory::str_contains_lowercased(entry.name, filter_lower)
 }
 
-fn virtual_type_sort_rank(
+fn apply_direction(direction: sorting::Direction, order: Ordering) -> Ordering {
+    match direction {
+        sorting::Direction::Ascending => order,
+        sorting::Direction::Descending => order.reverse(),
+    }
+}
+
+fn compare_optional<T: Ord>(
+    direction: sorting::Direction,
+    left: Option<&T>,
+    right: Option<&T>,
+) -> Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => apply_direction(direction, left.cmp(right)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn virtual_kind_rank(kind: VirtualEntryKind) -> u8 {
+    match kind {
+        VirtualEntryKind::Directory => 0,
+        VirtualEntryKind::File => 1,
+        VirtualEntryKind::SymbolicLink => 2,
+        VirtualEntryKind::Other => 3,
+    }
+}
+
+fn compare_virtual_type(
     generation: &MimeGeneration,
-    entry: VirtualEntryView<'_>,
-) -> (u8, Option<directory::ContentCategory>) {
-    match entry.kind {
-        VirtualEntryKind::Directory => (0, None),
-        VirtualEntryKind::File => (
-            1,
-            generation
-                .detect_from_name(OsStr::new(entry.name))
-                .map(|ct| ct.category),
-        ),
-        VirtualEntryKind::SymbolicLink => (2, None),
-        VirtualEntryKind::Other => (3, None),
+    direction: sorting::Direction,
+    left: VirtualEntryView<'_>,
+    right: VirtualEntryView<'_>,
+) -> Ordering {
+    let kinds = apply_direction(
+        direction,
+        virtual_kind_rank(left.kind).cmp(&virtual_kind_rank(right.kind)),
+    );
+    if kinds != Ordering::Equal {
+        return kinds;
+    }
+    match left.kind {
+        VirtualEntryKind::File => {
+            let left_cat = generation
+                .detect_from_name(OsStr::new(left.name))
+                .map(|ct| ct.category);
+            let right_cat = generation
+                .detect_from_name(OsStr::new(right.name))
+                .map(|ct| ct.category);
+            compare_optional(direction, left_cat.as_ref(), right_cat.as_ref())
+        }
+        _ => Ordering::Equal,
     }
 }
 
@@ -116,27 +155,21 @@ pub(in crate::pages::workspace) fn sort_virtual_entries<T>(
             return dirs_first;
         }
         let primary = match sort.key {
-            sorting::Key::Size => left.size.cmp(&right.size),
-            sorting::Key::Modified | sorting::Key::Accessed => left.modified.cmp(&right.modified),
+            sorting::Key::Name => apply_direction(sort.direction, left.name.cmp(right.name)),
+            sorting::Key::Size => {
+                compare_optional(sort.direction, left.size.as_ref(), right.size.as_ref())
+            }
+            sorting::Key::Modified | sorting::Key::Accessed => compare_optional(
+                sort.direction,
+                left.modified.as_ref(),
+                right.modified.as_ref(),
+            ),
             sorting::Key::Type | sorting::Key::DetailedType => {
-                virtual_type_sort_rank(generation, left)
-                    .cmp(&virtual_type_sort_rank(generation, right))
+                compare_virtual_type(generation, sort.direction, left, right)
             }
             _ => Ordering::Equal,
         };
-        let ordered = match sort.direction {
-            sorting::Direction::Ascending => primary,
-            sorting::Direction::Descending => primary.reverse(),
-        };
-        let tie = left.name.cmp(right.name);
-        if ordered == Ordering::Equal {
-            match sort.direction {
-                sorting::Direction::Ascending => tie,
-                sorting::Direction::Descending => tie.reverse(),
-            }
-        } else {
-            ordered.then(tie)
-        }
+        primary.then_with(|| left.name.cmp(right.name))
     });
 }
 

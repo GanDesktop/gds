@@ -2,27 +2,25 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gds::ui::IconName;
-use gds::ui::feedback::dialog::{
-    DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
-    handle_dialog_key_down,
-};
 use gds::ui::field::{InputFieldProps, PasswordFieldProps};
+use gds::ui::{IconName, ImeComposition, support::install_mount_focus};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
-use zgui::view::{EventCx, ListenerOptions, events, install_stylesheet};
-use zgui::vocab::{Key, NamedKey};
+use zgui::reactive::{RwSignal, Signal};
+use zgui::view::install_stylesheet;
 use zgui::{include_css, view};
 
-use crate::pages::workspace::{
-    panes::ImeComposition,
-    state::{
-        context::Context,
-        model::{PluginInputRequest, Prompt},
-        name_form::PromptDecisionSlot,
-    },
+use super::shared::{
+    dialog_input_attrs, handle_modal_root_key_down, register_submit_cancel_decision,
+};
+use crate::pages::workspace::state::{
+    context::Context,
+    model::{PluginInputRequest, Prompt},
+    name_form::PromptDecisionSlot,
 };
 use crate::shared::i18n;
+use gds::ui::feedback::dialog::{
+    DialogActionsProps, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
+};
 
 const PLUGIN_INPUT_SHEET: &str = "gds-files-plugin-input";
 const PLUGIN_INPUT_CSS: &str = include_css!("plugin_input.css");
@@ -69,18 +67,13 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
 
     if decision_slot.is_some() {
         let initial_text = snapshot.initial.clone();
-        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-            let mounted = input_node.get().is_some();
-            if mounted && mounted_before != Some(true) {
-                input_node.focus();
-                input_node.set_value(&initial_text);
-                if !initial_text.is_empty() {
-                    input_node.set_selection(0..initial_text.len());
-                }
+        install_mount_focus(input_node, move |node| {
+            node.focus();
+            node.set_value(&initial_text);
+            if !initial_text.is_empty() {
+                node.set_selection(0..initial_text.len());
             }
-            mounted
         });
-        on_cleanup_local(move || drop(focus_effect));
     }
 
     let confirm_label = Signal::stored_local(snapshot.confirm_label);
@@ -92,7 +85,7 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
 
     let ctx_submit = ctx.clone();
     let submit_settled = Rc::clone(&settled);
-    let submit_action = Rc::new(move || {
+    let submit_action: Rc<dyn Fn()> = Rc::new(move || {
         if submit_settled.get()
             || !ctx_submit
                 .prompts()
@@ -112,7 +105,7 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
 
     let ctx_cancel = ctx.clone();
     let cancel_settled = settled;
-    let cancel_action = Rc::new(move || {
+    let cancel_action: Rc<dyn Fn()> = Rc::new(move || {
         if cancel_settled.get()
             || !ctx_cancel
                 .prompts()
@@ -124,107 +117,44 @@ pub(in crate::pages::workspace) fn render_plugin_input_dialog(
         ctx_cancel.cancel_prompt();
     });
 
-    let decision_submit = Rc::clone(&submit_action);
-    let decision_cancel = Rc::clone(&cancel_action);
-    let decision_ime = ime.clone();
-    let decision_cb = UnsyncCallback::new(move |decision: DialogDecision| {
-        if decision_ime.is_active() {
-            return;
-        }
-        match decision {
-            DialogDecision::Confirm => decision_submit(),
-            DialogDecision::Cancel | DialogDecision::Dismiss => decision_cancel(),
-        }
-    });
-
-    if let Some(slot) = decision_slot {
-        slot.register(false, Some(ime.flag()), decision_cb);
-    }
-
-    let key_submit = submit_action;
-    let key_cancel = Rc::clone(&cancel_action);
-    let key_ime = ime.clone();
-    let input_attrs = ime.attrs().listener(
-        events::KEY_DOWN,
-        ListenerOptions::DEFAULT,
-        move |event: &mut EventCx<'_, events::KeyDown>| {
-            if key_ime.is_active() {
-                return;
-            }
-            if event.key == Key::Named(NamedKey::Enter)
-                && !event.modifiers.control()
-                && !event.modifiers.alt()
-                && !event.modifiers.meta()
-            {
-                event.prevent_default();
-                event.stop_propagation();
-                key_submit();
-            } else if event.key == Key::Named(NamedKey::Escape) {
-                event.prevent_default();
-                event.stop_propagation();
-                key_cancel();
-            } else {
-                handle_dialog_key_down(false, decision_cb, event);
-            }
-        },
+    let decision_cb = register_submit_cancel_decision(
+        &ime,
+        decision_slot,
+        Rc::clone(&submit_action),
+        Rc::clone(&cancel_action),
     );
+    let input_attrs =
+        dialog_input_attrs(&ime, submit_action, Rc::clone(&cancel_action), decision_cb);
     let dialog_cancel = cancel_action;
     let dialog_ime = ime;
+    let placeholder_sig = placeholder.map(Signal::stored_local);
 
     let field_view = if password {
-        match placeholder {
-            Some(ph) => AnyView::new(view! {
-                PasswordField(
-                    value = value,
-                    placeholder = ph,
-                    leading_icon = None,
-                    node_ref = input_node,
-                    input_attrs = input_attrs,
-                )
-            }),
-            None => AnyView::new(view! {
-                PasswordField(
-                    value = value,
-                    leading_icon = None,
-                    node_ref = input_node,
-                    input_attrs = input_attrs,
-                )
-            }),
-        }
+        AnyView::new(view! {
+            PasswordField(
+                value = value,
+                placeholder = placeholder_sig,
+                leading_icon = None,
+                node_ref = input_node,
+                input_attrs = input_attrs,
+            )
+        })
     } else {
-        match placeholder {
-            Some(ph) => AnyView::new(view! {
-                InputField(
-                    value = value,
-                    placeholder = ph,
-                    node_ref = input_node,
-                    input_attrs = input_attrs,
-                )
-            }),
-            None => AnyView::new(view! {
-                InputField(
-                    value = value,
-                    node_ref = input_node,
-                    input_attrs = input_attrs,
-                )
-            }),
-        }
+        AnyView::new(view! {
+            InputField(
+                value = value,
+                placeholder = placeholder_sig,
+                node_ref = input_node,
+                input_attrs = input_attrs,
+            )
+        })
     };
 
     AnyView::new(view! {
         column(
             class = "gds-files-plugin-input",
             on:key_down = move |event| {
-                if dialog_ime.is_active() {
-                    return;
-                }
-                if event.key == Key::Named(NamedKey::Escape) {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    dialog_cancel();
-                    return;
-                }
-                handle_dialog_key_down(false, decision_cb, event);
+                handle_modal_root_key_down(&dialog_ime, dialog_cancel.as_ref(), decision_cb, event);
             },
         ) {
             DialogHeader {

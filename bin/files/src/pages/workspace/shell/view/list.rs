@@ -22,7 +22,10 @@ use zgui_ui::VirtualListProps;
 use zgui_ui_primitives::Binding;
 
 use super::super::{
-    collections::{COLLECTION_MAX_COLUMNS, Collections, collection_column_class},
+    collections::{
+        COLLECTION_MAX_COLUMNS, Collections, HeaderSortState, collection_column_class,
+        column_header_content,
+    },
     keyboard::Keyboard,
 };
 use crate::{
@@ -279,38 +282,21 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
         });
     }
 
-    let sort_indicator = sortable.then(|| {
-        AnyView::new(view! {
-            box(
-                class = "gds-files-header-sort",
-                attr:data-active = active.then(|| "true".to_owned()),
-                a11y:hidden = true
-            ) {
-                {if active {
-                    let icon = if ascending {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    };
-                    AnyView::new(view! {
-                        Icon(name = icon, size = 12.0)
-                    })
-                } else {
-                    AnyView::new(view! {
-                        column(style:align-items = "center", style:justify-content = "center") {
-                            Icon(name = IconName::ChevronUp, size = 8.0) {}
-                            Icon(name = IconName::ChevronDown, size = 8.0) {}
-                        }
-                    })
-                }}
-            }
-        })
-    });
-
     let label_text = i18n::text(column.label_id());
-    let label_node = AnyView::new(view! {
-        text(class = "gds-files-header-label") {{label_text.clone()}}
-    });
+    let sort_state = if !sortable {
+        HeaderSortState::Unsortable
+    } else if active {
+        HeaderSortState::Active { ascending }
+    } else {
+        HeaderSortState::Inactive
+    };
+    let content = column_header_content(
+        label_text.clone(),
+        "gds-files-header-label",
+        "gds-files-header-sort",
+        sort_state,
+        align_end,
+    );
 
     AnyView::new(view! {
         row(
@@ -333,17 +319,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
                     }
                 }
             ) {
-                {if align_end {
-                    AnyView::new(view! {
-                        {sort_indicator}
-                        {label_node}
-                    })
-                } else {
-                    AnyView::new(view! {
-                        {label_node}
-                        {sort_indicator}
-                    })
-                }}
+                {content}
             }
             box(
                 node_ref = resize_ref,

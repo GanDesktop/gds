@@ -336,7 +336,7 @@ impl ItemEditor {
     }
 
     pub(super) fn is_saving(&self) -> bool {
-        if self.0.saving.try_get().unwrap_or(false) || self.0.basic.is_saving() {
+        if self.0.saving.try_get().unwrap_or(false) || self.0.basic.phase().is_saving() {
             return true;
         }
         if self.0.tags.as_ref().is_some_and(TagEditor::is_saving) {
@@ -347,7 +347,7 @@ impl ItemEditor {
             .0
             .permissions
             .as_ref()
-            .is_some_and(PermissionEditor::is_saving)
+            .is_some_and(|perms| perms.phase().is_saving())
         {
             return true;
         }
@@ -356,7 +356,7 @@ impl ItemEditor {
             .0
             .comment
             .as_ref()
-            .is_some_and(CommentEditor::is_saving)
+            .is_some_and(|comment| comment.phase().is_saving())
         {
             return true;
         }
@@ -364,7 +364,8 @@ impl ItemEditor {
     }
 
     pub(super) fn is_saving_untracked(&self) -> bool {
-        if self.0.saving.try_get_untracked().unwrap_or(false) || self.0.basic.is_saving_untracked()
+        if self.0.saving.try_get_untracked().unwrap_or(false)
+            || self.0.basic.phase().is_saving_untracked()
         {
             return true;
         }
@@ -381,7 +382,7 @@ impl ItemEditor {
             .0
             .permissions
             .as_ref()
-            .is_some_and(PermissionEditor::is_saving_untracked)
+            .is_some_and(|perms| perms.phase().is_saving_untracked())
         {
             return true;
         }
@@ -390,7 +391,7 @@ impl ItemEditor {
             .0
             .comment
             .as_ref()
-            .is_some_and(CommentEditor::is_saving_untracked)
+            .is_some_and(|comment| comment.phase().is_saving_untracked())
         {
             return true;
         }
@@ -402,27 +403,27 @@ impl ItemEditor {
             return false;
         }
         let active_loading = match self.0.active_tab.try_get() {
-            Some(EditTab::Basic) => self.0.basic.is_loading(),
+            Some(EditTab::Basic) => self.0.basic.phase().is_loading(),
             Some(EditTab::Tags) => self.0.tags.as_ref().is_some_and(TagEditor::is_loading),
             #[cfg(unix)]
             Some(EditTab::Permissions) => self
                 .0
                 .permissions
                 .as_ref()
-                .is_some_and(PermissionEditor::is_loading),
+                .is_some_and(|perms| perms.phase().is_loading()),
             #[cfg(target_os = "linux")]
             Some(EditTab::Comment) => self
                 .0
                 .comment
                 .as_ref()
-                .is_some_and(CommentEditor::is_loading),
+                .is_some_and(|comment| comment.phase().is_loading()),
             None => false,
         };
         if active_loading {
             return false;
         }
 
-        self.0.basic.available()
+        self.0.basic.phase().is_ready()
             || self.0.tags.as_ref().is_some_and(TagEditor::available)
             || {
                 #[cfg(unix)]
@@ -430,7 +431,7 @@ impl ItemEditor {
                     self.0
                         .permissions
                         .as_ref()
-                        .is_some_and(PermissionEditor::can_save)
+                        .is_some_and(|perms| perms.phase().is_ready())
                 }
                 #[cfg(not(unix))]
                 {
@@ -443,7 +444,7 @@ impl ItemEditor {
                     self.0
                         .comment
                         .as_ref()
-                        .is_some_and(CommentEditor::available)
+                        .is_some_and(|comment| comment.phase().is_ready())
                 }
                 #[cfg(not(target_os = "linux"))]
                 {

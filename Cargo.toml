@@ -137,13 +137,16 @@ calendar = [
     "dep:rustls-native-certs", "dep:webpki-roots", "dep:icu_calendar",
     "ashpd/file_chooser", "ashpd/background", "ashpd/network_monitor",
 ]
-calendar-e2e = [
-    "calendar",
+e2e = [
+    "ui",
+    "dep:anyhow",
     "dep:image",
+    "dep:zgui",
     "dep:zgui-platform-headless",
     "dep:zgui-render-wgpu",
     "dep:zgui-render-vector-vello",
 ]
+calendar-e2e = ["calendar", "e2e"]
 mail = [
     "dep:blitz-html", "dep:blitz-dom", "dep:blitz-paint", "dep:blitz-traits", "dep:anyrender", "dep:anyrender_vello_cpu",
     "dep:oo7",
@@ -154,7 +157,7 @@ mail = [
     "dep:clap", "dep:base64", "dep:image", "dep:url", "dep:tempfile", "dep:serde", "dep:serde_json",
 ]
 system-fonts = ["dep:scoped-tls"]
-app = ["task-manager", "dep:zgui", "dep:tracing"]
+app = ["task-manager", "dep:open", "dep:zgui", "dep:tracing"]
 task-manager = ["dep:tokio", "dep:tokio-util", "dep:thiserror", "dep:nix"]
 desktop-protocol = ["dep:serde"]
 file-uri = ["dep:url", "dep:percent-encoding", "dep:nix", "nix/hostname"]
@@ -178,13 +181,14 @@ logs = ["dep:log", "dep:tokio", "dep:tracing", "dep:tracing-subscriber", "dep:th
 terminal = [
     "task-manager",
     "dep:tokio", "dep:anyhow", "dep:portable-pty", "dep:alacritty_terminal",
-    "dep:thiserror", "dep:nix",
+    "dep:thiserror", "dep:nix", "dep:which",
 ]
 file-inspection = [
     "system-fonts", "dep:fontconfig-parser",
     "persistence", "task-manager",
     "dep:lofty", "dep:mp4-atom",
     "dep:tracing", "dep:directories", "dep:flate2", "dep:image", "dep:png", "dep:resvg",
+    "dep:shell-words",
     "dep:thiserror", "dep:tempfile", "dep:url", "dep:md-5", "dep:which",
 ]
 remote = [
@@ -232,6 +236,7 @@ archive = [
     "dep:tokio",
     "dep:tokio-util",
     "dep:tracing",
+    "dep:walkdir",
     "dep:zip",
     "dep:zstd",
 ]
@@ -269,18 +274,8 @@ portal = [
     "dep:serde_json", "dep:thiserror", "dep:url", "dep:zbus",
 ]
 gui-tests = ["files", "dep:zgui-platform-headless", "zbus?/p2p"]
-files-e2e = [
-    "files",
-    "dep:zgui-platform-headless",
-    "dep:zgui-render-wgpu",
-    "dep:zgui-render-vector-vello",
-]
-mail-e2e = [
-    "mail",
-    "dep:zgui-platform-headless",
-    "dep:zgui-render-wgpu",
-    "dep:zgui-render-vector-vello",
-]
+files-e2e = ["files", "e2e"]
+mail-e2e = ["mail", "e2e"]
 
 [dependencies]
 scoped-tls = { version = "1", optional = true }
@@ -318,6 +313,7 @@ walkdir = { version = "2.5", optional = true }
 
 # Data, text and time formats used by the service and UI code.
 base64 = { version = "0.22", optional = true }
+shell-words = { version = "1.1", optional = true }
 sha2 = { version = "0.10", optional = true }
 uuid = { version = "1", features = ["serde", "v4"], optional = true }
 strum = { version = "0.28", features = ["derive"], optional = true }

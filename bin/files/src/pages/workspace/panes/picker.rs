@@ -1,23 +1,23 @@
 //! Native chooser controls integrated into the 36px workspace footer.
 
 use gds::ui::button::{ButtonProps as GdsButtonProps, ButtonSize, ButtonVariant};
+use gds::ui::field::InputFieldProps;
 use gds::ui::forms::checkbox::bool_binding;
 use gds::ui::keytips::{HintPlacement, KeytipRegistry};
 use gds::ui::{CheckboxProps, IconName, SelectFieldProps, SelectOption, Shortcut};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, Signal, on_cleanup_local};
-use zgui::view::{EventCx, current_host, events, install_stylesheet};
+use zgui::reactive::Signal;
+use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 use super::super::{
     operations::{PickerOps, picker::save_stem_end},
     state::context::Context,
 };
-use super::ImeComposition;
 use crate::{features::pick_files::Session, shared::i18n};
+use gds::ui::{ime::ImeComposition, support::install_mount_focus};
 
 const PICKER_SHEET: &str = "gds-files-picker-footer";
 const PICKER_CSS: &str = include_css!("picker.css");
@@ -208,58 +208,39 @@ impl PickerView<'_> {
         let disabled_input =
             Signal::derive_local(move || !PickerOps(&avail_ctx).picker_actions_available());
 
-        let save_effect = RenderEffect::new(move |prev: Option<bool>| {
-            let mounted = save_input_node.get().is_some();
-            if mounted && prev != Some(true) {
-                save_input_node.focus();
-                let name = save_focus_ctx.inputs().save_name.get_untracked();
-                let stem_end = save_stem_end(&name);
-                save_input_node.set_value(&name);
-                save_input_node.set_selection(0..stem_end);
-            }
-            mounted
+        install_mount_focus(save_input_node, move |node| {
+            node.focus();
+            let name = save_focus_ctx.inputs().save_name.get_untracked();
+            let stem_end = save_stem_end(&name);
+            node.set_value(&name);
+            node.set_selection(0..stem_end);
         });
-        on_cleanup_local(move || drop(save_effect));
 
-        let ime_attrs = save_ime.attrs();
         let ctx_accept = self.0.clone();
         let ctx_cancel = self.0.clone();
-        let file_name_label = i18n::text("picker-file-name");
+        let input_attrs = save_ime.submit_cancel_attrs(
+            false,
+            move || {
+                let picker = PickerOps(&ctx_accept);
+                if picker.picker_candidates(false).is_some() {
+                    picker.accept_picker();
+                }
+            },
+            move || PickerOps(&ctx_cancel).cancel_picker(),
+        );
+        let file_name_label = Signal::derive_local(|| i18n::text("picker-file-name"));
 
         Some(AnyView::new(view! {
             box(class = "gds-files-picker-name-slot") {
-                Input(
+                InputField(
                     class = "gds-files-picker-name-input",
                     value = save_name,
                     disabled = disabled_input,
-                    placeholder = file_name_label.clone(),
+                    placeholder = file_name_label,
                     label = file_name_label,
                     node_ref = save_input_node,
-                    {..ime_attrs},
-                    on:key_down = move |event: &mut EventCx<'_, events::KeyDown>| {
-                        if save_ime.is_active() {
-                            return;
-                        }
-                        if event.key == Key::Named(NamedKey::Enter)
-                            && !event.modifiers.control()
-                            && !event.modifiers.alt()
-                            && !event.modifiers.meta()
-                        {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            let picker = PickerOps(&ctx_accept);
-                            if picker.picker_candidates(false).is_some() {
-                                picker.accept_picker();
-                            }
-                        } else if event.key == Key::Named(NamedKey::Escape)
-                            && event.modifiers.is_empty()
-                        {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            PickerOps(&ctx_cancel).cancel_picker();
-                        }
-                    },
-                )
+                    input_attrs = input_attrs,
+                ) {}
             }
         }))
     }

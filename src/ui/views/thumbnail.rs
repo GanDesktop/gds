@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, on_cleanup_local};
-use zgui::view::ChildrenFn;
 use zgui::{component, include_css, view};
 
 use super::file_inspection::{Cache, State, Subscription};
@@ -14,44 +13,6 @@ use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::i18n_text_or;
 
 const SHEET: &str = include_css!("thumbnail.css");
-
-/// Reusable view builder invoked whenever [`Thumbnail`] renders fallback artwork.
-#[derive(Clone)]
-pub struct ViewFn(ChildrenFn);
-
-impl ViewFn {
-    #[must_use]
-    pub fn new<V: IntoView + 'static>(build: impl Fn() -> V + 'static) -> Self {
-        Self(ChildrenFn::new(move || AnyView::new(build())))
-    }
-
-    #[must_use]
-    pub fn render(&self) -> AnyView {
-        self.0.view()
-    }
-}
-
-impl<F, V> From<F> for ViewFn
-where
-    F: Fn() -> V + 'static,
-    V: IntoView + 'static,
-{
-    fn from(build: F) -> Self {
-        Self::new(build)
-    }
-}
-
-impl From<ChildrenFn> for ViewFn {
-    fn from(children: ChildrenFn) -> Self {
-        Self(children)
-    }
-}
-
-impl From<ViewFn> for ChildrenFn {
-    fn from(view: ViewFn) -> Self {
-        view.0
-    }
-}
 
 fn fallback_icon(kind: Kind) -> IconName {
     match kind {
@@ -73,7 +34,7 @@ fn status_label(key: &'static str, fallback: &'static str) -> String {
 pub fn Thumbnail(
     cache: Cache,
     #[prop(into)] source: Signal<Source, LocalStorage>,
-    #[prop(into, optional)] fallback: Option<ViewFn>,
+    #[prop(optional)] fallback: Option<ChildrenFn>,
     #[prop(default = false)] show_status: bool,
     #[prop(into, optional)] class: Classes,
     #[prop(attrs)] attrs: Attrs,
@@ -115,7 +76,7 @@ pub fn Thumbnail(
                 }
 
                 let artwork = match (&fallback, &snap.thumbnail) {
-                    (Some(custom), _) => custom.render(),
+                    (Some(custom), _) => custom.view(),
                     (None, State::TooLarge) => {
                         AnyView::new(view! { Icon(name = IconName::ImageOff, size = 32.0) })
                     }

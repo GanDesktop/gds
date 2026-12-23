@@ -334,14 +334,10 @@ pub(crate) fn resolve_config_path(
     home: Option<&Path>,
     xdg_config_home: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(config_home) = xdg_config_home
-        .filter(|value| !value.is_empty())
-        .map(Path::new)
-        .filter(|path| path.is_absolute())
-    {
-        return Some(config_home.join(USER_DIRS_FILENAME));
-    }
-    home.map(|dir| dir.join(".config").join(USER_DIRS_FILENAME))
+    let fallback = home.map(|dir| dir.join(".config"));
+    gds::service::xdg::resolve_config_dirs_with_origin(xdg_config_home, None, fallback.as_deref())
+        .into_iter()
+        .find_map(|(dir, is_user)| is_user.then(|| dir.join(USER_DIRS_FILENAME)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

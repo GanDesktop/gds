@@ -375,6 +375,8 @@ fn mount_workspace(controller: CalendarController) -> AnyView {
         move |v: String| controller.search_query.set(v),
     );
 
+    let ime_attrs = gds::ui::ime::capture_ime_attrs(move |active| composing.set(active));
+
     AnyView::new(view! {
         box(
             class = "cal-shell",
@@ -387,14 +389,7 @@ fn mount_workspace(controller: CalendarController) -> AnyView {
                             node_ref = root_ref,
                             tabindex = Focus::Programmatic,
                             class = "cal-window",
-                            on:ime_preedit:capture = move |ev: &mut EventCx<'_, events::ImePreedit>| {
-                                if let zgui::vocab::ImeEvent::Preedit { text, .. } = &**ev {
-                                    composing.set(!text.is_empty());
-                                }
-                            },
-                            on:ime_commit:capture = move |_| composing.set(false),
-                            on:ime_end:capture = move |_| composing.set(false),
-                            on:focus_out = move |_| composing.set(false),
+                            {..ime_attrs},
                             on:key_down = move |ev| {
                                 keyboard::handle_key_down(
                                     controller,

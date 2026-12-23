@@ -14,6 +14,7 @@ use gds::{
             },
             tooltip::DetailsTooltipProps,
         },
+        field::InputFieldProps,
         sidebar::{SideBarSectionTitleProps, SidebarPresentation},
         terminal::TerminalViewProps,
     },
@@ -22,8 +23,7 @@ use zgui::prelude::*;
 use zgui::reactive::{Signal, UnsyncCallback, enter_non_reactive_zone};
 use zgui::view;
 use zgui::view::{EventCx, events};
-use zgui::vocab::{Key, Modifiers, NamedKey};
-use zgui_ui::InputProps;
+use zgui::vocab::{Key, Modifiers};
 use zgui_ui_primitives::Binding;
 
 use super::rail::render_session_rail;
@@ -398,11 +398,14 @@ fn render_rename_dialog(ctx: &Context, dock: &Dock) -> AnyView {
                         Some(state) => {
                             let draft = state.draft;
                             let input_ref = state.input_ref;
-                            let ime_attrs = dialog_ime.attrs();
-                            let ime_key = dialog_ime.clone();
                             let c_enter = dialog_ctx.clone();
                             let c_esc = dialog_ctx.clone();
                             let c_actions = dialog_ctx.clone();
+                            let input_attrs = dialog_ime.submit_cancel_attrs(
+                                true,
+                                move || TerminalDock(&c_enter).finish_terminal_rename(true),
+                                move || TerminalDock(&c_esc).finish_terminal_rename(false),
+                            );
                             AnyView::new(view! {
                                 column(class = "gds-files-terminal-rename-body") {
                                     DialogHeader {
@@ -413,30 +416,12 @@ fn render_rename_dialog(ctx: &Context, dock: &Dock) -> AnyView {
                                             }
                                         }
                                     }
-                                    Input(
+                                    InputField(
                                         node_ref = input_ref,
-                                        label = i18n::text("files-terminal-rename"),
+                                        label = Signal::derive_local(|| i18n::text("files-terminal-rename")),
                                         value = Binding::controlled(draft, move |next| draft.set(next)),
-                                        {..ime_attrs},
-                                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                            if ime_key.is_active() {
-                                                return;
-                                            }
-                                            if ev.key == Key::Named(NamedKey::Enter)
-                                                && ev.modifiers.is_empty()
-                                            {
-                                                TerminalDock(&c_enter).finish_terminal_rename(true);
-                                                ev.prevent_default();
-                                                ev.stop_propagation();
-                                            } else if ev.key == Key::Named(NamedKey::Escape)
-                                                && ev.modifiers.is_empty()
-                                            {
-                                                TerminalDock(&c_esc).finish_terminal_rename(false);
-                                                ev.prevent_default();
-                                                ev.stop_propagation();
-                                            }
-                                        },
-                                    )
+                                        input_attrs = input_attrs,
+                                    ) {}
                                     DialogFooter {
                                         DialogActions(
                                             primary_label = i18n::text("rename-confirm"),

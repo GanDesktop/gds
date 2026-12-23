@@ -2,14 +2,13 @@
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal, UnsyncCallback};
-use zgui::view::{AttrName, CustomPropertyName};
-use zgui::vocab::{Key, NamedKey, PointerButton};
+use zgui::view::ListenerOptions;
+use zgui::vocab::{Key, NamedKey};
 use zgui::{component, view};
-use zgui_ui::InputProps;
 use zgui_ui_primitives::{Binding, Controllable};
 
-use super::{install_field_stylesheets, quote_css_string};
-use crate::ui::badge::{TagProps, TagSize, TagTone};
+use super::chip_input::{ChipInputShellProps, ChipItem, handle_backspace_pop_chip};
+use super::install_field_stylesheets;
 
 /// Splits raw text on commas/semicolons, trims tokens, deduplicates case-insensitively, and enforces `max_tags`.
 pub fn append_tags_from_text(
@@ -77,116 +76,71 @@ pub fn TagsInputField(
         },
     );
 
-    let own = Attrs::new()
-        .attribute(
-            AttrName::new("data-compact"),
-            compact.then(|| "true".to_owned()),
-        )
-        .attribute(AttrName::new("data-disabled"), move || {
-            disabled.get().then(|| "true".to_owned())
-        })
-        .attribute(AttrName::new("data-invalid"), move || {
-            invalid.get().then(|| "true".to_owned())
-        });
+    let chips = Signal::derive_local(move || {
+        tags.get()
+            .into_iter()
+            .map(|label| ChipItem {
+                label,
+                dot_color: None,
+            })
+            .collect()
+    });
 
-    let mut input_attrs = Attrs::new();
-    if let Some(ph) = placeholder {
-        input_attrs = input_attrs
-            .custom_property(
-                CustomPropertyName::new("zui-field-placeholder"),
-                move || {
-                    let show = tags.get().is_empty();
-                    Some(if show {
-                        quote_css_string(&ph.get())
-                    } else {
-                        "\"\"".to_owned()
-                    })
-                },
-            )
-            .a11y_from(A11yBinding::unspecified().placeholder(move || ph.get()));
-    }
-    if let Some(lbl) = label {
-        input_attrs = input_attrs.a11y_from(A11yBinding::unspecified().label(move || lbl.get()));
-    }
-
-    view! {
-        row(
-            class = "gds-tags-input",
-            {..own},
-            class = class,
-            {..attrs},
-            on:pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
-                if ev.button == Some(PointerButton::Primary) && !disabled.get_untracked() {
-                    entry_ref.focus();
+    let entry_attrs = Attrs::new()
+        .listener(
+            events::FOCUS_OUT,
+            ListenerOptions::DEFAULT,
+            move |_: &mut EventCx<'_, events::FocusOut>| {
+                let raw = draft_state.get_untracked();
+                if !raw.trim().is_empty() {
+                    commit_raw(&raw);
                 }
             },
-        ) {
-            {move || {
-                let is_disabled = disabled.get();
-                tags.get()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, item)| {
-                        AnyView::new(view! {
-                            Tag(
-                                tone = TagTone::Secondary,
-                                size = TagSize::Xs,
-                                closable = !is_disabled,
-                                on_close = UnsyncCallback::new(move |()| {
-                                    let mut next = tags.get_untracked();
-                                    if idx < next.len() {
-                                        next.remove(idx);
-                                        tags.set(next);
-                                    }
-                                }),
-                            ) {
-                                {item}
-                            }
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }}
-            Input(
-                value = draft_bind,
-                disabled = disabled,
-                invalid = invalid,
-                labelled_by = labelled_by,
-                node_ref = entry_ref,
-                class = "gds-tags-input__entry",
-                {..input_attrs},
-                on:focus_out = move |_| {
+        )
+        .listener(
+            events::KEY_DOWN,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::KeyDown>| {
+                if disabled.get_untracked() {
+                    return;
+                }
+                if handle_backspace_pop_chip(ev, draft_state.get_untracked().is_empty(), tags) {
+                    return;
+                }
+                if ev.key == Key::Named(NamedKey::Enter) {
                     let raw = draft_state.get_untracked();
                     if !raw.trim().is_empty() {
+                        ev.prevent_default();
+                        ev.stop_propagation();
                         commit_raw(&raw);
                     }
-                },
-                on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                    if disabled.get_untracked() {
-                        return;
-                    }
-                    match ev.key {
-                        Key::Named(NamedKey::Enter) => {
-                            let raw = draft_state.get_untracked();
-                            if !raw.trim().is_empty() {
-                                ev.prevent_default();
-                                ev.stop_propagation();
-                                commit_raw(&raw);
-                            }
-                        }
-                        Key::Named(NamedKey::Backspace)
-                            if draft_state.get_untracked().is_empty() =>
-                        {
-                            let mut next = tags.get_untracked();
-                            if next.pop().is_some() {
-                                ev.prevent_default();
-                                ev.stop_propagation();
-                                tags.set(next);
-                            }
-                        }
-                        _ => {}
-                    }
-                },
-            ) {}
-        }
+                }
+            },
+        );
+
+    view! {
+        ChipInputShell(
+            chips = chips,
+            on_remove = UnsyncCallback::new(move |idx: usize| {
+                let mut next = tags.get_untracked();
+                if idx < next.len() {
+                    next.remove(idx);
+                    tags.set(next);
+                }
+            }),
+            entry_value = draft_bind,
+            entry_ref = entry_ref,
+            shell_class = "gds-tags-input",
+            entry_class = "gds-tags-input__entry",
+            compact = compact,
+            disabled = disabled,
+            invalid = invalid,
+            placeholder = placeholder,
+            label = label,
+            labelled_by = labelled_by,
+            entry_attrs = entry_attrs,
+            class = class,
+            {..attrs}
+        )
     }
 }

@@ -244,7 +244,7 @@ impl Keyboard<'_> {
     ) {
         let ctx = self.0;
         let modifiers = event.modifiers;
-        if !event.repeat && is_logs_shortcut(event, modifiers) && logs::is_enabled() {
+        if is_logs_shortcut(event, modifiers) && logs::is_enabled() {
             logs::open();
             event.prevent_default();
             event.stop_propagation();
@@ -312,9 +312,8 @@ impl Keyboard<'_> {
                     ctx.cancel_prompt();
                     event.prevent_default();
                     event.stop_propagation();
-                } else if !event.repeat
-                    && modifiers.is_empty()
-                    && event.key == Key::Named(NamedKey::Enter)
+                } else if Shortcut::new(Key::Named(NamedKey::Enter), Modifiers::NONE)
+                    .matches_event(event, modifiers)
                     && ctx.prompts().decisions().confirm()
                 {
                     event.prevent_default();
@@ -339,9 +338,7 @@ impl Keyboard<'_> {
 
         let pane = ctx.pane_untracked();
         if pane != Pane::Files {
-            if !event.repeat
-                && let Some(command) = resolve_shortcut(event, modifiers)
-            {
+            if let Some(command) = resolve_shortcut(event, modifiers) {
                 match command {
                     Command::Cancel | Command::Back | Command::CloseTab => {
                         ctx.back_page();
@@ -376,8 +373,7 @@ impl Keyboard<'_> {
         }
 
         if TerminalDock(ctx).terminal_focused() {
-            if !event.repeat
-                && let Some(command) = resolve_shortcut(event, modifiers)
+            if let Some(command) = resolve_shortcut(event, modifiers)
                 && matches!(
                     command,
                     Command::Settings
@@ -424,8 +420,7 @@ impl Keyboard<'_> {
             return;
         }
 
-        if !event.repeat
-            && let Some(command) = resolve_shortcut(event, modifiers)
+        if let Some(command) = resolve_shortcut(event, modifiers)
             && (!command.needs_content_focus() || ctx.focus().list_focused.get())
         {
             self.dispatch(command);
@@ -434,9 +429,7 @@ impl Keyboard<'_> {
             return;
         }
 
-        if !event.repeat
-            && let Some(index) = matching_ordinal_tab(event, modifiers)
-        {
+        if let Some(index) = matching_ordinal_tab(event, modifiers) {
             let tab_count = ctx.read_untracked(|state| state.tabs.len());
             if index < tab_count {
                 Navigator(ctx).select_tab(index);
@@ -730,8 +723,7 @@ impl Keyboard<'_> {
     fn handle_search_key(&self, event: &KeyEvent, modifiers: Modifiers) -> bool {
         let ctx = self.0;
         if !modifiers.is_empty() {
-            if !event.repeat
-                && let Some(command) = resolve_shortcut(event, modifiers)
+            if let Some(command) = resolve_shortcut(event, modifiers)
                 && matches!(
                     command,
                     Command::Settings
@@ -1152,32 +1144,22 @@ fn resolve_shortcut(event: &KeyEvent, modifiers: Modifiers) -> Option<Command> {
     if let Some(command) = Command::from_key_event(event, modifiers) {
         return Some(command);
     }
-    let ctrl_y = Shortcut::new(Key::character("y"), Modifiers::CONTROL);
-    if ctrl_y.matches(&event.key, modifiers)
-        || ctrl_y.matches(&event.key_without_modifiers, modifiers)
-    {
+    if Shortcut::new(Key::character("y"), Modifiers::CONTROL).matches_event(event, modifiers) {
         return Some(Command::Redo);
     }
-    let ctrl_t = Shortcut::new(Key::character("t"), Modifiers::CONTROL);
-    if ctrl_t.matches(&event.key, modifiers)
-        || ctrl_t.matches(&event.key_without_modifiers, modifiers)
-    {
+    if Shortcut::new(Key::character("t"), Modifiers::CONTROL).matches_event(event, modifiers) {
         return Some(Command::NewTab);
     }
     None
 }
 
 fn is_logs_shortcut(event: &KeyEvent, modifiers: Modifiers) -> bool {
-    let shortcut = Shortcut::new(Key::character("l"), Modifiers::CONTROL | Modifiers::SHIFT);
-    shortcut.matches(&event.key, modifiers)
-        || shortcut.matches(&event.key_without_modifiers, modifiers)
+    Shortcut::new(Key::character("l"), Modifiers::CONTROL | Modifiers::SHIFT)
+        .matches_event(event, modifiers)
 }
 
 fn matching_ordinal_tab(event: &KeyEvent, modifiers: Modifiers) -> Option<usize> {
     (0..9).find(|&pos| {
-        ordinal_shortcut(pos).is_some_and(|shortcut| {
-            shortcut.matches(&event.key, modifiers)
-                || shortcut.matches(&event.key_without_modifiers, modifiers)
-        })
+        ordinal_shortcut(pos).is_some_and(|shortcut| shortcut.matches_event(event, modifiers))
     })
 }

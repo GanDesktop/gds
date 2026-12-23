@@ -212,6 +212,8 @@ pub(super) fn window(
         }
     });
 
+    let ime_attrs = gds::ui::ime::capture_ime_attrs(move |active| mail.keys.composing.set(active));
+
     AnyView::new(view! {
         KeytipHost {
             NotificationHost {
@@ -219,14 +221,7 @@ pub(super) fn window(
                     column(
                         class = "mail-window",
                         node_ref = shortcut_node,
-                        on:ime_preedit:capture = move |event: &mut EventCx<'_, events::ImePreedit>| {
-                            if let zgui::vocab::ImeEvent::Preedit { text, .. } = &**event {
-                                mail.keys.composing.set(!text.is_empty());
-                            }
-                        },
-                        on:ime_commit:capture = move |_| mail.keys.composing.set(false),
-                        on:ime_end:capture = move |_| mail.keys.composing.set(false),
-                        on:focus_out = move |_| mail.keys.composing.set(false),
+                        {..ime_attrs},
                         on:key_down = move |ev| mail.keys.key(mail, shortcut_node, ev),
                     ) {
                         FrameToolbar(menu = application, controls = tools)

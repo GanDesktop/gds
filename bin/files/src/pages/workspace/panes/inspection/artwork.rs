@@ -1,7 +1,7 @@
 //! File list, grid tile, and fallback icon/thumbnail artwork rendering.
 
 use gds::appearance::icon_theme::IconStyle;
-use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
+use gds::ui::thumbnail::ThumbnailProps;
 use gds::ui::{IconCandidates, IconName, IconProps, ThemedIconProps};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
@@ -159,9 +159,9 @@ impl Inspection<'_> {
                         Thumbnail(
                             cache = cache,
                             source = source,
-                            fallback = ViewFn::new(move || {
+                            fallback = move || {
                                 file_artwork_view(icon, candidates.clone(), icon_size, is_directory)
-                            }),
+                            },
                             show_status = false,
                             class = "gds-files-tile-thumb",
                         ) {}
@@ -232,14 +232,14 @@ impl Inspection<'_> {
                                 Thumbnail(
                                     cache = cache,
                                     source = source,
-                                    fallback = ViewFn::new(move || {
+                                    fallback = move || {
                                         file_artwork_view(
                                             icon,
                                             candidates.clone(),
                                             size,
                                             is_directory,
                                         )
-                                    }),
+                                    },
                                     show_status = false,
                                 )
                             }

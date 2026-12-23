@@ -14,7 +14,7 @@ use super::super::state::{Error, LaunchTarget, SpawnOptions};
 use nix::{
     fcntl::{OFlag, open},
     sys::stat::Mode,
-    unistd::{AccessFlags, Uid, User, access},
+    unistd::{Uid, User},
 };
 
 pub(super) struct Command {
@@ -189,40 +189,25 @@ fn prepare_child(descriptors: &[RawFd]) -> io::Result<()> {
 }
 
 fn executable(path: &Path) -> bool {
-    path.is_absolute() && path.is_file() && access(path, AccessFlags::X_OK).is_ok()
+    path.is_absolute() && which::which_in(path, None::<&OsStr>, Path::new("/")).is_ok()
 }
 
 fn resolve_command(program: &OsStr, cwd: &Path) -> Result<PathBuf, Error> {
     if program.is_empty() {
         return Err(Error::InvalidCommand(program.to_owned()));
     }
-    let candidate = Path::new(program);
-    if candidate.is_absolute() {
-        return if executable(candidate) {
-            Ok(candidate.to_path_buf())
-        } else {
-            Err(Error::InvalidCommand(program.to_owned()))
-        };
-    }
-    if program
-        .as_encoded_bytes()
-        .contains(&(std::path::MAIN_SEPARATOR as u8))
-    {
-        let joined = cwd.join(candidate);
-        return if executable(&joined) {
-            Ok(joined)
-        } else {
-            Err(Error::InvalidCommand(program.to_owned()))
-        };
-    }
-    if let Some(path_env) = std::env::var_os("PATH")
-        && let Some(found) = std::env::split_paths(&path_env)
-            .map(|dir| dir.join(candidate))
-            .find(|path| executable(path))
-    {
-        return Ok(found);
-    }
-    Err(Error::InvalidCommand(program.to_owned()))
+    let path_env = std::env::var_os("PATH").and_then(|raw| {
+        let absolute: Vec<PathBuf> = std::env::split_paths(&raw)
+            .filter(|dir| dir.is_absolute())
+            .collect();
+        (!absolute.is_empty())
+            .then(|| std::env::join_paths(absolute).ok())
+            .flatten()
+    });
+    which::which_in(program, path_env, cwd)
+        .ok()
+        .filter(|found| found.is_absolute())
+        .ok_or_else(|| Error::InvalidCommand(program.to_owned()))
 }
 
 fn resolve_shell(configured: Option<&Path>) -> Result<PathBuf, Error> {

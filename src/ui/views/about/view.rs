@@ -108,72 +108,103 @@ fn IdentityRow(
     }
 }
 
-#[component]
-fn ExternalLinkTile(
-    id: &'static str,
-    href: &'static str,
-    icon: IconName,
-    #[prop(into)] label: Signal<String, LocalStorage>,
-) -> impl IntoView {
-    view! {
-        control(
-            class = "gds-about__link-card",
-            tabindex = Focus::Sequential,
-            a11y:role = Role::Link,
-            a11y:label = move || label.get(),
-            attr:data-testid = id,
-            on:click = move |_| open_external_url(href),
-            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                if is_activate_key(ev) {
-                    open_external_url(href);
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                }
-            },
-        ) {
-            Icon(name = icon, size = 15.0, class = "gds-about__row-icon")
-            text(class = "gds-about__row-label") {{move || label.get()}}
-            Icon(name = IconName::ArrowUpRight, size = 14.0, class = "gds-about__row-trailing")
-        }
-    }
+enum AboutRowKind {
+    ExternalLink {
+        href: &'static str,
+        icon: IconName,
+        label: Signal<String, LocalStorage>,
+    },
+    SectionNav {
+        icon: IconName,
+        label: Signal<String, LocalStorage>,
+        meta: Option<&'static str>,
+        on_open: UnsyncCallback<()>,
+    },
+    CreditLink(&'static Credit),
 }
 
 #[component]
-fn SectionNavRow(
-    id: &'static str,
-    icon: IconName,
-    #[prop(into)] label: Signal<String, LocalStorage>,
-    #[prop(optional)] meta: Option<&'static str>,
-    on_open: UnsyncCallback<()>,
-) -> impl IntoView {
-    view! {
-        control(
-            class = "gds-about__nav-row",
-            tabindex = Focus::Sequential,
-            a11y:role = Role::Button,
-            a11y:label = move || match meta {
+fn AboutActionRow(id: &'static str, kind: AboutRowKind) -> impl IntoView {
+    let (class, role, a11y_label, on_activate, body, trailing_icon, trailing_size) = match kind {
+        AboutRowKind::ExternalLink { href, icon, label } => (
+            "gds-about__link-card",
+            Role::Link,
+            label,
+            UnsyncCallback::new(move |()| open_external_url(href)),
+            AnyView::new(view! {
+                Icon(name = icon, size = 15.0, class = "gds-about__row-icon")
+                text(class = "gds-about__row-label") {{move || label.get()}}
+            }),
+            IconName::ArrowUpRight,
+            14.0,
+        ),
+        AboutRowKind::SectionNav {
+            icon,
+            label,
+            meta,
+            on_open,
+        } => {
+            let a11y_label = Signal::derive_local(move || match meta {
                 Some(detail) if !detail.is_empty() => format!("{}: {detail}", label.get()),
                 _ => label.get(),
-            },
+            });
+            (
+                "gds-about__nav-row",
+                Role::Button,
+                a11y_label,
+                on_open,
+                AnyView::new(view! {
+                    Icon(name = icon, size = 16.0, class = "gds-about__row-icon")
+                    text(class = "gds-about__row-label") {{move || label.get()}}
+                    {meta.filter(|detail| !detail.is_empty()).map(|detail| {
+                        view! {
+                            text(class = "gds-about__row-meta") {{detail}}
+                        }
+                        .into_view()
+                    })}
+                }),
+                IconName::ChevronRight,
+                15.0,
+            )
+        }
+        AboutRowKind::CreditLink(credit) => {
+            let href = credit.website;
+            let subtitle = display_url(href);
+            (
+                "gds-about__credit-row",
+                Role::Link,
+                Signal::stored_local(credit.name.to_owned()),
+                UnsyncCallback::new(move |()| open_external_url(href)),
+                AnyView::new(view! {
+                    column(class = "gds-about__credit-copy") {
+                        text(class = "gds-about__credit-name") {{credit.name}}
+                        text(class = "gds-about__credit-url") {{subtitle}}
+                    }
+                }),
+                IconName::ArrowUpRight,
+                14.0,
+            )
+        }
+    };
+
+    view! {
+        control(
+            class = class,
+            tabindex = Focus::Sequential,
+            a11y:role = role,
+            a11y:label = move || a11y_label.get(),
             attr:data-testid = id,
-            on:click = move |_| on_open.run(()),
+            on:click = move |_| on_activate.run(()),
             on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                if is_activate_key(ev) {
-                    on_open.run(());
+                if is_activate_key(ev, ev.modifiers) {
+                    on_activate.run(());
                     ev.prevent_default();
                     ev.stop_propagation();
                 }
             },
         ) {
-            Icon(name = icon, size = 16.0, class = "gds-about__row-icon")
-            text(class = "gds-about__row-label") {{move || label.get()}}
-            {meta.filter(|detail| !detail.is_empty()).map(|detail| {
-                view! {
-                    text(class = "gds-about__row-meta") {{detail}}
-                }
-                .into_view()
-            })}
-            Icon(name = IconName::ChevronRight, size = 15.0, class = "gds-about__row-trailing")
+            {body}
+            Icon(name = trailing_icon, size = trailing_size, class = "gds-about__row-trailing")
         }
     }
 }
@@ -227,26 +258,34 @@ fn OverviewSection(
                         row(class = "gds-about__links-grid") {
                             {has_website.then(|| {
                                 view! {
-                                    ExternalLinkTile(
+                                    AboutActionRow(
                                         id = "about-website",
-                                        href = application.website,
-                                        icon = IconName::Globe,
-                                        label = Signal::derive_local(|| {
-                                            localized("gds-about-website", "Website")
-                                        }),
+                                        kind = {
+                                            AboutRowKind::ExternalLink {
+                                                href: application.website,
+                                                icon: IconName::Globe,
+                                                label: Signal::derive_local(|| {
+                                                    localized("gds-about-website", "Website")
+                                                }),
+                                            }
+                                        },
                                     )
                                 }
                                 .into_view()
                             })}
                             {has_feedback.then(|| {
                                 view! {
-                                    ExternalLinkTile(
+                                    AboutActionRow(
                                         id = "about-feedback",
-                                        href = application.feedback,
-                                        icon = IconName::MessageSquare,
-                                        label = Signal::derive_local(|| {
-                                            localized("gds-about-feedback", "Feedback")
-                                        }),
+                                        kind = {
+                                            AboutRowKind::ExternalLink {
+                                                href: application.feedback,
+                                                icon: IconName::MessageSquare,
+                                                label: Signal::derive_local(|| {
+                                                    localized("gds-about-feedback", "Feedback")
+                                                }),
+                                            }
+                                        },
                                     )
                                 }
                                 .into_view()
@@ -261,27 +300,36 @@ fn OverviewSection(
                         column(class = "gds-about__group") {
                             {has_credits.then(|| {
                                 view! {
-                                    SectionNavRow(
+                                    AboutActionRow(
                                         id = "about-credits",
-                                        icon = IconName::Users,
-                                        label = Signal::derive_local(|| {
-                                            localized("gds-about-credits", "Credits")
-                                        }),
-                                        on_open = open_credits,
+                                        kind = {
+                                            AboutRowKind::SectionNav {
+                                                icon: IconName::Users,
+                                                label: Signal::derive_local(|| {
+                                                    localized("gds-about-credits", "Credits")
+                                                }),
+                                                meta: None,
+                                                on_open: open_credits,
+                                            }
+                                        },
                                     )
                                 }
                                 .into_view()
                             })}
                             {has_license.then(|| {
                                 view! {
-                                    SectionNavRow(
+                                    AboutActionRow(
                                         id = "about-license",
-                                        icon = IconName::Scale,
-                                        label = Signal::derive_local(|| {
-                                            localized("gds-about-license", "License")
-                                        }),
-                                        meta = application.license,
-                                        on_open = open_license,
+                                        kind = {
+                                            AboutRowKind::SectionNav {
+                                                icon: IconName::Scale,
+                                                label: Signal::derive_local(|| {
+                                                    localized("gds-about-license", "License")
+                                                }),
+                                                meta: Some(application.license),
+                                                on_open: open_license,
+                                            }
+                                        },
                                     )
                                 }
                                 .into_view()
@@ -291,35 +339,6 @@ fn OverviewSection(
                     .into_view()
                 })}
             }
-        }
-    }
-}
-
-#[component]
-fn CreditLinkRow(credit: &'static Credit) -> impl IntoView {
-    let href = credit.website;
-    let subtitle = display_url(href);
-    view! {
-        control(
-            class = "gds-about__credit-row",
-            tabindex = Focus::Sequential,
-            a11y:role = Role::Link,
-            a11y:label = credit.name,
-            attr:data-testid = credit.name,
-            on:click = move |_| open_external_url(href),
-            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                if is_activate_key(ev) {
-                    open_external_url(href);
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                }
-            },
-        ) {
-            column(class = "gds-about__credit-copy") {
-                text(class = "gds-about__credit-name") {{credit.name}}
-                text(class = "gds-about__credit-url") {{subtitle}}
-            }
-            Icon(name = IconName::ArrowUpRight, size = 14.0, class = "gds-about__row-trailing")
         }
     }
 }
@@ -360,7 +379,10 @@ fn CreditsBody(application: &'static Application) -> impl IntoView {
                                 {if is_http_url(credit.website) {
                                     Either::Left(
                                         view! {
-                                            CreditLinkRow(credit = credit)
+                                            AboutActionRow(
+                                                id = credit.name,
+                                                kind = AboutRowKind::CreditLink(credit),
+                                            )
                                         }
                                         .into_view(),
                                     )

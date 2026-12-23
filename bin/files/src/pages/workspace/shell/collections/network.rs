@@ -9,7 +9,10 @@ use gds::ui::page::{
     ContentPageProps, PageActionsProps, PageContentProps, PageHeaderProps, PageNoticeProps,
     PageTitleProps,
 };
-use gds::ui::{EmptyStateProps, IconButtonProps, IconName, IconProps, SpinnerProps};
+use gds::ui::{
+    BannerTone, EmptyStateProps, IconButtonProps, IconName, IconProps, InlineBannerProps,
+    SpinnerProps,
+};
 use zgui::prelude::*;
 use zgui::reactive::enter_non_reactive_zone;
 use zgui::view::{EventCx, current_host, events, install_stylesheet};
@@ -397,19 +400,28 @@ fn render_network_notices(ctx: &Context, state: NetworkNoticesState) -> AnyView 
         });
         let detail = address.to_string();
         let cancel_ctx = ctx.clone();
+        let actions = AnyView::new(view! {
+            IconButton(
+                icon = IconName::X,
+                label = i18n::text("operation-cancel"),
+                on:click = move |_| cancel_ctx.services().connector.cancel(),
+            )
+        });
         AnyView::new(view! {
             PageNotice {
-                row(class = "gds-files-network-notice") {
-                    Spinner(label = title.clone())
-                    column(class = "gds-files-network-notice__info") {
-                        text(class = "gds-files-network-notice__title") {{title}}
-                        text(class = "gds-files-network-notice__detail") {{detail}}
+                InlineBanner(
+                    tone = BannerTone::Info,
+                    compact = true,
+                    actions = actions,
+                    class = "gds-files-network-notice gds-files-notice--loading",
+                ) {
+                    row(class = "gds-files-network-notice__lead") {
+                        Spinner(label = title.clone())
+                        column(class = "gds-files-network-notice__info") {
+                            text(class = "gds-files-network-notice__title") {{title}}
+                            text(class = "gds-files-network-notice__detail") {{detail}}
+                        }
                     }
-                    IconButton(
-                        icon = IconName::X,
-                        label = i18n::text("operation-cancel"),
-                        on:click = move |_| cancel_ctx.services().connector.cancel(),
-                    )
                 }
             }
         })
@@ -419,9 +431,15 @@ fn render_network_notices(ctx: &Context, state: NetworkNoticesState) -> AnyView 
         let label = i18n::text("network-loading");
         AnyView::new(view! {
             PageNotice {
-                row(class = "gds-files-network-notice__loading") {
-                    Spinner(label = label.clone())
-                    text {{label}}
+                InlineBanner(
+                    tone = BannerTone::Info,
+                    compact = true,
+                    class = "gds-files-network-notice gds-files-notice--loading",
+                ) {
+                    row(class = "gds-files-network-notice__loading") {
+                        Spinner(label = label.clone())
+                        text(class = "gds-inline-banner__summary") {{label}}
+                    }
                 }
             }
         })
@@ -430,7 +448,12 @@ fn render_network_notices(ctx: &Context, state: NetworkNoticesState) -> AnyView 
     let error_notice = state.error.map(|message| {
         AnyView::new(view! {
             PageNotice {
-                text(class = "gds-files-network-notice__error") {{message}}
+                InlineBanner(
+                    tone = BannerTone::Error,
+                    compact = true,
+                    summary = Signal::stored_local(message),
+                    class = "gds-files-network-notice gds-files-network-notice__error",
+                )
             }
         })
     });

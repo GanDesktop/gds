@@ -1,4 +1,4 @@
-use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
+use zgui::vocab::{Key, KeyCode, KeyEvent, Modifiers, NamedKey, PhysicalKey};
 
 use super::{Command, ordinal_shortcut};
 
@@ -74,5 +74,26 @@ fn recursive_search_shortcut_is_distinct_from_filter() {
             Modifiers::CONTROL | Modifiers::SHIFT
         ),
         Some(Command::RecursiveSearch)
+    );
+}
+
+#[test]
+fn command_matching_rejects_repeated_key_events() {
+    let mut repeated_filter = KeyEvent::character("f");
+    assert!(Command::Filter.matches(&repeated_filter, Modifiers::CONTROL));
+    repeated_filter.repeat = true;
+    assert!(!Command::Filter.matches(&repeated_filter, Modifiers::CONTROL));
+    assert_eq!(
+        Command::from_key_event(&repeated_filter, Modifiers::CONTROL),
+        None
+    );
+
+    let mut repeated_refresh = KeyEvent::named(NamedKey::F5, PhysicalKey::Code(KeyCode::F5));
+    assert!(Command::Refresh.matches(&repeated_refresh, Modifiers::NONE));
+    repeated_refresh.repeat = true;
+    assert!(!Command::Refresh.matches(&repeated_refresh, Modifiers::NONE));
+    assert_eq!(
+        Command::from_key_event(&repeated_refresh, Modifiers::NONE),
+        None
     );
 }

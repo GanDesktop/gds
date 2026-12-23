@@ -1,19 +1,16 @@
 //! Terminal dock vertical resize handle, workspace resize clamping, and height persistence.
 
 use gds::i18n;
+use gds::ui::split::{SplitDividerProps, SplitRange, SplitVariant};
 use zgui::prelude::*;
-use zgui::reactive::Signal;
+use zgui::reactive::{LocalStorage, Signal, UnsyncCallback};
 use zgui::view;
-use zgui::view::{EventCx, events};
-use zgui::vocab::{Key, NamedKey, PointerButton, Role};
 
 use super::TerminalDock;
 use crate::pages::workspace::state::{
     context::Context,
     dock::{Dock, MIN_CONTENT_HEIGHT, MIN_DOCK_HEIGHT},
 };
-
-const KEYBOARD_RESIZE_STEP: f32 = 16.0;
 
 impl TerminalDock<'_> {
     pub(in crate::pages::workspace) fn terminal_workspace_resized(
@@ -61,47 +58,40 @@ pub(super) fn render_resize_handle(
     sidebar_width: Signal<f32, LocalStorage>,
 ) -> AnyView {
     let dragging_sig = dock.inner.dragging;
-    let dock_for_drag = dock.clone();
-    let dock_for_move = dock.clone();
-    let dock_for_up = dock.clone();
-    let dock_for_cancel = dock.clone();
-    let dock_for_key_resize = dock.clone();
+    let height_sig = dock.inner.height;
+    let workspace_size = dock.inner.workspace_size;
+    let dock_for_change = dock.clone();
+    let dock_for_commit = dock.clone();
     let ctx_for_commit = ctx.clone();
-    let ctx_for_cancel = ctx.clone();
-    let ctx_for_key_resize = ctx.clone();
 
-    let on_handle_pointer_down = move |ev: &mut EventCx<'_, events::PointerDown>| {
-        if ev.button != Some(PointerButton::Primary) {
-            return;
-        }
-        ev.capture_pointer();
-        ev.stop_propagation();
-        ev.prevent_default();
-        dragging_sig.set(Some((
-            ev.position.y.0,
-            dock_for_drag.inner.height.get_untracked(),
-        )));
-    };
+    let range = Signal::derive_local(move || {
+        let available = workspace_size.try_get().map_or(640.0, |(_, h)| h);
+        let max_height = (available - MIN_CONTENT_HEIGHT).max(MIN_DOCK_HEIGHT);
+        SplitRange::new(MIN_DOCK_HEIGHT, max_height)
+    });
+    let value = Signal::derive_local(move || {
+        range
+            .get()
+            .clamp(height_sig.try_get().unwrap_or(MIN_DOCK_HEIGHT))
+    });
+    let resizable = Signal::derive_local(move || max_progress.get() < 0.999);
+    let label = Signal::derive_local(|| i18n::text("files-terminal-resize"));
 
-    let on_handle_pointer_move = move |ev: &mut EventCx<'_, events::PointerMove>| {
-        if let Some((start_y, start_h)) = dragging_sig.get_untracked() {
-            let delta = start_y - ev.position.y.0;
-            let next = dock_for_move.clamped_height(start_h + delta);
-            dock_for_move.inner.height.set(next);
-        }
-    };
-
-    let finish_resize = move |ctx: &Context, dock: &Dock| {
-        if dragging_sig.get_untracked().is_some() {
-            dragging_sig.set(None);
-            let available = dock.inner.workspace_size.get_untracked().1;
-            let h = dock.inner.height.get_untracked();
-            let content_h = (available - h).max(MIN_CONTENT_HEIGHT);
-            ctx.edit_preferences(|prefs| {
-                prefs.files.terminal_content_height = Some(content_h);
-            });
-        }
-    };
+    let on_drag_start = UnsyncCallback::new(move |()| {
+        dragging_sig.set(Some((0.0, height_sig.get_untracked())));
+    });
+    let on_change = UnsyncCallback::new(move |next: f32| {
+        let clamped = dock_for_change.clamped_height(next);
+        dock_for_change.inner.height.set(clamped);
+    });
+    let on_commit = UnsyncCallback::new(move |committed: f32| {
+        dragging_sig.set(None);
+        let available = dock_for_commit.inner.workspace_size.get_untracked().1;
+        let content_h = (available - committed).max(MIN_CONTENT_HEIGHT);
+        ctx_for_commit.edit_preferences(|prefs| {
+            prefs.files.terminal_content_height = Some(content_h);
+        });
+    });
 
     AnyView::new(view! {
         box(
@@ -113,40 +103,7 @@ pub(super) fn render_resize_handle(
                     Some("flex".to_owned())
                 }
             },
-            tabindex = Focus::Sequential,
-            a11y:role = Role::Slider,
-            a11y:label = move || i18n::text("files-terminal-resize"),
             attr:data-dragging = move || dragging_sig.get().is_some().then(|| "true".to_owned()),
-            on:pointer_down = on_handle_pointer_down,
-            on:pointer_move = on_handle_pointer_move,
-            on:pointer_up = move |ev| {
-                ev.release_pointer();
-                finish_resize(&ctx_for_commit, &dock_for_up);
-            },
-            on:pointer_cancel = move |ev| {
-                ev.release_pointer();
-                finish_resize(&ctx_for_cancel, &dock_for_cancel);
-            },
-            on:key_down = move |ev| {
-                let step = match &ev.key {
-                    Key::Named(NamedKey::ArrowUp) => Some(KEYBOARD_RESIZE_STEP),
-                    Key::Named(NamedKey::ArrowDown) => Some(-KEYBOARD_RESIZE_STEP),
-                    _ => None,
-                };
-                if let Some(delta) = step {
-                    let next = dock_for_key_resize.clamped_height(
-                        dock_for_key_resize.inner.height.get_untracked() + delta,
-                    );
-                    dock_for_key_resize.inner.height.set(next);
-                    let available = dock_for_key_resize.inner.workspace_size.get_untracked().1;
-                    let content_h = (available - next).max(MIN_CONTENT_HEIGHT);
-                    ctx_for_key_resize.edit_preferences(|prefs| {
-                        prefs.files.terminal_content_height = Some(content_h);
-                    });
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                }
-            },
         ) {
             box(class = "gds-files-terminal-handle__bg", a11y:hidden = true) {
                 box(
@@ -155,7 +112,17 @@ pub(super) fn render_resize_handle(
                 ) {}
                 box(class = "gds-files-terminal-handle__bg-right") {}
             }
-            box(class = "gds-files-terminal-handle__line") {}
+            SplitDivider(
+                value = value,
+                range = range,
+                variant = SplitVariant::Hairline,
+                resizable = resizable,
+                label = label,
+                on_drag_start = Some(on_drag_start),
+                on_change = on_change,
+                on_commit = Some(on_commit),
+                class = "gds-files-terminal-handle__divider",
+            )
         }
     })
 }

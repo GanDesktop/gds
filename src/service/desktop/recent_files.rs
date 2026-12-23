@@ -15,6 +15,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node};
 
 use super::file_uri::{encode_local_file_uri, local_hostname, parse_local_file_uri_with_host};
+use crate::persistence::lock_file::{self, LockError};
 
 const BOOKMARK_NS: &str = "http://www.freedesktop.org/standards/desktop-bookmarks";
 const MIME_NS: &str = "http://www.freedesktop.org/standards/shared-mime-info";
@@ -466,42 +467,11 @@ fn xbel_parent(xbel_path: &Path) -> io::Result<&Path> {
 }
 
 fn lock_file_path(xbel_path: &Path) -> PathBuf {
-    let mut lock_path = xbel_path.as_os_str().to_owned();
-    lock_path.push(".lock");
-    PathBuf::from(lock_path)
+    lock_file::sidecar_path(xbel_path)
 }
 
 fn open_lock_file(path: &Path) -> io::Result<fs::File> {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        use rustix::{
-            fs::{CWD, Mode, OFlags, openat},
-            io::Errno,
-        };
-        loop {
-            match openat(
-                CWD,
-                path,
-                OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            ) {
-                Ok(fd) => return Ok(fs::File::from(fd)),
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    {
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        options.open(path)
-    }
+    lock_file::open(path)
 }
 
 fn acquire_write_lock(xbel_path: &Path) -> io::Result<WriteLockGuard> {
@@ -516,26 +486,19 @@ fn acquire_write_lock_with_budget(
     let lock_path = lock_file_path(xbel_path);
     let path_lock = path_write_lock(&lock_path).acquire(deadline)?;
     let file = open_lock_file(&lock_path)?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => {
-                return Ok(WriteLockGuard {
-                    _file: file,
-                    _path_lock: path_lock,
-                });
-            }
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(LOCK_RETRY_INTERVAL);
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "timed out waiting for recently-used.xbel write lock",
-                ));
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
+    lock_file::acquire_until(&file, deadline, LOCK_RETRY_INTERVAL, || false).map_err(|error| {
+        match error {
+            LockError::TimedOut | LockError::Cancelled => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "timed out waiting for recently-used.xbel write lock",
+            ),
+            LockError::Io(error) => error,
         }
-    }
+    })?;
+    Ok(WriteLockGuard {
+        _file: file,
+        _path_lock: path_lock,
+    })
 }
 
 struct DocumentEnvelope {

@@ -1265,9 +1265,9 @@ fn shared_ui_layer_of_export(symbol: &str) -> Option<&'static str> {
         | "PathIconProps"
         | "ThemedIcon"
         | "ThemedIconProps" => Some("primitives"),
-        "interaction" | "actions" | "drag" | "keytips" | "region" | "shortcut" | "DragCard"
-        | "HeldModifier" | "Shortcut" | "ShortcutBadge" | "ShortcutBadgeProps" | "ShortcutHint"
-        | "ShortcutHintProps" => Some("interaction"),
+        "interaction" | "actions" | "drag" | "ime" | "keytips" | "region" | "shortcut"
+        | "DragCard" | "HeldModifier" | "ImeComposition" | "Shortcut" | "ShortcutBadge"
+        | "ShortcutBadgeProps" | "ShortcutHint" | "ShortcutHintProps" => Some("interaction"),
         "controls"
         | "accordion"
         | "button"
@@ -1340,8 +1340,7 @@ fn shared_ui_layer_of_export(symbol: &str) -> Option<&'static str> {
         | "TreeView"
         | "TreeViewProps"
         | "compute_check_states"
-        | "toggle_tree_check"
-        | "visible_tree_window" => Some("controls"),
+        | "toggle_tree_check" => Some("controls"),
         "layout"
         | "frame"
         | "navigation"
@@ -2942,7 +2941,6 @@ const LEGACY_OVERSIZED_PROD_FILES: &[&str] = &[
     "src/service/plugins_js/bindings.rs",
     "src/service/plugins_js/runtime.rs",
     "src/ui/feedback/notifications.rs",
-    "src/ui/forms/field/search_choice.rs",
     "src/ui/forms/settings/appearance.rs",
     "src/ui/primitives/themed_icon.rs",
     "src/ui/views/file_inspection/cache.rs",

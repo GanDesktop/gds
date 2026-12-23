@@ -1,5 +1,6 @@
 //! Atomic application-owned files. Schemas and migrations stay with each application.
 
+pub mod lock_file;
 pub mod path_stamp;
 pub mod regular_file;
 #[cfg(feature = "persistence-settings")]
@@ -8,7 +9,7 @@ pub mod settings;
 pub use settings::{SettingsError, SettingsStore, StartupRead};
 
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -48,36 +49,8 @@ fn io_error(path: &Path, source: io::Error) -> Error {
 const LOCK_RETRY_BUDGET: Duration = Duration::from_millis(250);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 
-fn acquire_lock(lock: &fs::File) -> Result<(), fs::TryLockError> {
-    let deadline = Instant::now() + LOCK_RETRY_BUDGET;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(LOCK_RETRY_INTERVAL);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Open the writer lock without leaking its descriptor into exec'd children.
-///
-/// `flock` is tied to the open file description, so an inherited descriptor
-/// keeps the lock held after the parent closes its copy; `O_CLOEXEC` closes
-/// the descriptor on exec, which is what makes concurrent writers reliable
-/// even when tests or applications spawn helper processes.
 fn open_lock(path: &Path) -> io::Result<fs::File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC);
-    }
-    options.open(path)
+    lock_file::open(path)
 }
 
 fn reject_symlink(path: &Path) -> Result<(), Error> {
@@ -163,14 +136,20 @@ impl File {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        let mut lock_path = self.path.as_os_str().to_owned();
-        lock_path.push(".lock");
-        let lock_path = PathBuf::from(lock_path);
+        let lock_path = lock_file::sidecar_path(&self.path);
         reject_symlink(&lock_path)?;
         let lock = open_lock(&lock_path).map_err(|error| lock_open_error(&lock_path, error))?;
-        acquire_lock(&lock).map_err(|error| match error {
-            fs::TryLockError::WouldBlock => Error::Busy(self.path.clone()),
-            fs::TryLockError::Error(error) => io_error(&lock_path, error),
+        lock_file::acquire_until(
+            &lock,
+            Instant::now() + LOCK_RETRY_BUDGET,
+            LOCK_RETRY_INTERVAL,
+            || false,
+        )
+        .map_err(|error| match error {
+            lock_file::LockError::TimedOut | lock_file::LockError::Cancelled => {
+                Error::Busy(self.path.clone())
+            }
+            lock_file::LockError::Io(error) => io_error(&lock_path, error),
         })?;
         let _lock = lock;
         self.writable()?;

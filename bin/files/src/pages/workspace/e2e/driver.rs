@@ -1,23 +1,18 @@
-//! Shared headless `zgui` workspace bootstrap and input/synchronization helpers.
+//! Headless `zgui` Files workspace bootstrap and scenario helpers, delegating generic harness
+//! driving to `gds::e2e::driver`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use gds::app::Gds;
 use gds::i18n::Language;
 use zgui::app::app;
-use zgui::geom::{Css, CssPx, Point};
-use zgui::platform::{AppHandler, PlatformError, Surface, SurfaceEvent, SurfaceId};
-use zgui::vocab::{
-    KeyCode, KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction, PointerButton,
-    PointerEvent, Role, Timestamp,
-};
-use zgui_platform_headless::{Harness, OffscreenSurface};
+use zgui::geom::{CssPx, Point};
+use zgui::platform::AppHandler;
+use zgui::vocab::Role;
+use zgui_platform_headless::Harness;
 
 use crate::entities::location::{places::Places, volumes};
 use crate::entities::preferences::{Preferences, Service as PreferencesService};
@@ -27,6 +22,11 @@ use crate::shared::{APP_ID, APP_NAME, i18n as files_i18n};
 
 use super::a11y::SemanticStore;
 use super::capture::{CaptureRegistry, CaptureState, renderer_factory, write_snapshot_files};
+
+pub(super) use gds::e2e::driver::{
+    close_secondary, open_secondary_and_wait, pump_frames, send_click, send_click_on,
+    send_click_with_modifiers, send_key, type_chars, wait_until_settled as wait_until,
+};
 
 pub(super) const WINDOW_WIDTH: f32 = 1280.0;
 pub(super) const WINDOW_HEIGHT: f32 = 900.0;
@@ -113,202 +113,21 @@ pub(super) fn run_headless_workspace(
         })
         .context(build_context)?;
 
-    let scenario_error: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
-    let scenario_error_out = Rc::clone(&scenario_error);
-
-    handler
-        .drive(move |app| -> std::result::Result<(), PlatformError> {
-            let mut harness = Harness::new(app);
-            harness.redraw_on_configure(true);
-            if let Some(offscreen) = harness.platform().offscreens().first() {
-                offscreen.set_a11y_listener(true);
-            }
-            harness.deliver_to_first(SurfaceEvent::Focused(true));
-            pump_frames(&mut harness);
-
-            let result = (|| -> Result<()> {
-                let browser = browser_slot
-                    .borrow()
-                    .clone()
-                    .context("Files Browser was not constructed")?;
-                scenario(HeadlessSession {
-                    harness: &mut harness,
-                    browser,
-                    registry: &registry_for_scenario,
-                })
-            })();
-
-            if let Err(err) = result {
-                *scenario_error_out.borrow_mut() = Some(err);
-            }
-            harness.shut_down();
-            Ok(())
+    gds::e2e::driver::drive_headless(handler, harness_error, move |harness| {
+        let browser = browser_slot
+            .borrow()
+            .clone()
+            .context("Files Browser was not constructed")?;
+        scenario(HeadlessSession {
+            harness,
+            browser,
+            registry: &registry_for_scenario,
         })
-        .map_err(|error| anyhow::anyhow!("{harness_error}: {error}"))?;
-
-    if let Some(err) = scenario_error.borrow_mut().take() {
-        return Err(err);
-    }
-    Ok(())
-}
-
-pub(super) fn pump_frames(harness: &mut Harness<Box<dyn AppHandler>>) {
-    for _ in 0..8 {
-        harness.pump();
-        harness.advance(Duration::from_millis(30));
-        harness.pump();
-    }
-}
-
-pub(super) fn send_click(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    pos: Point<CssPx, Css>,
-    button: PointerButton,
-    ts: &Cell<u64>,
-) {
-    send_click_with_modifiers(harness, pos, button, Modifiers::NONE, ts);
-}
-
-pub(super) fn send_click_with_modifiers(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    pos: Point<CssPx, Css>,
-    button: PointerButton,
-    modifiers: Modifiers,
-    ts: &Cell<u64>,
-) {
-    let now = Timestamp::from_origin(Duration::from_millis(ts.get()));
-    ts.set(ts.get() + 16);
-    for (action, event) in [
-        (PointerAction::Moved, PointerEvent::mouse(pos)),
-        (
-            PointerAction::Pressed,
-            PointerEvent::mouse(pos).with_button(button),
-        ),
-        (
-            PointerAction::Released,
-            PointerEvent::mouse(pos).with_button(button),
-        ),
-    ] {
-        harness.deliver_to_first(SurfaceEvent::Pointer {
-            action,
-            event,
-            modifiers,
-            timestamp: now,
-        });
-        harness.pump();
-    }
-    pump_frames(harness);
-}
-
-pub(super) fn send_click_on(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    surface: SurfaceId,
-    pos: Point<CssPx, Css>,
-    button: PointerButton,
-    ts: &Cell<u64>,
-) {
-    let now = Timestamp::from_origin(Duration::from_millis(ts.get()));
-    ts.set(ts.get() + 16);
-    for (action, event) in [
-        (PointerAction::Moved, PointerEvent::mouse(pos)),
-        (
-            PointerAction::Pressed,
-            PointerEvent::mouse(pos).with_button(button),
-        ),
-        (
-            PointerAction::Released,
-            PointerEvent::mouse(pos).with_button(button),
-        ),
-    ] {
-        harness.deliver(
-            surface,
-            SurfaceEvent::Pointer {
-                action,
-                event,
-                modifiers: Modifiers::NONE,
-                timestamp: now,
-            },
-        );
-        harness.pump();
-    }
-    pump_frames(harness);
+    })
 }
 
 pub(super) fn park_pointer(harness: &mut Harness<Box<dyn AppHandler>>, ts: &Cell<u64>) {
-    let now = Timestamp::from_origin(Duration::from_millis(ts.get()));
-    ts.set(ts.get() + 16);
-    harness.deliver_to_first(SurfaceEvent::Pointer {
-        action: PointerAction::Moved,
-        event: PointerEvent::mouse(Point::new(CssPx(980.0), CssPx(640.0))),
-        modifiers: Modifiers::NONE,
-        timestamp: now,
-    });
-    pump_frames(harness);
-}
-
-pub(super) fn send_key(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    event: KeyEvent,
-    modifiers: Modifiers,
-    ts: &Cell<u64>,
-) {
-    let down_ts = Timestamp::from_origin(Duration::from_millis(ts.get()));
-    let up_ts = Timestamp::from_origin(Duration::from_millis(ts.get() + 8));
-    ts.set(ts.get() + 16);
-    harness.deliver_to_first(SurfaceEvent::Key {
-        state: KeyState::Pressed,
-        event: event.clone(),
-        modifiers,
-        timestamp: down_ts,
-    });
-    harness.deliver_to_first(SurfaceEvent::Key {
-        state: KeyState::Released,
-        event,
-        modifiers: Modifiers::NONE,
-        timestamp: up_ts,
-    });
-    if modifiers.alt() {
-        harness.deliver_to_first(SurfaceEvent::Key {
-            state: KeyState::Released,
-            event: KeyEvent::named(NamedKey::Alt, PhysicalKey::Code(KeyCode::AltLeft)),
-            modifiers: Modifiers::NONE,
-            timestamp: up_ts,
-        });
-    }
-    if modifiers.control() {
-        harness.deliver_to_first(SurfaceEvent::Key {
-            state: KeyState::Released,
-            event: KeyEvent::named(NamedKey::Control, PhysicalKey::Code(KeyCode::ControlLeft)),
-            modifiers: Modifiers::NONE,
-            timestamp: up_ts,
-        });
-    }
-    pump_frames(harness);
-}
-
-pub(super) fn type_chars(harness: &mut Harness<Box<dyn AppHandler>>, text: &str, ts: &Cell<u64>) {
-    for ch in text.chars() {
-        let buf = ch.to_string();
-        send_key(harness, KeyEvent::character(buf), Modifiers::NONE, ts);
-    }
-}
-
-pub(super) fn wait_until(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    timeout: Duration,
-    mut condition: impl FnMut(&Harness<Box<dyn AppHandler>>) -> bool,
-) -> bool {
-    let deadline = Instant::now() + timeout;
-    while !condition(harness) {
-        if Instant::now() >= deadline {
-            return false;
-        }
-        harness.advance(Duration::from_millis(30));
-        harness.pump();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    pump_frames(harness);
-    true
+    gds::e2e::driver::send_hover(harness, Point::new(CssPx(980.0), CssPx(640.0)), ts);
 }
 
 pub(super) fn capture_checkpoint(
@@ -325,51 +144,4 @@ pub(super) fn capture_checkpoint(
         "checkpoint {name}: unexpected open Role::Dialog remained mounted"
     );
     write_snapshot_files(name, semantic, capture, artifacts)
-}
-
-pub(super) fn open_secondary_and_wait(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    open_fn: impl FnOnce(),
-) -> Result<Arc<OffscreenSurface>> {
-    let existing: HashSet<SurfaceId> = harness
-        .platform()
-        .offscreens()
-        .iter()
-        .map(|s| Surface::id(s.as_ref()))
-        .collect();
-    open_fn();
-    ensure!(
-        wait_until(harness, Duration::from_secs(3), |h| {
-            h.platform()
-                .offscreens()
-                .iter()
-                .any(|s| !existing.contains(&Surface::id(s.as_ref())))
-        }),
-        "secondary window surface did not open"
-    );
-    let surface = harness
-        .platform()
-        .offscreens()
-        .into_iter()
-        .find(|s| !existing.contains(&Surface::id(s.as_ref())))
-        .context("secondary window surface missing after wait")?;
-    let id = Surface::id(surface.as_ref());
-    surface.set_a11y_listener(true);
-    harness.deliver(id, SurfaceEvent::Focused(true));
-    pump_frames(harness);
-    Ok(surface)
-}
-
-pub(super) fn close_secondary(
-    harness: &mut Harness<Box<dyn AppHandler>>,
-    surface: &Arc<OffscreenSurface>,
-) {
-    let id = Surface::id(surface.as_ref());
-    harness.deliver(id, SurfaceEvent::CloseRequested);
-    pump_frames(harness);
-    if let Some(primary) = harness.platform().offscreens().first() {
-        let pid = Surface::id(primary.as_ref());
-        harness.deliver(pid, SurfaceEvent::Focused(true));
-        pump_frames(harness);
-    }
 }

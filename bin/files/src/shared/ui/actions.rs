@@ -274,11 +274,11 @@ impl Command {
     #[must_use]
     pub fn matches(self, event: &KeyEvent, modifiers: Modifiers) -> bool {
         let primary = self.shortcut();
-        if matches_shortcut(&primary, event, modifiers) {
+        if primary.matches_event(event, modifiers) {
             return true;
         }
         self.compatibility_shortcut()
-            .is_some_and(|shortcut| matches_shortcut(&shortcut, event, modifiers))
+            .is_some_and(|shortcut| shortcut.matches_event(event, modifiers))
     }
 
     /// Resolve a workspace command from a `zgui` key event and modifier state.
@@ -319,12 +319,6 @@ impl From<Command> for Shortcut {
     fn from(command: Command) -> Self {
         command.shortcut()
     }
-}
-
-fn matches_shortcut(shortcut: &Shortcut, event: &KeyEvent, modifiers: Modifiers) -> bool {
-    shortcut.matches(&event.key, modifiers)
-        || (!shortcut.modifiers.held().is_empty()
-            && shortcut.matches(&event.key_without_modifiers, modifiers))
 }
 
 /// Direct binding for the `position + 1`-th file tab (`Ctrl+1`..`Ctrl+9`).

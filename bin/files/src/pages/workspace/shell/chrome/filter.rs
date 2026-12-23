@@ -7,7 +7,10 @@ use gds::ui::interaction::keytips::{self, HintPlacement};
 use gds::ui::page::PageNoticeProps;
 use gds::ui::segmented::{SegmentedControlProps, SegmentedOption, SegmentedSize};
 use gds::ui::window::{HeightTier, WidthTier};
-use gds::ui::{IconName, IconProps, SeparatorOrientation, SeparatorProps, SpinnerProps};
+use gds::ui::{
+    BannerTone, IconName, IconProps, InlineBannerProps, SeparatorOrientation, SeparatorProps,
+    SpinnerProps,
+};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::view::{events, install_stylesheet as install_sheet};
@@ -422,32 +425,34 @@ impl Chrome<'_> {
     pub(in crate::pages::workspace) fn search_alert_notice(&self) -> Option<AnyView> {
         install_chrome_stylesheets();
         Collections::install_surfaces_stylesheet();
-        let message = self.0.read(|state| {
+        let (tone, message) = self.0.read(|state| {
             let search = state.tab().active_search()?;
             if !search.has_active_query() {
                 return None;
             }
             match search.status {
-                SearchStatus::Done if search.stats.truncated => Some(gds::t!(
-                    "search-truncated",
-                    matched = search.matched_count as i64
+                SearchStatus::Done if search.stats.truncated => Some((
+                    BannerTone::Warning,
+                    gds::t!("search-truncated", matched = search.matched_count as i64),
                 )),
-                SearchStatus::Failed => Some(gds::t!(
-                    "search-failed",
-                    error = search.error.clone().unwrap_or_default()
+                SearchStatus::Failed => Some((
+                    BannerTone::Error,
+                    gds::t!(
+                        "search-failed",
+                        error = search.error.clone().unwrap_or_default()
+                    ),
                 )),
                 SearchStatus::Idle | SearchStatus::Searching | SearchStatus::Done => None,
             }
         })?;
         Some(AnyView::new(view! {
-            PageNotice(class = "gds-files-collection-notice gds-files-search-notice") {
-                row(class = "gds-files-collection-notice__lead") {
-                    text(
-                        class = "gds-files-collection-notice__text",
-                        a11y:role = Role::Label,
-                        a11y:value = message.clone(),
-                    ) {{message}}
-                }
+            PageNotice {
+                InlineBanner(
+                    tone = tone,
+                    compact = true,
+                    summary = Signal::stored_local(message),
+                    class = "gds-files-collection-notice gds-files-search-notice",
+                )
             }
         }))
     }

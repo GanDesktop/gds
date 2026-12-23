@@ -7,10 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::{
-    fs::{CWD, RenameFlags},
-    io::Errno,
-};
+use rustix::{fs::CWD, io::Errno};
 
 use super::super::snapshot::Snapshot;
 use super::{
@@ -87,12 +84,6 @@ impl Prepared {
         })
     }
 
-    /// # Errors
-    /// Returns the kernel's atomic rename failure. No replacing-rename fallback is used.
-    fn rename_no_replace(source: &Path, destination: &Path) -> Result<(), Errno> {
-        rustix::fs::renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE)
-    }
-
     /// Atomically replaces a non-directory `destination` with `source` via POSIX `renameat`.
     /// The kernel rejects replacing an existing directory with `EISDIR` / `ENOTEMPTY`.
     ///
@@ -104,7 +95,7 @@ impl Prepared {
 
     #[cfg(target_os = "linux")]
     pub(super) fn rename_exchange(left: &Path, right: &Path) -> Result<(), Errno> {
-        rustix::fs::renameat_with(CWD, left, CWD, right, RenameFlags::EXCHANGE)
+        rustix::fs::renameat_with(CWD, left, CWD, right, rustix::fs::RenameFlags::EXCHANGE)
     }
 
     /// Validates destination according to `policy` before starting a copy or replacing move.
@@ -190,14 +181,14 @@ impl Prepared {
         #[cfg(target_os = "linux")] mut exchange: impl FnMut(&Path, &Path) -> Result<(), Errno>,
     ) -> Result<CommitDisposition, CommitError> {
         let Some(expected) = expected_replace else {
-            Self::rename_no_replace(staged_payload, &self.destination)
+            super::super::rename_no_replace(staged_payload, &self.destination)
                 .map_err(|error| CommitError::Failed(self.rename_error(error)))?;
             return Ok(CommitDisposition::Created);
         };
 
         match Snapshot::capture(&self.destination) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Self::rename_no_replace(staged_payload, &self.destination)
+                super::super::rename_no_replace(staged_payload, &self.destination)
                     .map_err(|err| CommitError::Failed(self.rename_error(err)))?;
                 return Ok(CommitDisposition::Created);
             }
@@ -240,7 +231,7 @@ impl Prepared {
                     };
                 }
                 Err(Errno::NOENT) => {
-                    Self::rename_no_replace(staged_payload, &self.destination)
+                    super::super::rename_no_replace(staged_payload, &self.destination)
                         .map_err(|error| CommitError::Failed(self.rename_error(error)))?;
                     return Ok(CommitDisposition::Created);
                 }
@@ -399,7 +390,7 @@ impl Item {
         #[cfg(target_os = "linux")] exchange: impl FnMut(&Path, &Path) -> Result<(), Errno>,
     ) -> SameDeviceMove {
         let Some(expected) = expected_replace else {
-            return match Prepared::rename_no_replace(&prepared.source, &prepared.destination) {
+            return match super::super::rename_no_replace(&prepared.source, &prepared.destination) {
                 Ok(()) => {
                     SameDeviceMove::Finished(TransferOutcome::Completed(CommittedDestination {
                         disposition: CommitDisposition::Created,
@@ -421,7 +412,7 @@ impl Item {
             Err(error) => return SameDeviceMove::Finished(TransferOutcome::Failed(error)),
         };
         let staged_source = stage.payload();
-        match Prepared::rename_no_replace(&prepared.source, &staged_source) {
+        match super::super::rename_no_replace(&prepared.source, &staged_source) {
             Ok(()) => {}
             Err(Errno::XDEV) => {
                 if let Err(cleanup_err) = stage.finish_ok() {
@@ -459,7 +450,7 @@ impl Item {
             Err(CommitError::Failed(error)) => {
                 // Restore the user's source entry before removing staging. If restoration fails,
                 // preserve the staging directory so the source is never deleted.
-                match Prepared::rename_no_replace(&staged_source, &prepared.source) {
+                match super::super::rename_no_replace(&staged_source, &prepared.source) {
                     Ok(()) => {
                         SameDeviceMove::Finished(TransferOutcome::Failed(stage.finish_err(error)))
                     }

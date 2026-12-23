@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::Error;
+use crate::persistence::lock_file::{self, LockError};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCK_POLL: Duration = Duration::from_millis(10);
@@ -149,48 +150,28 @@ pub(super) fn acquire_lock(
     is_cancelled: impl Fn() -> bool,
 ) -> io::Result<std::fs::File> {
     let deadline = Instant::now() + timeout;
-    loop {
-        if is_cancelled() {
-            return Err(io::Error::new(
+    lock_file::acquire_until(&file, deadline, LOCK_POLL, is_cancelled).map_err(
+        |error| match error {
+            LockError::Cancelled => io::Error::new(
                 io::ErrorKind::Interrupted,
                 "database initialization lock cancelled",
-            ));
-        }
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "timed out waiting for database initialization lock",
-                    ));
-                }
-                std::thread::sleep(LOCK_POLL);
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-        }
-    }
+            ),
+            LockError::TimedOut => io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for database initialization lock",
+            ),
+            LockError::Io(error) => error,
+        },
+    )?;
+    Ok(file)
 }
 
 pub(super) async fn lock(
     tasks: &crate::service::task_manager::Scope,
     path: &Path,
 ) -> Result<std::fs::File, Error> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let path = Path::new(&name);
-    check_file(tokio::fs::symlink_metadata(path).await)?;
-    let mut open = tokio::fs::OpenOptions::new();
-    open.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    open.mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC);
-    let file = open
-        .open(path)
-        .await
-        .map_err(map_open_error)?
-        .into_std()
-        .await;
+    let lock_path = lock_file::sidecar_path(path);
+    check_file(tokio::fs::symlink_metadata(&lock_path).await)?;
     // MigrationSet reads applied IDs before executing migrations. Serialize
     // initialization across processes; closing this file releases the lock.
     let cancel = tasks.token();
@@ -202,9 +183,13 @@ pub(super) async fn lock(
         .into());
     }
     let file = tasks
-        .spawn_blocking_named("Lock database initialization", move || {
-            acquire_lock(file, LOCK_TIMEOUT, || cancel.is_cancelled())
-        })
+        .spawn_blocking_named(
+            "Lock database initialization",
+            move || -> Result<std::fs::File, Error> {
+                let file = lock_file::open(&lock_path).map_err(map_open_error)?;
+                acquire_lock(file, LOCK_TIMEOUT, || cancel.is_cancelled()).map_err(Error::from)
+            },
+        )
         .await
         .map_err(|error| {
             if matches!(error, crate::service::task_manager::Error::Closed(_)) {

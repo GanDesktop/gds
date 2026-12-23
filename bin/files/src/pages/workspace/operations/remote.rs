@@ -24,6 +24,7 @@ use super::super::{
     },
 };
 use super::{
+    archive_preview::{PreviewStage, PreviewStageLabels, StagedPreview, stage_and_seal_preview},
     launch::RecentPolicy,
     lifecycle::{Lifecycle, preview_slice},
 };
@@ -34,10 +35,7 @@ use crate::{
     },
     features::{
         connect_server::Intent,
-        file_operations::{
-            PreviewDirGuard,
-            remote::{self as remote_transfer, Resource},
-        },
+        file_operations::remote::{self as remote_transfer, Resource},
         pick_files,
     },
     shared::i18n,
@@ -281,68 +279,52 @@ impl RemoteOps<'_> {
         let (updates_tx, updates_rx) = watch::channel(remote_transfer::Progress::default());
         drop(
             spawn_scope.spawn_named("Download remote preview", async move {
-                let outcome = async {
-                    if cancel.is_cancelled() {
-                        return PreviewOutcome::Cancelled;
-                    }
-                    let allocated = match scope
-                        .spawn_blocking_named("Prepare remote preview cache", move || {
-                            previews.store()?.allocate()
-                        })
-                        .await
-                    {
-                        Ok(Ok(dir)) => dir,
-                        Ok(Err(error)) => return PreviewOutcome::Failed(error.to_string()),
-                        Err(error) => return PreviewOutcome::Failed(error.to_string()),
-                    };
-                    let mut preview_guard = PreviewDirGuard::new(scope.clone(), allocated);
-                    if cancel.is_cancelled() {
-                        preview_guard.cleanup_now().await;
-                        return PreviewOutcome::Cancelled;
-                    }
-                    let dir_path = preview_guard
-                        .path()
-                        .expect("allocated preview directory")
-                        .to_path_buf();
-                    let expected_file = dir_path.join(address.name());
-                    let report = remote_transfer::copy(
-                        scope.clone(),
-                        vec![Resource::Remote { address, session }],
-                        Resource::Local(dir_path),
-                        remote_transfer::CopyOptions { buffer_size },
-                        cancel.clone(),
-                        updates_tx,
-                    )
-                    .await;
-                    if report.cancelled {
-                        preview_guard.cleanup_now().await;
-                        return PreviewOutcome::Cancelled;
-                    }
-                    if !report.failures.is_empty() || report.completed.is_empty() {
-                        preview_guard.cleanup_now().await;
-                        let detail = report
-                            .failures
-                            .into_iter()
-                            .map(|(item, err)| format!("{item}: {err}"))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        return PreviewOutcome::Failed(detail);
-                    }
-                    let preview_dir = preview_guard
-                        .take()
-                        .expect("preview directory available for sealing");
-                    match scope
-                        .spawn_blocking_named("Seal remote preview", move || {
-                            preview_dir.seal_and_register(&expected_file)
-                        })
-                        .await
-                    {
-                        Ok(Ok(sealed_path)) => PreviewOutcome::Ready(sealed_path),
-                        Ok(Err(error)) => PreviewOutcome::Failed(error.to_string()),
-                        Err(error) => PreviewOutcome::Failed(error.to_string()),
-                    }
-                }
+                let copy_scope = scope.clone();
+                let copy_cancel = cancel.clone();
+                let staged = stage_and_seal_preview(
+                    scope,
+                    previews,
+                    cancel,
+                    PreviewStageLabels {
+                        subdir: None,
+                        allocate: "Prepare remote preview cache",
+                        seal: "Seal remote preview",
+                    },
+                    move |dir_path| async move {
+                        let expected_file = dir_path.join(address.name());
+                        let report = remote_transfer::copy(
+                            copy_scope,
+                            vec![Resource::Remote { address, session }],
+                            Resource::Local(dir_path),
+                            remote_transfer::CopyOptions { buffer_size },
+                            copy_cancel,
+                            updates_tx,
+                        )
+                        .await;
+                        if report.cancelled {
+                            return PreviewStage::Cancelled;
+                        }
+                        if !report.failures.is_empty() || report.completed.is_empty() {
+                            let detail = report
+                                .failures
+                                .into_iter()
+                                .map(|(item, err)| format!("{item}: {err}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            return PreviewStage::Failed(detail);
+                        }
+                        PreviewStage::Ready(expected_file)
+                    },
+                    std::convert::identity,
+                )
                 .await;
+                let outcome = match staged {
+                    StagedPreview::Ready(sealed_path) => PreviewOutcome::Ready(sealed_path),
+                    StagedPreview::Cancelled => PreviewOutcome::Cancelled,
+                    StagedPreview::Io(error) => PreviewOutcome::Failed(error.to_string()),
+                    StagedPreview::TaskFailed(error) => PreviewOutcome::Failed(error.to_string()),
+                    StagedPreview::Failed(detail) => PreviewOutcome::Failed(detail),
+                };
                 let _ = tx.send(outcome);
             }),
         );

@@ -379,20 +379,17 @@ fn probe_webp_frames(bytes: &[u8]) -> Option<u32> {
 }
 
 fn probe_apng_frames(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 8 || bytes[..8] != container::PNG_SIG {
-        return None;
-    }
-    let mut pos = 8usize;
-    while let Ok(chunk) = container::read_png_chunk(bytes, &mut pos, false) {
-        if &chunk.kind == b"IDAT" || &chunk.kind == b"IEND" {
-            break;
-        }
-        if &chunk.kind == b"acTL" && chunk.data.len() == 8 {
-            let num_frames = u32::from_be_bytes(chunk.data[..4].try_into().ok()?);
-            return (num_frames > 0).then_some(num_frames);
-        }
-    }
-    None
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(bytes),
+        png::Limits {
+            bytes: usize::try_from(MAX_INSPECT_ALLOC_BYTES).unwrap_or(usize::MAX),
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let reader = decoder.read_info().ok()?;
+    let num_frames = reader.info().animation_control()?.num_frames;
+    (num_frames > 0).then_some(num_frames)
 }
 
 /// Builds a sanitized Little-Endian TIFF payload suitable for `ImageEncoder::set_exif_metadata`.

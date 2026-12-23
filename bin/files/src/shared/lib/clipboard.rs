@@ -2,6 +2,7 @@
 //! backed by an in-process `Snapshot` cache and unfocused fallback for headless/Weston runs.
 
 mod native;
+mod ops;
 mod protocol;
 mod state;
 mod uri;
@@ -25,12 +26,13 @@ use gds::{
     app::Gds,
     service::{desktop::file_transfer, task_manager::Scope},
 };
-use native::{EncodedSnapshot, NativeClipboard};
+use native::NativeClipboard;
+use ops::ClipboardSnapshot;
 use protocol::Formats;
 use serde::{Deserialize, Serialize};
 use state::{Cache, OfferProbe, ProbedOffer};
 use zgui::platform::{ClipboardError, ClipboardMimeOffer};
-use zgui::prelude::{ClipboardKind, LocalStorage, RwSignal, try_use_clipboard};
+use zgui::prelude::{LocalStorage, RwSignal, try_use_clipboard};
 use zgui::reactive::{on_cleanup_local, prelude::*, spawn_local};
 
 /// Encodes local filesystem `paths` as `(text/uri-list, text/plain;charset=utf-8)` payloads for
@@ -90,7 +92,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn can_cancel(&self) -> bool {
-        self.mode == Mode::Cut && self.identity.is_owned()
+        ClipboardSnapshot::can_cancel_owned(self)
     }
 
     /// # Errors
@@ -126,34 +128,9 @@ impl Snapshot {
         Ok(unique)
     }
 
+    #[cfg(test)]
     fn excluding(&self, current: &Self, removed: &[PathBuf]) -> Option<Vec<PathBuf>> {
-        if self != current {
-            return None;
-        }
-        let removed: HashSet<&Path> = removed.iter().map(PathBuf::as_path).collect();
-        let remaining: Vec<_> = self
-            .paths
-            .iter()
-            .filter(|path| !removed.contains(path.as_path()))
-            .cloned()
-            .collect();
-        (remaining.len() != self.paths.len()).then_some(remaining)
-    }
-
-    fn remaining_after(&self, current: &Self, succeeded: &[PathBuf]) -> Option<Vec<PathBuf>> {
-        // Foreign offers have no per-copy identity. Do not overwrite their owner,
-        // even if another copy happens to contain exactly the same path list.
-        if self.mode != Mode::Cut || !self.identity.is_owned() || self != current {
-            return None;
-        }
-        let completed: HashSet<&Path> = succeeded.iter().map(PathBuf::as_path).collect();
-        let remaining: Vec<_> = self
-            .paths
-            .iter()
-            .filter(|path| !completed.contains(path.as_path()))
-            .cloned()
-            .collect();
-        (remaining.len() != self.paths.len()).then_some(remaining)
+        ClipboardSnapshot::excluding_items(self, current, removed)
     }
 }
 
@@ -187,12 +164,6 @@ pub(crate) enum Payload {
     Uris(UriSnapshot),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RemovalScope {
-    ExplicitUserRemoval,
-    CompletedCut,
-}
-
 #[derive(Clone)]
 pub(crate) struct Clipboard(Rc<ClipboardState>);
 
@@ -222,25 +193,13 @@ impl Drop for RefreshGuard {
     }
 }
 
-pub(super) fn should_use_local_fallback(error: &ClipboardError) -> bool {
+fn should_use_local_fallback(error: &ClipboardError) -> bool {
     matches!(
         error,
         ClipboardError::NotFocused(_)
             | ClipboardError::UnsupportedFormat(_)
             | ClipboardError::UnsupportedKind(_)
     )
-}
-
-fn select_remaining(
-    expected: &Snapshot,
-    current: &Snapshot,
-    removed: &[PathBuf],
-    scope: RemovalScope,
-) -> Option<Vec<PathBuf>> {
-    match scope {
-        RemovalScope::ExplicitUserRemoval => expected.excluding(current, removed),
-        RemovalScope::CompletedCut => expected.remaining_after(current, removed),
-    }
 }
 
 async fn check_paths_accessible(scope: Scope, paths: Vec<PathBuf>) -> bool {
@@ -278,20 +237,20 @@ impl Clipboard {
         })
     }
 
-    pub(super) fn changed(&self) {
+    fn changed(&self) {
         self.0
             .revision
             .try_update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    pub(super) fn ensure_open(&self) -> Result<(), Error> {
+    fn ensure_open(&self) -> Result<(), Error> {
         if self.0.app.tasks().is_shutting_down() {
             return Err(Error::Closed);
         }
         Ok(())
     }
 
-    pub(super) fn next_write_seq(&self) -> u64 {
+    fn next_write_seq(&self) -> u64 {
         let next = self.0.write_seq.get().wrapping_add(1);
         self.0.write_seq.set(next);
         next
@@ -440,49 +399,7 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid selections, encoding limits, or platform clipboard errors.
     pub async fn write(&self, mode: Mode, paths: Vec<PathBuf>) -> Result<Snapshot, Error> {
-        self.ensure_open()?;
-        let snapshot = Snapshot::new(mode, paths)?;
-        let EncodedSnapshot {
-            snapshot: written,
-            entries,
-        } = NativeClipboard::encode_snapshot(&snapshot)?;
-        let lazy = NativeClipboard::portal_lazy_providers(
-            self.0.app.tasks().scope(),
-            written.paths.clone(),
-        );
-        let seq = self.next_write_seq();
-        if let Some(clip) = try_use_clipboard() {
-            match clip
-                .write_mime_with_providers(ClipboardKind::Standard, entries, lazy, None)
-                .await
-            {
-                Ok(()) => {
-                    if self.0.write_seq.get() == seq {
-                        self.0.cache.borrow_mut().record_write(&written);
-                        self.changed();
-                    }
-                    return Ok(written);
-                }
-                Err(error) if should_use_local_fallback(&error) => {
-                    tracing::warn!(%error, "system clipboard write_mime fell back to in-process cache");
-                    let baseline = NativeClipboard::probe_revision(&clip).await;
-                    if self.0.write_seq.get() == seq {
-                        self.0
-                            .cache
-                            .borrow_mut()
-                            .record_local_write(&written, baseline);
-                        self.changed();
-                    }
-                    return Ok(written);
-                }
-                Err(error) => return Err(Error::Platform(error)),
-            }
-        }
-        if self.0.write_seq.get() == seq {
-            self.0.cache.borrow_mut().record_local_write(&written, None);
-            self.changed();
-        }
-        Ok(written)
+        self.write_snapshot(mode, paths).await
     }
 
     async fn retrieve_portal_snapshot(&self, key: String) -> Result<Snapshot, Error> {
@@ -590,11 +507,7 @@ impl Clipboard {
     /// # Errors
     /// Reports invalid remaining paths, encoding failures, or clipboard write errors.
     pub async fn remove(&self, expected: Arc<Snapshot>, paths: Vec<PathBuf>) -> Result<(), Error> {
-        let result = self
-            .remove_paths(expected, paths, RemovalScope::ExplicitUserRemoval)
-            .await;
-        self.refresh();
-        result
+        self.remove_snapshot(expected, paths).await
     }
 
     /// # Errors
@@ -604,133 +517,7 @@ impl Clipboard {
         expected: Snapshot,
         succeeded: Vec<PathBuf>,
     ) -> Result<(), Error> {
-        let snapshot = expected.clone();
-        let removed = succeeded.clone();
-        let result = self
-            .remove_paths(Arc::new(expected), succeeded, RemovalScope::CompletedCut)
-            .await;
-        if result.is_ok() {
-            self.0.cache.borrow_mut().note_pasted(&snapshot, &removed);
-            self.changed();
-            self.refresh();
-        }
-        result
-    }
-
-    async fn remove_paths(
-        &self,
-        expected: Arc<Snapshot>,
-        removed: Vec<PathBuf>,
-        scope: RemovalScope,
-    ) -> Result<(), Error> {
-        self.ensure_open()?;
-        if scope == RemovalScope::CompletedCut && (!expected.can_cancel() || removed.is_empty()) {
-            return Ok(());
-        }
-        let Some(clip) = try_use_clipboard() else {
-            self.remove_from_local_cache(&expected, &removed, scope)?;
-            return Ok(());
-        };
-        match NativeClipboard::read_offer(&clip).await {
-            Ok(Some(offer)) => {
-                self.ensure_open()?;
-                if let Some(current) = NativeClipboard::decode_snapshot(&offer)? {
-                    let Some(remaining) = select_remaining(&expected, &current, &removed, scope)
-                    else {
-                        return Ok(());
-                    };
-                    let (next_snapshot, entries, lazy) = if remaining.is_empty() {
-                        (None, Vec::new(), Vec::new())
-                    } else {
-                        let next = Snapshot::new(expected.mode, remaining)?;
-                        let EncodedSnapshot {
-                            snapshot: written,
-                            entries,
-                        } = NativeClipboard::encode_snapshot(&next)?;
-                        let lazy = NativeClipboard::portal_lazy_providers(
-                            self.0.app.tasks().scope(),
-                            written.paths.clone(),
-                        );
-                        (Some(written), entries, lazy)
-                    };
-                    let seq = self.next_write_seq();
-                    match clip
-                        .write_mime_with_providers(
-                            ClipboardKind::Standard,
-                            entries,
-                            lazy,
-                            Some(offer.revision),
-                        )
-                        .await
-                    {
-                        Ok(()) => {
-                            if self.0.write_seq.get() == seq {
-                                let mut cache = self.0.cache.borrow_mut();
-                                match next_snapshot {
-                                    Some(written) => cache.record_write(&written),
-                                    None => cache.clear(),
-                                }
-                                drop(cache);
-                                self.changed();
-                            }
-                            return Ok(());
-                        }
-                        Err(ClipboardError::Changed(_)) => return Ok(()),
-                        Err(error) => return Err(Error::Platform(error)),
-                    }
-                }
-                if self
-                    .0
-                    .cache
-                    .borrow()
-                    .fallback_matches_platform(Some(offer.revision))
-                {
-                    self.remove_from_local_cache(&expected, &removed, scope)?;
-                }
-                Ok(())
-            }
-            Ok(None) => {
-                if self.0.cache.borrow().fallback_matches_platform(None) {
-                    self.remove_from_local_cache(&expected, &removed, scope)?;
-                }
-                Ok(())
-            }
-            Err(error) if should_use_local_fallback(&error) => {
-                if self.0.cache.borrow().is_local_fallback() {
-                    self.remove_from_local_cache(&expected, &removed, scope)?;
-                }
-                Ok(())
-            }
-            Err(error) => Err(Error::Platform(error)),
-        }
-    }
-
-    fn remove_from_local_cache(
-        &self,
-        expected: &Snapshot,
-        removed: &[PathBuf],
-        scope: RemovalScope,
-    ) -> Result<(), Error> {
-        let mut cache = self.0.cache.borrow_mut();
-        let Some(current) = cache.current() else {
-            return Ok(());
-        };
-        let Some(remaining) = select_remaining(expected, &current, removed, scope) else {
-            return Ok(());
-        };
-        let baseline = cache.fallback_revision();
-        if remaining.is_empty() {
-            cache.clear();
-        } else {
-            let next = Snapshot::new(expected.mode, remaining)?;
-            let EncodedSnapshot {
-                snapshot: written, ..
-            } = NativeClipboard::encode_snapshot(&next)?;
-            cache.record_local_write(&written, baseline);
-        }
-        drop(cache);
-        self.changed();
-        Ok(())
+        self.finish_cut_snapshot(expected, succeeded).await
     }
 }
 

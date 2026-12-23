@@ -14,7 +14,7 @@
 //! When content probing is disabled or the file is unreadable/empty, conflicts
 //! fall back deterministically without disk I/O.
 
-use std::ffi::OsStr;
+use std::{borrow::Cow, ffi::OsStr};
 
 use super::{
     DetectionSource, MimeDatabase,
@@ -221,49 +221,277 @@ pub(super) fn looks_like_text(bytes: &[u8]) -> bool {
     }
 }
 
+/// Root XML opening element metadata extracted from a bounded header buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct XmlRootElement<'a> {
+    pub(super) namespace_uri: Cow<'a, str>,
+    pub(super) local_name: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum XmlPrefix<'a> {
+    NotXml,
+    PrologOnly,
+    Root(XmlRootElement<'a>),
+}
+
+/// Extract the root XML opening tag's `(namespace_uri, local_name)` from a
+/// bounded (possibly truncated) header buffer without requiring a complete
+/// XML document.
+pub(super) fn extract_xml_root_element(bytes: &[u8]) -> Option<XmlRootElement<'_>> {
+    match scan_xml_prefix(bytes) {
+        XmlPrefix::Root(root) => Some(root),
+        XmlPrefix::PrologOnly | XmlPrefix::NotXml => None,
+    }
+}
+
 /// Lightweight structural check for whether text bytes begin like an XML document
 /// (`<?xml`, `<!DOCTYPE`, or a well-formed root element `<Name...>`), skipping
-/// optional UTF-8 BOM, whitespace, and leading XML comments.
+/// optional UTF-8 BOM, XML whitespace, processing instructions, and comments.
 pub(super) fn looks_like_xml(bytes: &[u8]) -> bool {
-    let mut rest = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    loop {
-        rest = trim_ascii_leading_whitespace(rest);
-        if let Some(after_comment) = rest.strip_prefix(b"<!--") {
-            let Some(end) = find_subslice(after_comment, b"-->") else {
-                return false;
+    !matches!(scan_xml_prefix(bytes), XmlPrefix::NotXml)
+}
+
+/// Shared XML prefix scanner handling UTF-8 BOM, XML whitespace, processing
+/// instructions, comments, `<!DOCTYPE ...>` with internal subsets, Unicode XML
+/// tag/attribute names, and truncated 8 KiB headers.
+fn scan_xml_prefix(bytes: &[u8]) -> XmlPrefix<'_> {
+    let (text, allow_truncated_tag) = match std::str::from_utf8(bytes) {
+        Ok(valid) => (valid, true),
+        Err(error) => {
+            let Ok(valid) = std::str::from_utf8(&bytes[..error.valid_up_to()]) else {
+                return XmlPrefix::NotXml;
             };
-            rest = &after_comment[end + 3..];
+            // Allow a valid multi-byte UTF-8 sequence cut off by the 8 KiB read limit;
+            // invalid UTF-8 later in the body still allows completed prolog/root tags
+            // without accepting an unclosed truncated tag.
+            (valid, error.error_len().is_none())
+        }
+    };
+    let mut rest = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut saw_prolog = false;
+
+    loop {
+        rest = trim_xml_leading_whitespace(rest);
+        if let Some(after_pi) = rest.strip_prefix("<?") {
+            let is_xml_decl = after_pi.strip_prefix("xml").is_some_and(|tail| {
+                tail.chars()
+                    .next()
+                    .is_none_or(|ch| is_xml_whitespace(ch) || ch == '?')
+            });
+            if is_xml_decl {
+                saw_prolog = true;
+            }
+            let Some((pi_body, after_end)) = after_pi.split_once("?>") else {
+                return if saw_prolog {
+                    XmlPrefix::PrologOnly
+                } else {
+                    XmlPrefix::NotXml
+                };
+            };
+            if !pi_body.chars().next().is_some_and(is_xml_name_start) {
+                return if saw_prolog {
+                    XmlPrefix::PrologOnly
+                } else {
+                    XmlPrefix::NotXml
+                };
+            }
+            rest = after_end;
+            continue;
+        }
+        if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some((_, after_end)) = after_comment.split_once("-->") else {
+                return if saw_prolog {
+                    XmlPrefix::PrologOnly
+                } else {
+                    XmlPrefix::NotXml
+                };
+            };
+            rest = after_end;
+            continue;
+        }
+        if let Some(after_bang) = rest.strip_prefix("<!") {
+            let Some(after_kw) = after_bang
+                .as_bytes()
+                .get(..7)
+                .filter(|kw| kw.eq_ignore_ascii_case(b"doctype"))
+                .and_then(|_| after_bang.get(7..))
+                .filter(|tail| tail.chars().next().is_some_and(is_xml_whitespace))
+            else {
+                return if saw_prolog {
+                    XmlPrefix::PrologOnly
+                } else {
+                    XmlPrefix::NotXml
+                };
+            };
+            saw_prolog = true;
+            let Some(after_doctype) = skip_xml_doctype(after_kw) else {
+                return XmlPrefix::PrologOnly;
+            };
+            rest = after_doctype;
             continue;
         }
         break;
     }
 
-    if rest.starts_with(b"<?xml") || starts_with_ascii_case_insensitive(rest, b"<!doctype") {
-        return true;
-    }
+    let fallback = if saw_prolog {
+        XmlPrefix::PrologOnly
+    } else {
+        XmlPrefix::NotXml
+    };
 
-    // Root element `<TagName...>` (reject JSX fragments `<>`, comparisons `< `, etc.).
-    let Some(after_lt) = rest.strip_prefix(b"<") else {
-        return false;
+    let Some(after_lt) = rest.strip_prefix('<') else {
+        return fallback;
     };
-    let Some(&first) = after_lt.first() else {
-        return false;
+    let Some((tag_name, mut tail)) = split_xml_name(after_lt) else {
+        return fallback;
     };
-    if !(first.is_ascii_alphabetic() || first == b'_') {
-        return false;
+    let (prefix, local_name) = match tag_name.split_once(':') {
+        Some((p, local)) if !p.is_empty() && !local.is_empty() && !local.contains(':') => {
+            (Some(p), local)
+        }
+        Some(_) => return fallback,
+        None => (None, tag_name),
+    };
+
+    let mut found_ns: Option<Cow<'_, str>> = None;
+
+    loop {
+        let trimmed = trim_xml_leading_whitespace(tail);
+        let saw_whitespace = trimmed.len() < tail.len();
+        tail = trimmed;
+
+        if tail.starts_with('>') || tail.starts_with("/>") {
+            return XmlPrefix::Root(XmlRootElement {
+                namespace_uri: found_ns.unwrap_or(Cow::Borrowed("")),
+                local_name,
+            });
+        }
+        if tail.is_empty() {
+            return match found_ns {
+                Some(namespace_uri) if allow_truncated_tag => XmlPrefix::Root(XmlRootElement {
+                    namespace_uri,
+                    local_name,
+                }),
+                _ => fallback,
+            };
+        }
+        if !saw_whitespace {
+            return fallback;
+        }
+
+        let Some((attr_name, after_attr)) = split_xml_name(tail) else {
+            return fallback;
+        };
+        tail = trim_xml_leading_whitespace(after_attr);
+        let Some(after_eq) = tail.strip_prefix('=') else {
+            return fallback;
+        };
+        tail = trim_xml_leading_whitespace(after_eq);
+        let (quote, after_quote) = if let Some(after) = tail.strip_prefix('"') {
+            ('"', after)
+        } else if let Some(after) = tail.strip_prefix('\'') {
+            ('\'', after)
+        } else {
+            return fallback;
+        };
+        let Some((raw_value, after_val)) = after_quote.split_once(quote) else {
+            return match found_ns {
+                Some(namespace_uri) if allow_truncated_tag => XmlPrefix::Root(XmlRootElement {
+                    namespace_uri,
+                    local_name,
+                }),
+                _ => fallback,
+            };
+        };
+        tail = after_val;
+
+        let matches_target_ns = match prefix {
+            None => attr_name == "xmlns",
+            Some(expected) => attr_name.strip_prefix("xmlns:") == Some(expected),
+        };
+        if matches_target_ns && found_ns.is_none() {
+            found_ns = Some(decode_xml_attr_value(raw_value));
+        }
     }
-    let name_len = after_lt
-        .iter()
-        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
-        .count();
-    let Some(&after_name) = after_lt.get(name_len) else {
-        return false;
-    };
-    if !matches!(after_name, b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n') {
-        return false;
+}
+
+fn split_xml_name(input: &str) -> Option<(&str, &str)> {
+    let first = input.chars().next()?;
+    if !is_xml_name_start(first) {
+        return None;
     }
-    // Require a closing `>` within the sampled header so stray `<ident` expressions fail.
-    after_lt[name_len..].contains(&b'>')
+    let name_len: usize = input
+        .chars()
+        .take_while(|&ch| is_xml_name_char(ch))
+        .map(char::len_utf8)
+        .sum();
+    Some(input.split_at(name_len))
+}
+
+fn skip_xml_doctype(after_doctype: &str) -> Option<&str> {
+    let bytes = after_doctype.as_bytes();
+    let mut idx = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut quote: Option<u8> = None;
+
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        if let Some(active_quote) = quote {
+            if byte == active_quote {
+                quote = None;
+            }
+            idx += 1;
+            continue;
+        }
+        if bracket_depth > 0
+            && let Some(after_comment) = bytes[idx..].strip_prefix(b"<!--")
+        {
+            let end = after_comment
+                .windows(3)
+                .position(|window| window == b"-->")?;
+            idx += 4 + end + 3;
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' => quote = Some(byte),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'>' if bracket_depth == 0 => return after_doctype.get(idx + 1..),
+            _ => {}
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn decode_xml_attr_value(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('&') {
+        return Cow::Borrowed(raw);
+    }
+    Cow::Owned(
+        raw.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+fn is_xml_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\r' | '\n')
+}
+
+fn trim_xml_leading_whitespace(input: &str) -> &str {
+    input.trim_start_matches(is_xml_whitespace)
+}
+
+fn is_xml_name_start(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_'
+}
+
+fn is_xml_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':')
 }
 
 fn is_shadowed_by_linguist(db: &MimeDatabase, name: &OsStr, system_mime: &str) -> bool {
@@ -310,29 +538,6 @@ fn candidate_matches_structure(
         return false;
     }
     true
-}
-
-fn trim_ascii_leading_whitespace(mut bytes: &[u8]) -> &[u8] {
-    while let Some((&first, tail)) = bytes.split_first() {
-        if first.is_ascii_whitespace() {
-            bytes = tail;
-        } else {
-            break;
-        }
-    }
-    bytes
-}
-
-fn starts_with_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .get(..needle.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle))
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 #[cfg(test)]

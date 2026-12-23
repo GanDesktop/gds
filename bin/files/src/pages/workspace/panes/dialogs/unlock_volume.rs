@@ -5,27 +5,25 @@ use std::{cell::Cell, rc::Rc};
 use gds::service::remote::keyring;
 use gds::t;
 use gds::ui::feedback::dialog::{
-    DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
-    handle_dialog_key_down,
+    DialogActionsProps, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
 };
 use gds::ui::field::PasswordFieldProps;
 use gds::ui::forms::checkbox::bool_binding;
-use gds::ui::{CheckboxProps, IconName, IconProps};
+use gds::ui::{CheckboxProps, IconName, IconProps, ImeComposition, support::install_mount_focus};
 use zgui::prelude::*;
-use zgui::reactive::{
-    RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local, spawn_local,
-};
-use zgui::view::{EventCx, ListenerOptions, events, install_stylesheet};
-use zgui::vocab::{Key, NamedKey, Role};
+use zgui::reactive::{RwSignal, Signal, on_cleanup_local, spawn_local};
+use zgui::view::install_stylesheet;
+use zgui::vocab::Role;
 use zgui::{include_css, view};
 
-use crate::pages::workspace::{
-    panes::ImeComposition,
-    state::{
-        context::Context,
-        model::{Prompt, UnlockSubmission, UnlockVolumeRequest},
-        name_form::PromptDecisionSlot,
-    },
+use super::shared::{
+    dialog_input_attrs, handle_modal_root_key_down, install_clear_error_on_change,
+    register_submit_cancel_decision,
+};
+use crate::pages::workspace::state::{
+    context::Context,
+    model::{Prompt, UnlockSubmission, UnlockVolumeRequest},
+    name_form::PromptDecisionSlot,
 };
 use crate::shared::i18n;
 
@@ -80,24 +78,10 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     }
 
     if decision_slot.is_some() {
-        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-            let mounted = input_node.get().is_some();
-            if mounted && mounted_before != Some(true) {
-                input_node.focus();
-            }
-            mounted
-        });
-        on_cleanup_local(move || drop(focus_effect));
+        install_mount_focus(input_node, |node| node.focus());
     }
 
-    let clear_error_effect = RenderEffect::new(move |prev: Option<String>| {
-        let current = passphrase.get();
-        if prev.as_deref() != Some(current.as_str()) && prev.is_some() {
-            error.set(None);
-        }
-        current
-    });
-    on_cleanup_local(move || drop(clear_error_effect));
+    install_clear_error_on_change(move || passphrase.get(), error);
 
     let title = i18n::text("device-unlock-title");
     let message = t!("device-unlock-message", name = request.volume.name.clone());
@@ -120,7 +104,7 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
     let ctx_submit = ctx.clone();
     let submit_fn = request.submit;
     let submit_settled = Rc::clone(&settled);
-    let submit_action = Rc::new(move || {
+    let submit_action: Rc<dyn Fn()> = Rc::new(move || {
         if submit_settled.get()
             || !ctx_submit
                 .prompts()
@@ -155,7 +139,7 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
 
     let ctx_cancel = ctx.clone();
     let cancel_settled = settled;
-    let cancel_action = Rc::new(move || {
+    let cancel_action: Rc<dyn Fn()> = Rc::new(move || {
         if cancel_settled.get()
             || !ctx_cancel
                 .prompts()
@@ -168,51 +152,14 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
         ctx_cancel.cancel_prompt();
     });
 
-    let decision_submit = Rc::clone(&submit_action);
-    let decision_cancel = Rc::clone(&cancel_action);
-    let decision_ime = ime.clone();
-    let decision_cb = UnsyncCallback::new(move |decision: DialogDecision| {
-        if decision_ime.is_active() {
-            return;
-        }
-        match decision {
-            DialogDecision::Confirm => decision_submit(),
-            DialogDecision::Cancel | DialogDecision::Dismiss => decision_cancel(),
-        }
-    });
-
-    if let Some(slot) = decision_slot {
-        slot.register(false, Some(ime.flag()), decision_cb);
-    }
-
-    let key_submit = submit_action;
-    let key_cancel = Rc::clone(&cancel_action);
-    let key_ime = ime.clone();
-    let input_attrs = ime.attrs().listener(
-        events::KEY_DOWN,
-        ListenerOptions::DEFAULT,
-        move |event: &mut EventCx<'_, events::KeyDown>| {
-            if key_ime.is_active() {
-                return;
-            }
-            if event.key == Key::Named(NamedKey::Enter)
-                && !event.modifiers.control()
-                && !event.modifiers.alt()
-                && !event.modifiers.meta()
-            {
-                event.prevent_default();
-                event.stop_propagation();
-                key_submit();
-            } else if event.key == Key::Named(NamedKey::Escape) {
-                event.prevent_default();
-                event.stop_propagation();
-                key_cancel();
-            } else {
-                handle_dialog_key_down(false, decision_cb, event);
-            }
-        },
+    let decision_cb = register_submit_cancel_decision(
+        &ime,
+        decision_slot,
+        Rc::clone(&submit_action),
+        Rc::clone(&cancel_action),
     );
-
+    let input_attrs =
+        dialog_input_attrs(&ime, submit_action, Rc::clone(&cancel_action), decision_cb);
     let dialog_cancel = cancel_action;
     let dialog_ime = ime;
 
@@ -220,16 +167,7 @@ pub(in crate::pages::workspace) fn render_unlock_volume_dialog(
         column(
             class = "gds-files-unlock-volume",
             on:key_down = move |event| {
-                if dialog_ime.is_active() {
-                    return;
-                }
-                if event.key == Key::Named(NamedKey::Escape) {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    dialog_cancel();
-                    return;
-                }
-                handle_dialog_key_down(false, decision_cb, event);
+                handle_modal_root_key_down(&dialog_ime, dialog_cancel.as_ref(), decision_cb, event);
             },
         ) {
             DialogHeader {

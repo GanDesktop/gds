@@ -5,14 +5,15 @@ use std::collections::HashSet;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal, UnsyncCallback};
-use zgui::vocab::{Key, NamedKey, Role};
+use zgui::vocab::Role;
 use zgui::{component, view};
 use zgui_ui_primitives::{Binding, Controllable};
 
+use super::calendar_grid::{CalendarGridVariant, CalendarMonthGridProps, is_activate_key};
 use super::date_picker::DatePickerFieldProps;
 use super::datetime_model::{
-    WeekStartDay, build_month_cells, format_date_display, format_month_year, format_year_label,
-    is_zh, month_full_label, month_short_label, shift_month, weekday_short_initials,
+    WeekStartDay, format_month_year, format_year_label, is_zh, month_full_label, month_short_label,
+    shift_month,
 };
 use super::install_field_stylesheets;
 use super::time_field::{HourCycle, TimeFieldProps, TimePrecision};
@@ -97,90 +98,21 @@ pub fn MiniCalendar(
                     )
                 }
             }
-            row(class = "gds-mini-cal__dows") {
-                {show_week_numbers.then(|| AnyView::new(view! {
-                    box(class = "gds-mini-cal__wk-col", a11y:hidden = true) {}
-                }))}
-                {move || {
-                    weekday_short_initials(week_start.get(), is_zh())
-                        .into_iter()
-                        .map(|lbl| AnyView::new(view! {
-                            text(class = "gds-mini-cal__dow") { {lbl} }
-                        }))
-                        .collect::<Vec<_>>()
-                }}
-            }
-            column(class = "gds-mini-cal__grid") {
-                {move || {
-                    let cur = month_ctrl.get();
-                    let ws = week_start.get();
-                    let cells = build_month_cells(cur.year(), cur.month(), ws);
-                    let today_val = today_sig.get();
-                    let sel_val = selected.and_then(|s| s.get());
-                    let marked = marked_dates.get();
-                    let zh = is_zh();
-
-                    cells
-                        .chunks(7)
-                        .map(|week| {
-                            let wk_num = week.first().map_or(1, |c| c.date.iso_week().week());
-                            let week_selected = week_mode
-                                && sel_val.is_some_and(|s| week.iter().any(|c| c.date == s));
-                            let day_views: Vec<AnyView> = week
-                                .iter()
-                                .map(|cell| {
-                                    let d = cell.date;
-                                    let is_today = d == today_val;
-                                    let is_sel = sel_val == Some(d);
-                                    let has_dot = marked.contains(&d);
-                                    let a11y_lbl = format_date_display(d, zh);
-                                    AnyView::new(view! {
-                                        control(
-                                            class = "gds-mini-cal__day",
-                                            tabindex = Focus::Sequential,
-                                            attr:data-outside = (!cell.in_month).then(|| "true".to_owned()),
-                                            attr:data-today = is_today.then(|| "true".to_owned()),
-                                            attr:data-selected = is_sel.then(|| "true".to_owned()),
-                                            a11y:role = Role::Button,
-                                            a11y:label = a11y_lbl,
-                                            on:click = move |_| {
-                                                if let Some(cb) = on_select {
-                                                    cb.run(d);
-                                                }
-                                            },
-                                            on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                                if matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
-                                                    ev.prevent_default();
-                                                    ev.stop_propagation();
-                                                    if let Some(cb) = on_select {
-                                                        cb.run(d);
-                                                    }
-                                                }
-                                            },
-                                        ) {
-                                            text(class = "gds-mini-cal__day-num") { {d.day().to_string()} }
-                                            {has_dot.then(|| AnyView::new(view! {
-                                                box(class = "gds-mini-cal__dot", a11y:hidden = true) {}
-                                            }))}
-                                        }
-                                    })
-                                })
-                                .collect();
-                            AnyView::new(view! {
-                                row(
-                                    class = "gds-mini-cal__week",
-                                    attr:data-week-selected = week_selected.then(|| "true".to_owned()),
-                                ) {
-                                    {show_week_numbers.then(|| AnyView::new(view! {
-                                        text(class = "gds-mini-cal__wk-num") { {format!("{wk_num:02}")} }
-                                    }))}
-                                    {day_views}
-                                }
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                }}
-            }
+            CalendarMonthGrid(
+                year = Signal::derive_local(move || month_ctrl.get().year()),
+                month = Signal::derive_local(move || month_ctrl.get().month()),
+                week_start = week_start,
+                today = today_sig,
+                selected = selected.unwrap_or_else(|| Signal::stored_local(None)),
+                variant = {
+                    CalendarGridVariant::Standalone {
+                        show_week_numbers,
+                        week_mode,
+                        marked_dates,
+                    }
+                },
+                on_select = on_select,
+            )
         }
     }
 }
@@ -259,7 +191,7 @@ pub fn MonthPicker(
                                                 }
                                             },
                                             on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                                if matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
+                                                if is_activate_key(ev) {
                                                     ev.prevent_default();
                                                     ev.stop_propagation();
                                                     if let Some(cb) = on_select {
@@ -354,7 +286,7 @@ pub fn YearPicker(
                                                 }
                                             },
                                             on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                                if matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
+                                                if is_activate_key(ev) {
                                                     ev.prevent_default();
                                                     ev.stop_propagation();
                                                     if let Some(cb) = on_select {

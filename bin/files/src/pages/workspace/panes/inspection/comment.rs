@@ -6,7 +6,7 @@ use gds::ui::field::TextareaFieldProps;
 use gds::{i18n, service::file_tags};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal};
-use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
+use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
@@ -19,6 +19,7 @@ use crate::pages::workspace::{
 };
 
 use super::editor::{StepOutcome, TabPhase};
+use super::tab::{DeferredFocus, TabPhaseSignal, phase_feedback_view};
 
 const COMMENT_SHEET: &str = "gds-files-comment-editor";
 
@@ -34,12 +35,11 @@ struct CommentEditorInner {
     ctx: WeakContext,
     owner: Owner,
     path: RefCell<PathBuf>,
-    input_ref: NodeRef,
+    focus: DeferredFocus,
     draft: RwSignal<String, LocalStorage>,
     original: RefCell<Option<String>>,
-    phase: RwSignal<TabPhase, LocalStorage>,
+    phase: TabPhaseSignal,
     ime: ImeComposition,
-    pending_focus: RefCell<Option<FrameHandle>>,
 }
 
 #[derive(Clone)]
@@ -52,12 +52,11 @@ impl CommentEditor {
                 ctx: ctx.downgrade(),
                 owner: owner.clone(),
                 path: RefCell::new(path),
-                input_ref: NodeRef::new(),
+                focus: DeferredFocus::new(),
                 draft: RwSignal::new_local(String::new()),
                 original: RefCell::new(None),
-                phase: RwSignal::new_local(TabPhase::Loading),
+                phase: TabPhaseSignal::new(TabPhase::Loading),
                 ime: ImeComposition::new(),
-                pending_focus: RefCell::new(None),
             }))
         });
         editor.load(auto_focus);
@@ -93,13 +92,13 @@ impl CommentEditor {
                     Ok(comment) => {
                         *editor.0.original.borrow_mut() = comment.clone();
                         let _ = editor.0.draft.try_set(comment.unwrap_or_default());
-                        let _ = editor.0.phase.try_set(TabPhase::Ready { error: None });
+                        editor.0.phase.set_ready();
                         if auto_focus {
                             editor.focus();
                         }
                     }
                     Err(message) => {
-                        let _ = editor.0.phase.try_set(TabPhase::Unavailable(message));
+                        editor.0.phase.set_unavailable(message);
                     }
                 }
             },
@@ -112,50 +111,16 @@ impl CommentEditor {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 
-    pub(super) fn is_loading(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_loading).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_saving).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_saving)
-            .unwrap_or(false)
-    }
-
-    pub(super) fn available(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_ready).unwrap_or(false)
-    }
-
-    pub(super) fn available_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_ready)
-            .unwrap_or(false)
+    pub(super) fn phase(&self) -> TabPhaseSignal {
+        self.0.phase
     }
 
     pub(super) fn has_changes_untracked(&self) -> bool {
-        self.available_untracked() && self.normalized_draft() != *self.0.original.borrow()
+        self.0.phase.is_ready_untracked() && self.normalized_draft() != *self.0.original.borrow()
     }
 
     pub(super) fn focus(&self) {
-        if self.0.input_ref.is_bound() {
-            self.0.input_ref.focus();
-            return;
-        }
-        let weak = Rc::downgrade(&self.0);
-        let handle = self.0.owner.with(|| {
-            request_frame(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    inner.input_ref.focus();
-                }
-            })
-        });
-        *self.0.pending_focus.borrow_mut() = Some(handle);
+        self.0.focus.focus(&self.0.owner);
     }
 
     pub(super) fn save_result(
@@ -163,7 +128,7 @@ impl CommentEditor {
         #[cfg(unix)] expected_identity: Option<FileIdentity>,
         on_done: impl FnOnce(StepOutcome) + 'static,
     ) {
-        if !self.available_untracked() || self.is_saving_untracked() {
+        if !self.0.phase.is_ready_untracked() || self.0.phase.is_saving_untracked() {
             on_done(StepOutcome::Unchanged);
             return;
         }
@@ -180,7 +145,7 @@ impl CommentEditor {
         let write_value = normalized.clone();
         let weak = Rc::downgrade(&self.0);
 
-        let _ = self.0.phase.try_set(TabPhase::Saving);
+        self.0.phase.set_saving();
 
         let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(StepOutcome)>));
         ctx.blocking(
@@ -205,15 +170,13 @@ impl CommentEditor {
                 match result {
                     Ok(()) => {
                         *editor.0.original.borrow_mut() = normalized;
-                        let _ = editor.0.phase.try_set(TabPhase::Ready { error: None });
+                        editor.0.phase.set_ready();
                         if let Some(callback) = done.borrow_mut().take() {
                             callback(StepOutcome::Saved);
                         }
                     }
                     Err(message) => {
-                        let _ = editor.0.phase.try_set(TabPhase::Ready {
-                            error: Some(message),
-                        });
+                        editor.0.phase.set_error(Some(message));
                         if let Some(callback) = done.borrow_mut().take() {
                             callback(StepOutcome::Failed { committed: false });
                         }
@@ -225,20 +188,24 @@ impl CommentEditor {
 
     pub(super) fn fields(&self, on_enter_submit: impl Fn() + 'static) -> AnyView {
         install_comment_stylesheet();
-        let phase_sig = self.0.phase;
+        let phase = self.0.phase;
         let draft = self.0.draft;
         let ime = self.0.ime.clone();
         ime.reset();
-        let ime_attrs = ime.attrs();
-        let input_ref = self.0.input_ref;
+        let input_ref = self.0.focus.node();
         let submit = Rc::new(on_enter_submit);
-        let disabled =
-            Signal::derive_local(move || !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false));
-        let invalid = Signal::derive_local(move || {
-            phase_sig
-                .try_with(|phase| phase.error().is_some())
-                .unwrap_or(false)
+        let key_attrs = ime.key_down_attrs(move |ev| {
+            if !ev.repeat
+                && ev.key == Key::Named(NamedKey::Enter)
+                && ev.modifiers == Modifiers::CONTROL
+            {
+                ev.prevent_default();
+                ev.stop_propagation();
+                submit();
+            }
         });
+        let disabled = phase.not_ready_signal();
+        let invalid = phase.invalid_signal();
         let draft_value = Signal::derive_local(move || draft.try_get().unwrap_or_default());
 
         AnyView::new(view! {
@@ -250,43 +217,22 @@ impl CommentEditor {
                         draft_value,
                         move |next: String| {
                             let _ = draft.try_set(next);
-                            let _ = phase_sig.try_set(TabPhase::Ready { error: None });
+                            phase.set_ready();
                         },
                     ),
                     placeholder = i18n::text("details-comment-placeholder"),
                     disabled = disabled,
                     invalid = invalid,
-                    {..ime_attrs},
-                    on:key_down = move |ev: &mut zgui::view::EventCx<'_, zgui::view::events::KeyDown>| {
-                        if ev.repeat || ime.is_active() {
-                            return;
-                        }
-                        if ev.key == Key::Named(NamedKey::Enter)
-                            && ev.modifiers == Modifiers::CONTROL
-                        {
-                            ev.prevent_default();
-                            ev.stop_propagation();
-                            submit();
-                        }
-                    },
+                    {..key_attrs},
                 ) {}
-                {move || match phase_sig.try_get() {
-                    Some(TabPhase::Unavailable(err)) | Some(TabPhase::Ready { error: Some(err) }) => {
-                        AnyView::new(view! {
-                            text(class = "gds-files-comment-editor__error") {{err}}
-                        })
-                    }
-                    Some(TabPhase::Loading) => AnyView::new(view! {
-                        text(class = "gds-files-comment-editor__hint") {{i18n::text("loading")}}
-                    }),
-                    Some(TabPhase::Saving) | Some(TabPhase::Ready { error: None }) | None => {
-                        AnyView::new(view! {
-                            text(class = "gds-files-comment-editor__hint") {
-                                {i18n::text("details-comment-hint")}
-                            }
-                        })
-                    }
-                }}
+                {phase_feedback_view(
+                    phase,
+                    "gds-files-comment-editor__error",
+                    "gds-files-comment-editor__hint",
+                    Some("loading"),
+                    None,
+                    Some("details-comment-hint"),
+                )}
             }
         })
     }

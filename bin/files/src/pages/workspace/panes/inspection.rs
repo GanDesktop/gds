@@ -11,6 +11,7 @@ mod dialogs;
 pub(in crate::pages::workspace) mod editor;
 mod info;
 mod permissions;
+mod tab;
 mod tags;
 pub(in crate::pages::workspace) mod thumbnailers;
 

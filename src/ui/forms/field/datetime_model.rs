@@ -1,7 +1,7 @@
 //! Pure calendar/time parsing, localization formatting, grid layout, and slot generation
 //! shared by [`super::DatePickerField`] and [`super::TimePickerField`].
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
+use chrono::{Datelike, Duration, Month, NaiveDate, NaiveTime, Timelike, Weekday};
 
 use crate::app::Gds;
 use crate::i18n::Language;
@@ -64,6 +64,14 @@ const ZH_WEEKDAYS: &[&str] = &[
     "周天",
 ];
 
+const MONTHS_ZH: [&str; 12] = [
+    "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
+];
+
+const MONTHS_EN_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 fn strip_zh_weekday(raw: &str) -> &str {
     let mut s = raw.trim();
     for wd in ZH_WEEKDAYS {
@@ -87,49 +95,8 @@ fn strip_zh_weekday(raw: &str) -> &str {
     s
 }
 
-fn parse_english_month(token: &str) -> Option<u32> {
-    match token.to_ascii_lowercase().as_str() {
-        "jan" | "january" => Some(1),
-        "feb" | "february" => Some(2),
-        "mar" | "march" => Some(3),
-        "apr" | "april" => Some(4),
-        "may" => Some(5),
-        "jun" | "june" => Some(6),
-        "jul" | "july" => Some(7),
-        "aug" | "august" => Some(8),
-        "sep" | "september" => Some(9),
-        "oct" | "october" => Some(10),
-        "nov" | "november" => Some(11),
-        "dec" | "december" => Some(12),
-        _ => None,
-    }
-}
-
-fn is_english_weekday(token: &str) -> bool {
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "mon"
-            | "monday"
-            | "tue"
-            | "tuesday"
-            | "wed"
-            | "wednesday"
-            | "thu"
-            | "thursday"
-            | "fri"
-            | "friday"
-            | "sat"
-            | "saturday"
-            | "sun"
-            | "sunday"
-    )
-}
-
-fn parse_ascii_digits(token: &str, min_len: usize, max_len: usize) -> Option<u32> {
-    if !(min_len..=max_len).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    token.parse::<u32>().ok()
+fn is_four_ascii_digits(token: &str) -> bool {
+    token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn parse_english_month_date(trimmed: &str, reference: NaiveDate) -> Option<NaiveDate> {
@@ -138,26 +105,19 @@ fn parse_english_month_date(trimmed: &str, reference: NaiveDate) -> Option<Naive
         .filter(|s| !s.is_empty())
         .collect();
     let tokens = match tokens.as_slice() {
-        [first, rest @ ..] if is_english_weekday(first) => rest,
+        [first, rest @ ..] if first.parse::<Weekday>().is_ok() => rest,
         slice => slice,
     };
     match tokens {
-        [first, second, y_tok] => {
-            let (month, day) = if let Some(m) = parse_english_month(first) {
-                (m, parse_ascii_digits(second, 1, 2)?)
-            } else {
-                (
-                    parse_english_month(second)?,
-                    parse_ascii_digits(first, 1, 2)?,
-                )
-            };
-            let year = i32::try_from(parse_ascii_digits(y_tok, 4, 4)?).ok()?;
-            NaiveDate::from_ymd_opt(year, month, day)
+        [first, second, year] if is_four_ascii_digits(year) => {
+            let joined = format!("{first} {second} {year}");
+            NaiveDate::parse_from_str(&joined, "%B %d %Y")
+                .or_else(|_| NaiveDate::parse_from_str(&joined, "%d %B %Y"))
+                .ok()
         }
-        [m_tok, d_tok] => {
-            let month = parse_english_month(m_tok)?;
-            let day = parse_ascii_digits(d_tok, 1, 2)?;
-            NaiveDate::from_ymd_opt(reference.year(), month, day)
+        [month, day] => {
+            let joined = format!("{month} {day} {}", reference.year());
+            NaiveDate::parse_from_str(&joined, "%B %d %Y").ok()
         }
         _ => None,
     }
@@ -193,37 +153,17 @@ pub fn parse_flexible_date(raw: &str, reference: NaiveDate) -> Option<NaiveDate>
     };
 
     if cleaned.len() == 8 && cleaned.bytes().all(|b| b.is_ascii_digit()) {
-        let year = cleaned.get(0..4)?.parse::<i32>().ok()?;
-        let month = cleaned.get(4..6)?.parse::<u32>().ok()?;
-        let day = cleaned.get(6..8)?.parse::<u32>().ok()?;
-        return NaiveDate::from_ymd_opt(year, month, day);
+        return NaiveDate::parse_from_str(&cleaned, "%Y%m%d").ok();
     }
 
     let unified = cleaned.replace(['/', '.'], "-");
     let parts: Vec<&str> = unified.split('-').map(str::trim).collect();
     match parts.as_slice() {
-        [y_str, m_str, d_str]
-            if y_str.len() == 4
-                && !m_str.is_empty()
-                && !d_str.is_empty()
-                && y_str.bytes().all(|b| b.is_ascii_digit())
-                && m_str.bytes().all(|b| b.is_ascii_digit())
-                && d_str.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            let year = y_str.parse::<i32>().ok()?;
-            let month = m_str.parse::<u32>().ok()?;
-            let day = d_str.parse::<u32>().ok()?;
-            NaiveDate::from_ymd_opt(year, month, day)
+        [y, m, d] if is_four_ascii_digits(y) => {
+            NaiveDate::parse_from_str(&format!("{y}-{m}-{d}"), "%Y-%m-%d").ok()
         }
-        [m_str, d_str]
-            if !m_str.is_empty()
-                && !d_str.is_empty()
-                && m_str.bytes().all(|b| b.is_ascii_digit())
-                && d_str.bytes().all(|b| b.is_ascii_digit()) =>
-        {
-            let month = m_str.parse::<u32>().ok()?;
-            let day = d_str.parse::<u32>().ok()?;
-            NaiveDate::from_ymd_opt(reference.year(), month, day)
+        [m, d] => {
+            NaiveDate::parse_from_str(&format!("{}-{m}-{d}", reference.year()), "%Y-%m-%d").ok()
         }
         _ => None,
     }
@@ -242,78 +182,36 @@ pub fn parse_flexible_time(raw: &str) -> Option<NaiveTime> {
     }
 
     let (body, meridiem) = if let Some(rest) = trimmed.strip_suffix("am") {
-        (rest.trim(), Some(false))
+        (rest.trim(), Some("am"))
     } else if let Some(rest) = trimmed.strip_suffix("pm") {
-        (rest.trim(), Some(true))
+        (rest.trim(), Some("pm"))
     } else if let Some(rest) = trimmed.strip_suffix('a') {
-        (rest.trim(), Some(false))
+        (rest.trim(), Some("am"))
     } else if let Some(rest) = trimmed.strip_suffix('p') {
-        (rest.trim(), Some(true))
+        (rest.trim(), Some("pm"))
     } else {
         (trimmed, None)
     };
-
     if body.is_empty() {
         return None;
     }
 
-    let (mut hour, minute) = if let Some((h_str, m_str)) = body.split_once(':') {
-        let h_str = h_str.trim();
-        let m_str = m_str.trim();
-        if h_str.is_empty()
-            || m_str.is_empty()
-            || h_str.len() > 2
-            || m_str.len() > 2
-            || !h_str.bytes().all(|b| b.is_ascii_digit())
-            || !m_str.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        (h_str.parse::<u32>().ok()?, m_str.parse::<u32>().ok()?)
+    let (canonical, fmt_24h, fmt_12h) = if let Some((h, m)) = body.split_once(':') {
+        (format!("{}:{}", h.trim(), m.trim()), "%H:%M", "%I:%M %p")
     } else if body.bytes().all(|b| b.is_ascii_digit()) {
         match body.len() {
-            1 | 2 => (body.parse::<u32>().ok()?, 0),
-            3 => (
-                body.get(0..1)?.parse::<u32>().ok()?,
-                body.get(1..3)?.parse::<u32>().ok()?,
-            ),
-            4 => (
-                body.get(0..2)?.parse::<u32>().ok()?,
-                body.get(2..4)?.parse::<u32>().ok()?,
-            ),
+            1 | 2 => (format!("{body}:00"), "%H:%M", "%I:%M %p"),
+            3 => (format!("0{body}"), "%H%M", "%I%M %p"),
+            4 => (body.to_owned(), "%H%M", "%I%M %p"),
             _ => return None,
         }
     } else {
         return None;
     };
 
-    if let Some(is_pm) = meridiem {
-        if !(1..=12).contains(&hour) {
-            return None;
-        }
-        hour = match (hour, is_pm) {
-            (12, false) => 0,
-            (12, true) => 12,
-            (h, false) => h,
-            (h, true) => h + 12,
-        };
-    }
-
-    if hour >= 24 || minute >= 60 {
-        return None;
-    }
-    NaiveTime::from_hms_opt(hour, minute, 0)
-}
-
-fn weekday_label_en(weekday: Weekday) -> &'static str {
-    match weekday {
-        Weekday::Mon => "Mon",
-        Weekday::Tue => "Tue",
-        Weekday::Wed => "Wed",
-        Weekday::Thu => "Thu",
-        Weekday::Fri => "Fri",
-        Weekday::Sat => "Sat",
-        Weekday::Sun => "Sun",
+    match meridiem {
+        Some(ampm) => NaiveTime::parse_from_str(&format!("{canonical} {ampm}"), fmt_12h).ok(),
+        None => NaiveTime::parse_from_str(&canonical, fmt_24h).ok(),
     }
 }
 
@@ -330,21 +228,10 @@ fn weekday_label_zh(weekday: Weekday) -> &'static str {
 }
 
 fn month_full_en(month: u32) -> &'static str {
-    match month {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        12 => "December",
-        _ => "",
-    }
+    u8::try_from(month)
+        .ok()
+        .and_then(|m| Month::try_from(m).ok())
+        .map_or("", |m| m.name())
 }
 
 /// Full localized month label (`"1月"`..`"12月"` in Chinese, `"January"`..`"December"` in English).
@@ -360,39 +247,9 @@ pub fn month_full_label(month: u32, zh: bool) -> &'static str {
 /// Short localized month label (`"1月"`..`"12月"` in Chinese, `"Jan"`..`"Dec"` in English).
 #[must_use]
 pub fn month_short_label(month: u32, zh: bool) -> &'static str {
-    if zh {
-        match month {
-            1 => "1月",
-            2 => "2月",
-            3 => "3月",
-            4 => "4月",
-            5 => "5月",
-            6 => "6月",
-            7 => "7月",
-            8 => "8月",
-            9 => "9月",
-            10 => "10月",
-            11 => "11月",
-            12 => "12月",
-            _ => "",
-        }
-    } else {
-        match month {
-            1 => "Jan",
-            2 => "Feb",
-            3 => "Mar",
-            4 => "Apr",
-            5 => "May",
-            6 => "Jun",
-            7 => "Jul",
-            8 => "Aug",
-            9 => "Sep",
-            10 => "Oct",
-            11 => "Nov",
-            12 => "Dec",
-            _ => "",
-        }
-    }
+    let idx = month.checked_sub(1).and_then(|i| usize::try_from(i).ok());
+    let table = if zh { &MONTHS_ZH } else { &MONTHS_EN_SHORT };
+    idx.and_then(|i| table.get(i).copied()).unwrap_or("")
 }
 
 /// Formats a date for trigger display (`"2027年1月8日 周五"` or `"Fri, Jan 8, 2027"`).
@@ -407,13 +264,7 @@ pub fn format_date_display(date: NaiveDate, zh: bool) -> String {
             weekday_label_zh(date.weekday())
         )
     } else {
-        format!(
-            "{}, {} {}, {}",
-            weekday_label_en(date.weekday()),
-            month_short_label(date.month(), false),
-            date.day(),
-            date.year()
-        )
+        date.format("%a, %b %-d, %Y").to_string()
     }
 }
 
@@ -452,16 +303,9 @@ pub fn weekday_short_initials(week_start: WeekStartDay, zh: bool) -> [&'static s
 #[must_use]
 pub fn format_time_display(time: NaiveTime, use_24h: bool) -> String {
     if use_24h {
-        format!("{:02}:{:02}", time.hour(), time.minute())
+        time.format("%H:%M").to_string()
     } else {
-        let hour = time.hour();
-        let (hour_12, suffix) = match hour {
-            0 => (12, "AM"),
-            1..=11 => (hour, "AM"),
-            12 => (12, "PM"),
-            _ => (hour - 12, "PM"),
-        };
-        format!("{hour_12}:{:02} {suffix}", time.minute())
+        time.format("%-I:%M %p").to_string()
     }
 }
 

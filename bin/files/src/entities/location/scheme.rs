@@ -268,15 +268,8 @@ fn parse_tags(input: &str, raw_path: &str) -> Result<Location, AddressError> {
     if encoded.starts_with('/') || encoded.contains(['?', '#']) {
         return Err(AddressError::Invalid(input.into()));
     }
-    for (index, byte) in encoded.bytes().enumerate() {
-        if byte == b'%'
-            && !encoded
-                .as_bytes()
-                .get(index + 1..index + 3)
-                .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
-        {
-            return Err(AddressError::Invalid(input.into()));
-        }
+    if !gds::service::is_valid_percent_encoding(encoded) {
+        return Err(AddressError::Invalid(input.into()));
     }
     // Decode exactly once; '#' and '?' in names must be percent encoded.
     let decoded = percent_decode_str(encoded)

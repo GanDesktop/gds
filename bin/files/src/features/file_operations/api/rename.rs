@@ -158,9 +158,7 @@ impl Request {
     /// Reports target conflicts or kernel rename errors.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn rename_no_replace(source: &Path, destination: &Path) -> Result<(), Error> {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-        match renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE) {
+        match super::super::rename_no_replace(source, destination) {
             Ok(()) => Ok(()),
             Err(error) if error == rustix::io::Errno::EXIST => Err(Self::exists(destination)),
             // Refuse rather than fall back to a check-then-rename sequence: that

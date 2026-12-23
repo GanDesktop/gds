@@ -1,26 +1,26 @@
 use std::{cell::Cell, ffi::OsString, rc::Rc};
 
-use gds::ui::IconProps;
-use gds::ui::feedback::dialog::{
-    DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
-    handle_dialog_key_down,
-};
+use gds::ui::field::InputFieldProps;
+use gds::ui::{IconProps, ImeComposition, support::install_mount_focus};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
+use zgui::reactive::{RwSignal, Signal};
 use zgui::view::install_stylesheet;
-use zgui::vocab::{Key, NamedKey, Role};
+use zgui::vocab::Role;
 use zgui::{include_css, view};
-use zgui_ui::InputProps;
 
-use crate::pages::workspace::{
-    panes::ImeComposition,
-    state::{
-        context::Context,
-        model::Prompt,
-        name_form::{NameForm, PromptDecisionSlot},
-    },
+use super::shared::{
+    dialog_input_attrs, handle_modal_root_key_down, install_clear_error_on_change,
+    register_submit_cancel_decision,
+};
+use crate::pages::workspace::state::{
+    context::Context,
+    model::Prompt,
+    name_form::{NameForm, PromptDecisionSlot},
 };
 use crate::shared::i18n;
+use gds::ui::feedback::dialog::{
+    DialogActionsProps, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
+};
 
 const NAME_FORM_SHEET: &str = "gds-files-name-form";
 const NAME_FORM_CSS: &str = include_css!("name_form.css");
@@ -46,26 +46,14 @@ pub(in crate::pages::workspace) fn render_name_form(
     if decision_slot.is_some() {
         let initial_text = presentation.initial_text;
         let initial_selection = presentation.initial_selection;
-        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-            let mounted = input_node.get().is_some();
-            if mounted && mounted_before != Some(true) {
-                input_node.focus();
-                input_node.set_value(&initial_text);
-                input_node.set_selection(initial_selection.clone());
-            }
-            mounted
+        install_mount_focus(input_node, move |node| {
+            node.focus();
+            node.set_value(&initial_text);
+            node.set_selection(initial_selection.clone());
         });
-        on_cleanup_local(move || drop(focus_effect));
     }
 
-    let clear_error_effect = RenderEffect::new(move |prev: Option<String>| {
-        let current = value.get();
-        if prev.as_deref() != Some(current.as_str()) && prev.is_some() {
-            error.set(None);
-        }
-        current
-    });
-    on_cleanup_local(move || drop(clear_error_effect));
+    install_clear_error_on_change(move || value.get(), error);
 
     let title = presentation.title;
     let header_icon = presentation.header_icon;
@@ -73,7 +61,9 @@ pub(in crate::pages::workspace) fn render_name_form(
     let confirm_key = presentation.confirm_key;
     let cancel_key = presentation.cancel_key;
     let message = presentation.message_key.map(i18n::text);
-    let placeholder = presentation.placeholder_key.map(i18n::text);
+    let placeholder = presentation
+        .placeholder_key
+        .map(|key| Signal::derive_local(move || i18n::text(key)));
     let confirm_label = Signal::derive_local(move || i18n::text(confirm_key));
     let cancel_label = Signal::derive_local(move || i18n::text(cancel_key));
     let invalid = Signal::derive_local(move || error.with(Option::is_some));
@@ -82,7 +72,7 @@ pub(in crate::pages::workspace) fn render_name_form(
     let ctx_submit = ctx.clone();
     let submit_form = form;
     let submit_settled = Rc::clone(&settled);
-    let submit_action = Rc::new(move || {
+    let submit_action: Rc<dyn Fn()> = Rc::new(move || {
         if submit_settled.get()
             || !ctx_submit
                 .prompts()
@@ -114,7 +104,7 @@ pub(in crate::pages::workspace) fn render_name_form(
 
     let ctx_cancel = ctx.clone();
     let cancel_settled = settled;
-    let cancel_action = Rc::new(move || {
+    let cancel_action: Rc<dyn Fn()> = Rc::new(move || {
         if cancel_settled.get()
             || !ctx_cancel
                 .prompts()
@@ -126,28 +116,14 @@ pub(in crate::pages::workspace) fn render_name_form(
         ctx_cancel.cancel_prompt();
     });
 
-    let decision_submit = Rc::clone(&submit_action);
-    let decision_cancel = Rc::clone(&cancel_action);
-    let decision_ime = ime.clone();
-    let decision_cb = UnsyncCallback::new(move |decision: DialogDecision| {
-        if decision_ime.is_active() {
-            return;
-        }
-        match decision {
-            DialogDecision::Confirm => decision_submit(),
-            DialogDecision::Cancel | DialogDecision::Dismiss => decision_cancel(),
-        }
-    });
-
-    if let Some(slot) = decision_slot {
-        slot.register(false, Some(ime.flag()), decision_cb);
-    }
-
-    let key_submit = submit_action;
-    let key_cancel = Rc::clone(&cancel_action);
-    let key_ime = ime.clone();
-    let ime_attrs = ime.attrs();
-
+    let decision_cb = register_submit_cancel_decision(
+        &ime,
+        decision_slot,
+        Rc::clone(&submit_action),
+        Rc::clone(&cancel_action),
+    );
+    let input_attrs =
+        dialog_input_attrs(&ime, submit_action, Rc::clone(&cancel_action), decision_cb);
     let dialog_cancel = cancel_action;
     let dialog_ime = ime;
 
@@ -155,16 +131,7 @@ pub(in crate::pages::workspace) fn render_name_form(
         column(
             class = "gds-files-name-form",
             on:key_down = move |event| {
-                if dialog_ime.is_active() {
-                    return;
-                }
-                if event.key == Key::Named(NamedKey::Escape) {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    dialog_cancel();
-                    return;
-                }
-                handle_dialog_key_down(false, decision_cb, event);
+                handle_modal_root_key_down(&dialog_ime, dialog_cancel.as_ref(), decision_cb, event);
             },
         ) {
             DialogHeader {
@@ -188,32 +155,12 @@ pub(in crate::pages::workspace) fn render_name_form(
             {message.map(|text| view! {
                 text(class = "gds-files-name-form__message") { {text} }
             })}
-            Input(
+            InputField(
                 value = value,
                 placeholder = placeholder,
                 invalid = invalid,
                 node_ref = input_node,
-                {..ime_attrs},
-                on:key_down = move |event| {
-                    if key_ime.is_active() {
-                        return;
-                    }
-                    if event.key == Key::Named(NamedKey::Enter)
-                        && !event.modifiers.control()
-                        && !event.modifiers.alt()
-                        && !event.modifiers.meta()
-                    {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_submit();
-                    } else if event.key == Key::Named(NamedKey::Escape) {
-                        event.prevent_default();
-                        event.stop_propagation();
-                        key_cancel();
-                    } else {
-                        handle_dialog_key_down(false, decision_cb, event);
-                    }
-                },
+                input_attrs = input_attrs,
             ) {}
             {move || error.get().map(|text| view! {
                 text(

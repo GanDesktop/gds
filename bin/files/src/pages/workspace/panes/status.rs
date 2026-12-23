@@ -10,12 +10,12 @@ use gds::appearance::tokens::ICON_SIZE;
 use gds::i18n;
 use gds::ui::button::{ButtonSize, IconButtonProps};
 use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
-use gds::ui::{AnchoredPopoverProps, IconName, IconProps};
+use gds::ui::{AnchoredPopoverProps, BadgeProps, IconName, IconProps, TagSize};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, on_cleanup_local};
 use zgui::task::spawn_local;
-use zgui::view::{Scoped, current_host, install_stylesheet};
-use zgui::vocab::{Role, SharedString};
+use zgui::view::{EventCx, Scoped, current_host, events, install_stylesheet};
+use zgui::vocab::{Key, NamedKey, Role, SharedString};
 use zgui::{include_css, view};
 use zgui_ui::VirtualListProps;
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
@@ -521,6 +521,22 @@ impl StatusBar<'_> {
             let show_label = Signal::derive_local(move || {
                 !summary.get().label.is_empty() && expanded.get() > 1e-4
             });
+            let badge_count = Signal::derive_local(move || summary.get().count);
+
+            let toggle = Rc::new(move || {
+                toggle_ctx.services().menus.surface.update(|surface| {
+                    *surface = if matches!(surface, Surface::Status(current) if *current == kind) {
+                        Surface::Closed
+                    } else {
+                        Surface::Status(kind)
+                    };
+                });
+                if kind == Kind::Clipboard {
+                    toggle_ctx.services().clipboard.refresh();
+                }
+            });
+            let toggle_click = Rc::clone(&toggle);
+            let toggle_key = toggle;
 
             let button = view! {
                 HintTooltip(text = title) {
@@ -531,16 +547,22 @@ impl StatusBar<'_> {
                         tabindex = Focus::Sequential,
                         a11y:role = Role::Button,
                         a11y:label = move || SharedString::from(title.get()),
-                        on:click = move |_| {
-                            toggle_ctx.services().menus.surface.update(|surface| {
-                                *surface = if matches!(surface, Surface::Status(current) if *current == kind) {
-                                    Surface::Closed
-                                } else {
-                                    Surface::Status(kind)
-                                };
-                            });
-                            if kind == Kind::Clipboard {
-                                toggle_ctx.services().clipboard.refresh();
+                        a11y:expanded = move || open.get(),
+                        attr:data-open = move || open.get().then(|| "true".to_owned()),
+                        on:click = move |ev: &mut EventCx<'_, events::Click>| {
+                            ev.stop_propagation();
+                            toggle_click();
+                        },
+                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
+                            if ev.modifiers.is_empty()
+                                && (matches!(
+                                    ev.key,
+                                    Key::Named(NamedKey::Enter | NamedKey::Space)
+                                ) || ev.key == Key::character(" "))
+                            {
+                                ev.prevent_default();
+                                ev.stop_propagation();
+                                toggle_key();
                             }
                         }
                     ) {
@@ -551,16 +573,14 @@ impl StatusBar<'_> {
                                     size = TRIGGER_ICON_SIZE
                                 ) {}
                                 Show(when = move || show_badge.get()) {
-                                    box(
+                                    Badge(
+                                        count = badge_count,
+                                        size = TagSize::Xs,
                                         class = "gds-files-status-badge",
                                         style:opacity = move || {
                                             Some(format!("{:.3}", (1.0 - expanded.get()).clamp(0.0, 1.0)))
                                         }
-                                    ) {
-                                        text(class = "gds-files-status-badge-text") {
-                                            {move || summary.get().count.to_string()}
-                                        }
-                                    }
+                                    )
                                 }
                             }
                             Show(when = move || show_label.get()) {

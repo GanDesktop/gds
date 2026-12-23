@@ -236,19 +236,11 @@ struct Sources {
 
 impl Sources {
     fn env() -> Vec<Option<std::ffi::OsString>> {
-        [
-            "HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "FONTCONFIG_FILE",
-            "FONTCONFIG_PATH",
-            "FONTCONFIG_SYSROOT",
-            "WINDIR",
-            "LOCALAPPDATA",
-        ]
-        .iter()
-        .map(env::var_os)
-        .collect()
+        super::FONTCONFIG_ENV_KEYS
+            .iter()
+            .chain(["WINDIR", "LOCALAPPDATA"].iter())
+            .map(env::var_os)
+            .collect()
     }
 
     fn for_db(db: &Database) -> Self {
@@ -257,24 +249,17 @@ impl Sources {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let home = env::var_os("HOME").map(PathBuf::from);
-            let config_home = env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| home.as_ref().map(|home| home.join(".config")));
-            let mut configs = vec![
-                PathBuf::from("/etc/fonts/fonts.conf"),
-                PathBuf::from("/etc/fonts/local.conf"),
-            ];
-            if let Some(dir) = config_home {
-                configs.push(dir.join("fontconfig/fonts.conf"));
-            }
-            if let Some(config) = env::var_os("FONTCONFIG_FILE") {
-                configs = vec![config.into()];
-            }
+            let standard = super::standard_fontconfig_paths();
+            let configs = match env::var_os("FONTCONFIG_FILE").filter(|value| !value.is_empty()) {
+                Some(config) => vec![PathBuf::from(config)],
+                None => standard.config_files,
+            };
             let mut fc = fontconfig_parser::FontConfig::default();
             for path in configs {
                 let _ = fc.merge_config(&path);
                 paths.insert(path);
             }
+            paths.extend(standard.config_dirs);
             for path in fc.config_files {
                 if let Some(dir) = path.parent() {
                     paths.insert(dir.to_owned());
@@ -288,16 +273,7 @@ impl Sources {
                 };
                 roots.push(path);
             }
-            roots.extend([
-                PathBuf::from("/usr/share/fonts"),
-                PathBuf::from("/usr/local/share/fonts"),
-            ]);
-            if let Some(home) = home {
-                roots.extend([home.join(".fonts"), home.join(".local/share/fonts")]);
-            }
-            if let Some(dir) = env::var_os("XDG_DATA_HOME") {
-                roots.push(PathBuf::from(dir).join("fonts"));
-            }
+            roots.extend(standard.font_dirs);
         }
         #[cfg(target_os = "macos")]
         {

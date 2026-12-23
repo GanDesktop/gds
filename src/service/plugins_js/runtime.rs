@@ -715,16 +715,15 @@ fn extract_when_field<'js>(obj: &Object<'js>, owner: &str) -> Result<ExtractedWh
 }
 
 fn parse_placement<'js>(obj: &Object<'js>, owner: &str) -> Result<Placement, String> {
-    let raw = obj
+    let Some(raw) = obj
         .get::<_, Option<String>>("placement")
-        .map_err(|err| format!("{owner} placement: {err}"))?;
-    match raw.as_deref() {
-        None | Some("actions") => Ok(Placement::Actions),
-        Some("top_level") => Ok(Placement::TopLevel),
-        Some(other) => Err(format!(
-            "{owner}: invalid placement `{other}` (expected `actions` or `top_level`)"
-        )),
-    }
+        .map_err(|err| format!("{owner} placement: {err}"))?
+    else {
+        return Ok(Placement::default());
+    };
+    serde_json::from_value(serde_json::Value::String(raw.clone())).map_err(|_| {
+        format!("{owner}: invalid placement `{raw}` (expected `actions` or `top_level`)")
+    })
 }
 
 fn break_menu_cycles(mut menus: Vec<PluginMenuSpec>) -> Vec<PluginMenuSpec> {

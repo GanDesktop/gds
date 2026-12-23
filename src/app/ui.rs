@@ -246,52 +246,51 @@ async fn open_url_supervised(
     use tokio::process::Command;
 
     const STARTUP_PROBE_WINDOW: Duration = Duration::from_millis(200);
+    let retry_on_nonzero_exit = !cfg!(any(target_os = "macos", target_os = "windows"));
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let mut command = {
-        let mut cmd = Command::new("xdg-open");
-        cmd.arg(&url);
-        cmd
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut cmd = Command::new("open");
-        cmd.arg(&url);
-        cmd
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "", &url]);
-        cmd
-    };
+    let mut first_exit_error: Option<String> = None;
+    let mut last_spawn_error: Option<String> = None;
 
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(false);
+    for std_command in open::commands(&url) {
+        let mut command = Command::from(std_command);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(false);
 
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("failed to start URL opener: {error}"))?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                last_spawn_error = Some(format!("failed to start URL opener: {error}"));
+                continue;
+            }
+        };
 
-    tokio::select! {
-        status = child.wait() => {
-            let status = status.map_err(|error| format!("failed waiting for URL opener: {error}"))?;
-            if status.success() {
-                Ok(())
-            } else {
-                Err(format!("URL opener exited with status {status}"))
+        tokio::select! {
+            status = child.wait() => {
+                let status = status.map_err(|error| format!("failed waiting for URL opener: {error}"))?;
+                if status.success() {
+                    return Ok(());
+                }
+                let error = format!("URL opener exited with status {status}");
+                if !retry_on_nonzero_exit {
+                    return Err(error);
+                }
+                first_exit_error.get_or_insert(error);
+            }
+            () = tokio::time::sleep(STARTUP_PROBE_WINDOW) => {
+                drop(scope.spawn_cancellable_named("Reap external URL opener", async move {
+                    let _ = child.wait().await;
+                }));
+                return Ok(());
             }
         }
-        () = tokio::time::sleep(STARTUP_PROBE_WINDOW) => {
-            drop(scope.spawn_cancellable_named("Reap external URL opener", async move {
-                let _ = child.wait().await;
-            }));
-            Ok(())
-        }
     }
+
+    Err(first_exit_error
+        .or(last_spawn_error)
+        .unwrap_or_else(|| "no URL opener command available".to_owned()))
 }
 
 #[derive(Clone)]

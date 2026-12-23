@@ -1,31 +1,34 @@
 //! Modal dialog for creating a new archive (format, level, optional encryption).
 
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, ffi::OsStr, path::PathBuf, rc::Rc};
 
 use gds::service::archive::{CompressionLevel, CreateOptions, WriteFormat};
 use gds::t;
 use gds::ui::feedback::dialog::{
-    DialogActionsProps, DialogDecision, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
-    handle_dialog_key_down,
+    DialogActionsProps, DialogFooterProps, DialogHeaderProps, DialogTitleProps,
 };
 use gds::ui::field::{InputFieldProps, PasswordFieldProps};
 use gds::ui::forms::checkbox::bool_binding;
 use gds::ui::segmented::{SegmentedControlProps, SegmentedOption, SegmentedSize};
-use gds::ui::{CheckboxProps, FormFieldProps, IconName, IconProps, SelectFieldProps, SelectOption};
+use gds::ui::{
+    CheckboxProps, FormFieldProps, IconName, IconProps, ImeComposition, SelectFieldProps,
+    SelectOption, support::install_mount_focus,
+};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
-use zgui::view::{EventCx, ListenerOptions, ShowProps, events, install_stylesheet};
-use zgui::vocab::{Key, NamedKey};
+use zgui::reactive::{RwSignal, Signal, UnsyncCallback};
+use zgui::view::{ShowProps, install_stylesheet};
 use zgui::{include_css, view};
 use zgui_ui_primitives::Binding;
 
-use crate::pages::workspace::{
-    panes::ImeComposition,
-    state::{
-        context::Context,
-        model::{CompressRequest, CompressSubmission, Prompt},
-        name_form::PromptDecisionSlot,
-    },
+use super::shared::{
+    dialog_input_attrs, handle_modal_root_key_down, install_clear_error_on_change,
+    register_submit_cancel_decision,
+};
+use crate::entities::file::names;
+use crate::pages::workspace::state::{
+    context::Context,
+    model::{CompressRequest, CompressSubmission, Prompt},
+    name_form::PromptDecisionSlot,
 };
 use crate::shared::i18n;
 
@@ -122,6 +125,36 @@ pub(in crate::pages::workspace) fn level_from_id(id: &str) -> Option<Compression
     }
 }
 
+fn split_format_parts(format: WriteFormat) -> (Option<&'static str>, &'static str) {
+    let ext = format.extension().trim_start_matches('.');
+    match ext.split_once('.') {
+        Some((mid, tail)) => (Some(mid), tail),
+        None => (None, ext),
+    }
+}
+
+fn strip_format_extension(name: &str, format: WriteFormat) -> Option<&str> {
+    if name.eq_ignore_ascii_case(format.extension()) {
+        return Some("");
+    }
+    let parts = names::split_name(OsStr::new(name))?;
+    let (expected_mid, expected_ext) = split_format_parts(format);
+    let mid_matches = match (parts.compound_mid, expected_mid) {
+        (Some(actual), Some(expected)) => actual.eq_ignore_ascii_case(OsStr::new(expected)),
+        (None, None) => true,
+        _ => false,
+    };
+    if mid_matches
+        && parts
+            .extension
+            .eq_ignore_ascii_case(OsStr::new(expected_ext))
+    {
+        parts.stem.to_str()
+    } else {
+        None
+    }
+}
+
 /// Replaces `old_format`'s extension (or any known write extension) on `current_name` with
 /// `new_format.extension()`, falling back to `"archive"` if the stem would be empty.
 pub(in crate::pages::workspace) fn replace_format_extension(
@@ -129,25 +162,15 @@ pub(in crate::pages::workspace) fn replace_format_extension(
     old_format: WriteFormat,
     new_format: WriteFormat,
 ) -> String {
-    let lower = current_name.to_ascii_lowercase();
-    let old_ext = old_format.extension();
-    let stem = if let Some(stripped) = strip_suffix_ci(current_name, &lower, old_ext) {
-        stripped
-    } else {
-        SUPPORTED_FORMATS
-            .iter()
-            .find_map(|fmt| strip_suffix_ci(current_name, &lower, fmt.extension()))
-            .unwrap_or(current_name)
-    };
+    let stem = strip_format_extension(current_name, old_format)
+        .or_else(|| {
+            SUPPORTED_FORMATS
+                .iter()
+                .find_map(|&fmt| strip_format_extension(current_name, fmt))
+        })
+        .unwrap_or(current_name);
     let stem = if stem.is_empty() { FALLBACK_STEM } else { stem };
     format!("{stem}{}", new_format.extension())
-}
-
-fn strip_suffix_ci<'a>(raw: &'a str, lower: &str, ext: &str) -> Option<&'a str> {
-    lower
-        .ends_with(ext)
-        .then(|| raw.get(..raw.len().saturating_sub(ext.len())))
-        .flatten()
 }
 
 /// Validates archive name and password confirmation, ensuring the returned filename ends with
@@ -161,24 +184,22 @@ pub(in crate::pages::workspace) fn validate_compress_form(
     if name.trim().is_empty() {
         return Err(CompressValidationError::EmptyName);
     }
-    if name == "." || name == ".." || name.contains(['/', '\0']) {
+    if names::validate(OsStr::new(name)).is_err() {
         return Err(CompressValidationError::InvalidName);
     }
     if format.supports_encryption() && !password.is_empty() && password != confirm_password {
         return Err(CompressValidationError::PasswordMismatch);
     }
-    let ext = format.extension();
-    let final_name = if name.to_ascii_lowercase().ends_with(ext) {
+    let final_name = if strip_format_extension(name, format).is_some() {
         name.to_owned()
     } else {
-        format!("{name}{ext}")
+        format!("{name}{}", format.extension())
     };
     Ok(final_name)
 }
 
 fn stem_selection_end(name: &str, format: WriteFormat) -> usize {
-    let lower = name.to_ascii_lowercase();
-    strip_suffix_ci(name, &lower, format.extension()).map_or(name.len(), str::len)
+    strip_format_extension(name, format).map_or(name.len(), str::len)
 }
 
 fn source_summary(sources: &[PathBuf]) -> String {
@@ -217,39 +238,6 @@ fn level_options() -> Vec<SegmentedOption> {
     ]
 }
 
-fn make_input_key_attrs(
-    ime: &ImeComposition,
-    submit: Rc<dyn Fn()>,
-    cancel: Rc<dyn Fn()>,
-    decision_cb: UnsyncCallback<DialogDecision>,
-) -> Attrs {
-    let key_ime = ime.clone();
-    ime.attrs().listener(
-        events::KEY_DOWN,
-        ListenerOptions::DEFAULT,
-        move |event: &mut EventCx<'_, events::KeyDown>| {
-            if key_ime.is_active() {
-                return;
-            }
-            if event.key == Key::Named(NamedKey::Enter)
-                && !event.modifiers.control()
-                && !event.modifiers.alt()
-                && !event.modifiers.meta()
-            {
-                event.prevent_default();
-                event.stop_propagation();
-                submit();
-            } else if event.key == Key::Named(NamedKey::Escape) {
-                event.prevent_default();
-                event.stop_propagation();
-                cancel();
-            } else {
-                handle_dialog_key_down(false, decision_cb, event);
-            }
-        },
-    )
-}
-
 pub(in crate::pages::workspace) fn render_compress_dialog(
     snapshot: CompressSnapshot,
     ctx: &Context,
@@ -277,36 +265,19 @@ pub(in crate::pages::workspace) fn render_compress_dialog(
     if decision_slot.is_some() {
         let initial_name = snapshot.initial_name.clone();
         let initial_format = snapshot.initial_format;
-        let focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-            let mounted = name_node.get().is_some();
-            if mounted && mounted_before != Some(true) {
-                let end = stem_selection_end(&initial_name, initial_format);
-                name_node.focus();
-                name_node.set_value(&initial_name);
-                name_node.set_selection(0..end);
-            }
-            mounted
+        install_mount_focus(name_node, move |node| {
+            let end = stem_selection_end(&initial_name, initial_format);
+            node.focus();
+            node.set_value(&initial_name);
+            node.set_selection(0..end);
         });
-        on_cleanup_local(move || drop(focus_effect));
     }
 
-    let clear_name_fx = RenderEffect::new(move |prev: Option<String>| {
-        let current = name.get();
-        if prev.as_deref() != Some(current.as_str()) && prev.is_some() {
-            name_error.set(None);
-        }
-        current
-    });
-    on_cleanup_local(move || drop(clear_name_fx));
-
-    let clear_pw_fx = RenderEffect::new(move |prev: Option<(String, String)>| {
-        let current = (password.get(), confirm_password.get());
-        if prev.as_ref() != Some(&current) && prev.is_some() {
-            password_error.set(None);
-        }
-        current
-    });
-    on_cleanup_local(move || drop(clear_pw_fx));
+    install_clear_error_on_change(move || name.get(), name_error);
+    install_clear_error_on_change(
+        move || (password.get(), confirm_password.get()),
+        password_error,
+    );
 
     let title = Signal::derive_local(|| i18n::text("archive-compress-title"));
     let sources_for_summary = snapshot.sources.clone();
@@ -430,24 +401,14 @@ pub(in crate::pages::workspace) fn render_compress_dialog(
         ctx_cancel.cancel_prompt();
     });
 
-    let decision_submit = Rc::clone(&submit_action);
-    let decision_cancel = Rc::clone(&cancel_action);
-    let decision_ime = ime.clone();
-    let decision_cb = UnsyncCallback::new(move |decision: DialogDecision| {
-        if decision_ime.is_active() {
-            return;
-        }
-        match decision {
-            DialogDecision::Confirm => decision_submit(),
-            DialogDecision::Cancel | DialogDecision::Dismiss => decision_cancel(),
-        }
-    });
+    let decision_cb = register_submit_cancel_decision(
+        &ime,
+        decision_slot,
+        Rc::clone(&submit_action),
+        Rc::clone(&cancel_action),
+    );
 
-    if let Some(slot) = decision_slot {
-        slot.register(false, Some(ime.flag()), decision_cb);
-    }
-
-    let name_attrs = make_input_key_attrs(
+    let name_attrs = dialog_input_attrs(
         &ime,
         Rc::clone(&submit_action),
         Rc::clone(&cancel_action),
@@ -461,7 +422,7 @@ pub(in crate::pages::workspace) fn render_compress_dialog(
     ));
     let make_enc_attrs = move || {
         enc_key_factory.with_value(|(ime, submit, cancel, decision_cb)| {
-            make_input_key_attrs(ime, Rc::clone(submit), Rc::clone(cancel), *decision_cb)
+            dialog_input_attrs(ime, Rc::clone(submit), Rc::clone(cancel), *decision_cb)
         })
     };
 
@@ -472,16 +433,7 @@ pub(in crate::pages::workspace) fn render_compress_dialog(
         column(
             class = "gds-files-compress",
             on:key_down = move |event| {
-                if dialog_ime.is_active() {
-                    return;
-                }
-                if event.key == Key::Named(NamedKey::Escape) {
-                    event.prevent_default();
-                    event.stop_propagation();
-                    dialog_cancel();
-                    return;
-                }
-                handle_dialog_key_down(false, decision_cb, event);
+                handle_modal_root_key_down(&dialog_ime, dialog_cancel.as_ref(), decision_cb, event);
             },
         ) {
             DialogHeader {

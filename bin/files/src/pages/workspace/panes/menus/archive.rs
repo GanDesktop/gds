@@ -2,16 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use gds::i18n;
 use gds::service::archive::{ArchiveAddress, EntryKind};
-use gds::ui::{
-    IconName,
-    menu::{MenuEntry, MenuIcon},
-};
+use gds::ui::{IconName, menu::MenuEntry};
 use zgui::prelude::*;
-use zgui::reactive::UnsyncCallback;
 
 use super::actions::{copy_selected_paths, open_selected_tab, toggle_show_hidden};
+use super::builder::localized_item;
 use super::pages::Action;
 use crate::{
     entities::location::Location,
@@ -37,20 +33,7 @@ fn item(
     disabled: bool,
     action: impl Fn(&Context) + 'static,
 ) -> MenuEntry {
-    let weak = ctx.downgrade();
-    MenuEntry::Item {
-        label: i18n::text_untracked(label_id),
-        icon: Some(MenuIcon::from(icon)),
-        tooltip: None,
-        shortcut: shortcut.map(Command::shortcut),
-        disabled,
-        destructive: false,
-        on_select: UnsyncCallback::new(move |()| {
-            if let Some(ctx) = weak.upgrade() {
-                ctx.services().owner.with(|| action(&ctx));
-            }
-        }),
-    }
+    localized_item(ctx, label_id, Some(icon), shortcut, disabled, action)
 }
 
 /// Optional "Browse archive", "Browse archive in new tab", "Extract Here", and "Extract To…"

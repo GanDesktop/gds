@@ -1,7 +1,7 @@
 use gds::i18n;
 use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
-use gds::ui::settings::{self, NumberRange, SettingResetProps};
-use gds::ui::{BannerTone, IconButtonProps, IconName, InlineBannerProps};
+use gds::ui::settings::{self, NumberRange, SettingSectionProps};
+use gds::ui::{BannerTone, InlineBannerProps};
 use zgui::prelude::*;
 use zgui::view::install_stylesheet;
 use zgui::{include_css, view};
@@ -351,8 +351,7 @@ impl super::super::View {
 
         let render_section = |group: &'static str, rows: Vec<AnyView>| -> AnyView {
             AnyView::new(view! {
-                column(class = "gds-setting-section") {
-                    text(class = "gds-setting-group") {{move || i18n::text(group)}}
+                SettingSection(title = Signal::derive_local(move || i18n::text(group))) {
                     {rows}
                 }
             })
@@ -396,30 +395,23 @@ impl super::super::View {
                 BannerTone::Warning
             }
         });
+        let modified = Signal::derive_local(move || {
+            preferences.with(|p| PerformanceForm::from(&p.files) != PerformanceForm::default())
+        });
         let banner_actions = AnyView::new(view! {
             {move || {
-                let reset_view = reset.clone();
                 if unlocked.get() {
-                    let modified = preferences.with(|p| {
-                        PerformanceForm::from(&p.files) != PerformanceForm::default()
-                    });
-                    AnyView::new(view! {
-                        SettingReset {
-                            {modified.then(|| view! {
-                                IconButton(
-                                    icon = IconName::RotateCcw,
-                                    label = Signal::derive_local(|| i18n::text("form-reset")),
-                                    attr:data-testid = "settings-performance-reset",
-                                    on:click = move |_| {
-                                        reset_view.apply(|p| {
-                                            PerformanceForm::default().apply_to(&mut p.files);
-                                        });
-                                        focus.focus();
-                                    },
-                                )
-                            }.into_view())}
-                        }
-                    })
+                    let reset_view = reset.clone();
+                    settings::reset_button(
+                        modified,
+                        focus,
+                        Some("settings-performance-reset"),
+                        move || {
+                            reset_view.apply(|p| {
+                                PerformanceForm::default().apply_to(&mut p.files);
+                            });
+                        },
+                    )
                 } else {
                     AnyView::new(view! {
                         Button(

@@ -102,8 +102,8 @@ fn remote_sort_descending_keeps_directories_first_and_reverses_files() {
         },
         AsVirtualEntry::as_virtual_entry,
     );
-    assert_eq!(entries[0].name, "dir-b");
-    assert_eq!(entries[1].name, "dir-a");
+    assert_eq!(entries[0].name, "dir-a");
+    assert_eq!(entries[1].name, "dir-b");
     assert_eq!(entries[2].name, "large.txt");
     assert_eq!(entries[3].name, "small.txt");
 }

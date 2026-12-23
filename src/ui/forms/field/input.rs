@@ -6,7 +6,7 @@ use zgui::{component, view};
 use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
-use super::{install_field_stylesheets, quote_css_string};
+use super::{install_field_stylesheets, prevent_trigger_blur, quote_css_string};
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::i18n_text_or;
 
@@ -111,12 +111,7 @@ pub fn InputField(
                     class = "gds-input-field__clear",
                     a11y:role = Role::Button,
                     a11y:label = clear_button_label,
-                    on:pointer_down = |ev: &mut EventCx<'_, events::PointerDown>| {
-                        if ev.button == Some(PointerButton::Primary) {
-                            ev.prevent_default();
-                            ev.activate_now();
-                        }
-                    },
+                    on:pointer_down = prevent_trigger_blur,
                     on:click = on_clear_click,
                 ) {
                     Icon(name = IconName::X, size = 14.0)

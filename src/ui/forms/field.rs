@@ -1,8 +1,10 @@
 //! Unified GDS input pills, field labels, numeric/time/password/tag/multi-select/date pickers, and searchable choice controls.
 
+mod calendar_grid;
 mod calendar_pickers;
 #[cfg(test)]
 mod calendar_pickers_tests;
+mod chip_input;
 mod date_picker;
 mod datetime_model;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod time_field;
 #[cfg(test)]
 mod time_field_tests;
 mod time_picker;
+mod virtual_dropdown;
 
 pub use calendar_pickers::{
     DateTimePickerField, DateTimePickerFieldProps, MiniCalendar, MiniCalendarProps, MonthPicker,
@@ -49,9 +52,7 @@ pub use number_input::{
 };
 pub use password::{PasswordField, PasswordFieldProps};
 #[cfg(test)]
-use search_choice::{
-    ScrollRequest, SearchCatalogue, default_search_empty_text, target_scroll_offset,
-};
+use search_choice::{SearchCatalogue, default_search_empty_text};
 pub use search_choice::{
     SearchChoiceButton, SearchChoiceButtonProps, SearchChoiceField, SearchChoiceFieldProps,
     SearchOption,
@@ -62,8 +63,11 @@ pub use time_field::{
     HourCycle, SegmentEditor, TimeField, TimeFieldProps, TimePrecision, TimeSegment,
 };
 pub use time_picker::{TimePickerField, TimePickerFieldProps};
+#[cfg(test)]
+use virtual_dropdown::{ScrollRequest, target_scroll_offset};
 
 use zgui::prelude::*;
+use zgui::reactive::{LocalStorage, RwSignal};
 use zgui::vocab::Role;
 use zgui::{component, include_css, view};
 use zgui_ui::{ComboboxStyle, InputGroupPartStyle, SelectStyle};
@@ -105,6 +109,25 @@ pub(crate) fn install_field_stylesheets() {
     zgui::view::install_stylesheet(TAGS_INPUT_SHEET, TAGS_INPUT_CSS);
     zgui::view::install_stylesheet(MULTI_SELECT_SHEET, MULTI_SELECT_CSS);
     zgui::view::install_stylesheet(CALENDAR_PICKERS_SHEET, CALENDAR_PICKERS_CSS);
+}
+
+fn prevent_trigger_blur(ev: &mut EventCx<'_, events::PointerDown>) {
+    if ev.button == Some(PointerButton::Primary) {
+        ev.prevent_default();
+        ev.activate_now();
+    }
+}
+
+fn clear_draft_signals(
+    editing: RwSignal<bool, LocalStorage>,
+    draft: RwSignal<String, LocalStorage>,
+) {
+    if editing.try_get_untracked() == Some(true) {
+        editing.try_set(false);
+    }
+    if draft.try_with_untracked(|s| !s.is_empty()) == Some(true) {
+        draft.try_set(String::new());
+    }
 }
 
 fn quote_css_string(text: &str) -> String {

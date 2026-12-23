@@ -18,6 +18,7 @@ use crate::service::task_manager::{
     Execution, Snapshot as TaskSnapshot, TaskSnapshot as TaskRecord,
 };
 use crate::ui::icon::{IconName, IconProps};
+use crate::ui::shortcut::Shortcut;
 use crate::ui::tooltip::wrap_tokens;
 
 pub(crate) const REFRESH: Duration = Duration::from_millis(250);
@@ -145,10 +146,9 @@ fn select_with_keyboard(
     selected: RwSignal<Option<u64>, LocalStorage>,
     id: u64,
 ) {
-    if ev.modifiers == Modifiers::NONE
-        && !ev.repeat
-        && (matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space))
-            || ev.key == Key::character(" "))
+    if Shortcut::new(Key::Named(NamedKey::Enter), Modifiers::NONE).matches_event(ev, ev.modifiers)
+        || Shortcut::new(Key::Named(NamedKey::Space), Modifiers::NONE)
+            .matches_event(ev, ev.modifiers)
     {
         selected.update(|sel| *sel = toggle_selected_id(*sel, id));
         ev.prevent_default();

@@ -1,11 +1,13 @@
 //! Shared UI helpers for CSS bounds scaling, window-root listeners, and guarded i18n.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use zgui::geom::{Css, CssPx, Device, DevicePx, Point, Rect, Size};
 use zgui::prelude::*;
-use zgui::reactive::{LocalStorage, RenderEffect, Signal, StoredValue, on_cleanup_local};
+use zgui::reactive::{
+    LocalStorage, Owner, RenderEffect, RwSignal, Signal, StoredValue, on_cleanup_local,
+};
 use zgui::view::ListenerGuard;
 
 use crate::app::Gds;
@@ -135,6 +137,53 @@ pub fn attach_window_root_listeners_into(
         }
     });
     on_cleanup_local(move || drop(fx));
+}
+
+/// Installs a cleaned-up `RenderEffect` that runs `on_mount` once whenever `node` transitions
+/// from unmounted to mounted.
+pub fn install_mount_focus(node: NodeRef, on_mount: impl Fn(NodeRef) + 'static) {
+    let effect = RenderEffect::new(move |mounted_before: Option<bool>| {
+        let mounted = node.get().is_some();
+        if mounted && mounted_before != Some(true) {
+            on_mount(node);
+        }
+        mounted
+    });
+    on_cleanup_local(move || drop(effect));
+}
+
+/// Local-storage memo for `!Send` / `Rc`-capturing reactive computations that only notifies
+/// downstream subscribers when the computed value changes (`PartialEq`).
+#[must_use]
+pub fn local_memo<T: PartialEq + Clone + 'static>(
+    compute: impl Fn() -> T + 'static,
+) -> Signal<T, LocalStorage> {
+    let owner = Owner::current();
+    let owner_fx = owner.clone();
+    let compute = Rc::new(compute);
+    let compute_fx = Rc::clone(&compute);
+    let slot: Rc<OnceCell<RwSignal<T, LocalStorage>>> = Rc::new(OnceCell::new());
+    let slot_fx = Rc::clone(&slot);
+    let fx = RenderEffect::new(move |_| {
+        let next = compute_fx();
+        if let Some(signal) = slot_fx.get() {
+            if signal.with_untracked(|current| *current != next) {
+                signal.set(next);
+            }
+        } else {
+            let signal = match &owner_fx {
+                Some(parent) => parent.with(|| RwSignal::new_local(next)),
+                None => RwSignal::new_local(next),
+            };
+            let _ = slot_fx.set(signal);
+        }
+    });
+    on_cleanup_local(move || drop(fx));
+    let signal = *slot.get_or_init(|| match &owner {
+        Some(parent) => parent.with(|| RwSignal::new_local(compute())),
+        None => RwSignal::new_local(compute()),
+    });
+    Signal::from(signal.read_only())
 }
 
 /// Looks up localized text for `key` reactively under the current [`Gds`] app, falling back to

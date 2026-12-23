@@ -6,6 +6,8 @@ extern crate self as gds;
 pub mod app;
 #[cfg(feature = "appearance")]
 pub mod appearance;
+#[cfg(feature = "e2e")]
+pub mod e2e;
 #[cfg(feature = "i18n")]
 pub mod i18n;
 #[cfg(feature = "persistence")]
@@ -13,6 +15,27 @@ pub mod persistence;
 pub mod service;
 #[cfg(feature = "ui")]
 pub mod ui;
+
+/// Formats a byte count using compact IEC binary units (`B`, `KiB`, `MiB`, `GiB`, `TiB`).
+#[must_use]
+pub fn format_byte_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let value = bytes as f64;
+    if value >= TIB {
+        format!("{:.1} TiB", value / TIB)
+    } else if value >= GIB {
+        format!("{:.1} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 /// Strips BiDi override and control characters, collapsing tabs/newlines into single spaces.
 #[cfg(any(feature = "desktop", feature = "i18n"))]

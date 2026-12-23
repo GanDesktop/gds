@@ -15,7 +15,7 @@ use gds::ui::{CheckboxProps, FormFieldProps};
 use gds::ui::{SelectFieldProps, SelectOption};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal};
-use zgui::view::{FrameHandle, current_host, events, install_stylesheet, request_frame};
+use zgui::view::{current_host, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
 use zgui_ui::InputProps;
@@ -30,6 +30,7 @@ use crate::features::file_operations::ownership::{
 use crate::features::file_operations::{history, rename};
 
 use super::editor::{BasicSaveOutcome, CommittedRename, OwnershipOutcome, TabPhase};
+use super::tab::{DeferredFocus, TabPhaseSignal, phase_feedback_view};
 use crate::pages::workspace::{
     navigation::Navigator,
     operations::Lifecycle,
@@ -47,13 +48,11 @@ fn ownership_select_field(
     selected: RwSignal<Option<u32>, LocalStorage>,
     options: RwSignal<Vec<IdentityOption>, LocalStorage>,
     can_change: RwSignal<bool, LocalStorage>,
-    phase_sig: RwSignal<TabPhase, LocalStorage>,
+    phase: TabPhaseSignal,
 ) -> AnyView {
     let label_ref = NodeRef::new();
-    let disabled = Signal::derive_local(move || {
-        !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false)
-            || !can_change.try_get().unwrap_or(false)
-    });
+    let disabled =
+        Signal::derive_local(move || !phase.is_ready() || !can_change.try_get().unwrap_or(false));
     let value = Signal::derive_local(move || {
         selected
             .try_get()
@@ -88,7 +87,7 @@ fn ownership_select_field(
                 value = Binding::controlled(value, move |next: String| {
                     if let Ok(id) = next.parse::<u32>() {
                         let _ = selected.try_set(Some(id));
-                        let _ = phase_sig.try_set(TabPhase::Ready { error: None });
+                        phase.set_ready();
                     }
                 }),
                 options = select_options,
@@ -160,7 +159,7 @@ struct BasicEditorInner {
     can_rename: bool,
     original_name: RefCell<String>,
     name_draft: RwSignal<String, LocalStorage>,
-    name_input_ref: NodeRef,
+    name_focus: DeferredFocus,
     ime: ImeComposition,
     original_favorite: RefCell<bool>,
     favorite: RwSignal<bool, LocalStorage>,
@@ -180,8 +179,7 @@ struct BasicEditorInner {
     can_change_owner: RwSignal<bool, LocalStorage>,
     #[cfg(unix)]
     can_change_group: RwSignal<bool, LocalStorage>,
-    phase: RwSignal<TabPhase, LocalStorage>,
-    pending_focus: RefCell<Option<FrameHandle>>,
+    phase: TabPhaseSignal,
 }
 
 #[derive(Clone)]
@@ -263,7 +261,7 @@ impl BasicEditor {
                 can_rename,
                 original_name: RefCell::new(initial_name.clone()),
                 name_draft: RwSignal::new_local(initial_name),
-                name_input_ref: NodeRef::new(),
+                name_focus: DeferredFocus::new(),
                 ime: ImeComposition::new(),
                 original_favorite: RefCell::new(initial_favorite),
                 favorite: RwSignal::new_local(initial_favorite),
@@ -283,8 +281,7 @@ impl BasicEditor {
                 can_change_owner: RwSignal::new_local(false),
                 #[cfg(unix)]
                 can_change_group: RwSignal::new_local(false),
-                phase: RwSignal::new_local(initial_phase),
-                pending_focus: RefCell::new(None),
+                phase: TabPhaseSignal::new(initial_phase),
             }))
         });
 
@@ -309,7 +306,7 @@ impl BasicEditor {
                     return;
                 };
                 let editor = Self(inner);
-                let _ = editor.0.phase.try_set(TabPhase::Ready { error: None });
+                editor.0.phase.set_ready();
                 if let Ok(loaded) = result {
                     let owners = loaded
                         .owners
@@ -341,27 +338,8 @@ impl BasicEditor {
         *self.0.identity.borrow()
     }
 
-    pub(super) fn is_loading(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_loading).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_saving).unwrap_or(false)
-    }
-
-    pub(super) fn is_saving_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_saving)
-            .unwrap_or(false)
-    }
-
-    pub(super) fn available(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_ready).unwrap_or(false)
-    }
-
-    fn set_error(&self, message: Option<String>) {
-        let _ = self.0.phase.try_set(TabPhase::Ready { error: message });
+    pub(super) fn phase(&self) -> TabPhaseSignal {
+        self.0.phase
     }
 
     fn name_changed_untracked(&self) -> bool {
@@ -420,7 +398,7 @@ impl BasicEditor {
     /// atomic no-replace checks execute off-thread inside `rename::Request::execute`.
     pub(super) fn validate_draft(&self) -> Result<(), ()> {
         if !self.name_changed_untracked() {
-            self.set_error(None);
+            self.0.phase.set_error(None);
             return Ok(());
         }
         let Some(draft) = self.0.name_draft.try_get_untracked() else {
@@ -428,10 +406,12 @@ impl BasicEditor {
         };
         let original = self.0.original_name.borrow().clone();
         if let Err(err) = rename::validate_name(&draft, OsStr::new(&original)) {
-            self.set_error(Some(i18n::text_untracked(err.label_id())));
+            self.0
+                .phase
+                .set_error(Some(i18n::text_untracked(err.label_id())));
             return Err(());
         }
-        self.set_error(None);
+        self.0.phase.set_error(None);
         Ok(())
     }
 
@@ -439,23 +419,11 @@ impl BasicEditor {
         if !self.0.can_rename {
             return;
         }
-        if self.0.name_input_ref.is_bound() {
-            self.0.name_input_ref.focus();
-            return;
-        }
-        let weak = Rc::downgrade(&self.0);
-        let handle = self.0.owner.with(|| {
-            request_frame(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    inner.name_input_ref.focus();
-                }
-            })
-        });
-        *self.0.pending_focus.borrow_mut() = Some(handle);
+        self.0.name_focus.focus(&self.0.owner);
     }
 
     pub(super) fn save_result(&self, on_done: impl FnOnce(BasicSaveOutcome) + 'static) {
-        if self.is_saving_untracked() || !self.has_changes_untracked() {
+        if self.0.phase.is_saving_untracked() || !self.has_changes_untracked() {
             on_done(BasicSaveOutcome::unchanged());
             return;
         }
@@ -528,7 +496,7 @@ impl BasicEditor {
             return;
         }
 
-        let _ = self.0.phase.try_set(TabPhase::Saving);
+        self.0.phase.set_saving();
         let weak = Rc::downgrade(&self.0);
         let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(BasicSaveOutcome)>));
 
@@ -611,7 +579,7 @@ impl BasicEditor {
                 let work = match result {
                     Ok(work) => work,
                     Err(message) => {
-                        editor.set_error(Some(message));
+                        editor.0.phase.set_error(Some(message));
                         if let Some(cb) = done.borrow_mut().take() {
                             cb(BasicSaveOutcome {
                                 renamed: None,
@@ -700,7 +668,7 @@ impl BasicEditor {
                                 OwnershipOutcome::Unchanged
                             }
                         };
-                        editor.set_error(None);
+                        editor.0.phase.set_error(None);
                         BasicSaveOutcome {
                             renamed: committed_rename,
                             favorite_updated,
@@ -710,7 +678,7 @@ impl BasicEditor {
                     }
                     Err(err) => {
                         let message = err.localize();
-                        editor.set_error(Some(message));
+                        editor.0.phase.set_error(Some(message));
                         match err {
                             BasicSaveError::RenameExists(_)
                             | BasicSaveError::RenameName(_)
@@ -743,23 +711,24 @@ impl BasicEditor {
     pub(super) fn fields(&self, on_enter_submit: impl Fn() + 'static) -> AnyView {
         install_basic_stylesheet();
         let name_draft = self.0.name_draft;
-        let name_input_ref = self.0.name_input_ref;
+        let name_input_ref = self.0.name_focus.node();
         let ime = self.0.ime.clone();
         ime.reset();
-        let ime_attrs = ime.attrs();
-        let phase_sig = self.0.phase;
+        let phase = self.0.phase;
         let can_rename = self.0.can_rename;
         let name_label_ref = NodeRef::new();
 
-        let saving_sig =
-            Signal::derive_local(move || phase_sig.try_with(TabPhase::is_saving).unwrap_or(false));
+        let saving_sig = phase.saving_signal();
         let name_disabled = Signal::derive_local(move || !can_rename || saving_sig.get());
-        let name_invalid = Signal::derive_local(move || {
-            phase_sig
-                .try_with(|phase| phase.error().is_some())
-                .unwrap_or(false)
-        });
+        let name_invalid = phase.invalid_signal();
         let submit = Rc::new(on_enter_submit);
+        let key_attrs = ime.key_down_attrs(move |ev| {
+            if ev.key == Key::Named(NamedKey::Enter) && ev.modifiers == Modifiers::NONE {
+                ev.prevent_default();
+                ev.stop_propagation();
+                submit();
+            }
+        });
 
         #[cfg(unix)]
         let ownership_view = Some(AnyView::new(view! {
@@ -769,14 +738,14 @@ impl BasicEditor {
                     self.0.selected_uid,
                     self.0.owner_options,
                     self.0.can_change_owner,
-                    phase_sig,
+                    phase,
                 )}
                 {ownership_select_field(
                     "permissions-group",
                     self.0.selected_gid,
                     self.0.group_options,
                     self.0.can_change_group,
-                    phase_sig,
+                    phase,
                 )}
             }
         }));
@@ -809,19 +778,9 @@ impl BasicEditor {
                         invalid = name_invalid,
                         value = Binding::controlled(name_value, move |next: String| {
                             let _ = name_draft.try_set(next);
-                            let _ = phase_sig.try_set(TabPhase::Ready { error: None });
+                            phase.set_ready();
                         }),
-                        {..ime_attrs},
-                        on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                            if ime.is_active() {
-                                return;
-                            }
-                            if ev.key == Key::Named(NamedKey::Enter) && ev.modifiers == Modifiers::NONE {
-                                ev.prevent_default();
-                                ev.stop_propagation();
-                                submit();
-                            }
-                        }
+                        {..key_attrs},
                     )
                 }
                 {ownership_view}
@@ -841,17 +800,7 @@ impl BasicEditor {
                 {(!can_rename).then(|| AnyView::new(view! {
                     text(class = "gds-files-basic-note") {{move || i18n::text("details-basic-non-utf8-name")}}
                 }))}
-                {move || {
-                    phase_sig
-                        .try_with(|phase| phase.error().map(str::to_owned))
-                        .flatten()
-                        .map(|err| {
-                            view! {
-                                text(class = "gds-files-basic-error") {{err}}
-                            }
-                            .into_view()
-                        })
-                }}
+                {phase_feedback_view(phase, "gds-files-basic-error", "", None, None, None)}
             }
         })
     }

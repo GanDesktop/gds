@@ -8,6 +8,10 @@ use gds::appearance::tokens::{
 };
 use gds::ui::{
     IconButtonProps, IconName, IconProps,
+    drag::{
+        ExternalFileDrop, FileDropBehavior, FileDropOptions, FileDropRejection, FileDropTarget,
+        file_drop_target_attrs,
+    },
     navigation::{
         CornerActionProps, CornerButtonProps, NavItemContentProps, NavItemDetailsProps,
         NavItemHeaderProps, NavItemLabelProps, NavItemProps,
@@ -15,7 +19,7 @@ use gds::ui::{
     sidebar::SidebarPresentation,
 };
 use zgui::prelude::*;
-use zgui::reactive::{Signal, on_cleanup_local};
+use zgui::reactive::{Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{EventCx, OverlayLayer, Portal, events};
 use zgui::{component, view};
 
@@ -248,166 +252,110 @@ pub(super) fn render_sidebar_gap_overlay(
     })
 }
 
-fn gap_drop_mime(ev: &zgui::vocab::DropEvent) -> Option<&'static str> {
-    (!ev.paths.is_empty() || ev.offers_mime("text/uri-list")).then_some("text/uri-list")
-}
-
 fn sidebar_gap_drop_attrs(
     ctx: &Context,
     coord: &Rc<DragCoordinator>,
     section: SidebarGapSection,
 ) -> Attrs {
-    let enter_ctx = ctx.clone();
-    let enter_coord = Rc::clone(coord);
-    let over_ctx = ctx.clone();
-    let over_coord = Rc::clone(coord);
-    let leave_coord = Rc::clone(coord);
+    let eval_ctx = ctx.clone();
+    let eval_coord = Rc::clone(coord);
+    let evaluate: Rc<dyn Fn(&zgui::vocab::DropEvent) -> FileDropBehavior> = Rc::new(move |ev| {
+        let pos = (ev.position.x.0, ev.position.y.0);
+        let has_uri_list = !ev.paths.is_empty() || ev.offers_mime("text/uri-list");
+        if !has_uri_list || !can_drop_directories_on_gap(&eval_ctx, ev) {
+            eval_coord.clear_sidebar_gap();
+            return FileDropBehavior::Reject;
+        }
+        if let Some(gap) = eval_coord.resolve_sidebar_gap(&eval_ctx, section, pos, true) {
+            eval_coord.clear_external_spring();
+            eval_coord.set_sidebar_gap(Some(gap));
+            FileDropBehavior::AcceptQuiet
+        } else {
+            eval_coord.clear_sidebar_gap();
+            FileDropBehavior::Reject
+        }
+    });
+
     let drop_ctx = ctx.clone();
     let drop_coord = Rc::clone(coord);
-
-    Attrs::new()
-        .listener(
-            events::DRAG_ENTER,
-            ListenerOptions::DEFAULT,
-            move |ev: &mut EventCx<'_, events::DragEnter>| {
-                let pos = (ev.position.x.0, ev.position.y.0);
-                if !can_drop_directories_on_gap(&enter_ctx, ev) {
-                    enter_coord.clear_sidebar_gap();
-                    ev.accept_drag(DragDecision::reject());
-                    return;
-                }
-                if let Some(gap) = enter_coord.resolve_sidebar_gap(&enter_ctx, section, pos, true)
-                    && let Some(mime) = gap_drop_mime(ev)
-                {
-                    enter_coord.clear_external_spring();
-                    enter_coord.set_sidebar_gap(Some(gap));
-                    ev.accept_drag(DragDecision::accept(
-                        mime,
-                        DragActions::COPY,
-                        Some(DragAction::Copy),
-                    ));
-                    ev.prevent_default();
+    let on_drop = Some(UnsyncCallback::new(move |drop: ExternalFileDrop| {
+        drop_coord.clear_external_spring();
+        drop_coord.clear_sidebar_gap();
+        clear_pending_drag_rejection(&drop_ctx);
+        let handle = drop.handle;
+        let settle = move |succeeded: bool| {
+            if let Some(handle) = handle {
+                if succeeded {
+                    handle.complete();
                 } else {
-                    enter_coord.clear_sidebar_gap();
-                    ev.accept_drag(DragDecision::reject());
+                    handle.reject();
                 }
-            },
-        )
-        .listener(
-            events::DRAG_OVER,
-            ListenerOptions::DEFAULT,
-            move |ev: &mut EventCx<'_, events::DragOver>| {
-                let pos = (ev.position.x.0, ev.position.y.0);
-                if !can_drop_directories_on_gap(&over_ctx, ev) {
-                    over_coord.clear_sidebar_gap();
-                    ev.accept_drag(DragDecision::reject());
-                    ev.stop_propagation();
-                    return;
-                }
-                if let Some(gap) = over_coord.resolve_sidebar_gap(&over_ctx, section, pos, true)
-                    && let Some(mime) = gap_drop_mime(ev)
-                {
-                    over_coord.clear_external_spring();
-                    over_coord.set_sidebar_gap(Some(gap));
-                    ev.accept_drag(DragDecision::accept(
-                        mime,
-                        DragActions::COPY,
-                        Some(DragAction::Copy),
-                    ));
-                    ev.prevent_default();
-                } else {
-                    over_coord.clear_sidebar_gap();
-                    ev.accept_drag(DragDecision::reject());
-                }
-                ev.stop_propagation();
-            },
-        )
-        .listener(events::DRAG_LEAVE, ListenerOptions::DEFAULT, move |_| {
-            if leave_coord.is_sidebar_gap_active(section) {
-                leave_coord.clear_sidebar_gap();
             }
-        })
-        .listener(
-            events::DROP,
-            ListenerOptions::DEFAULT,
-            move |ev: &mut EventCx<'_, events::Drop>| {
-                let pos = (ev.position.x.0, ev.position.y.0);
-                let was_active = drop_coord.is_sidebar_gap_active(section);
-                drop_coord.clear_external_spring();
-                drop_coord.clear_sidebar_gap();
-                clear_pending_drag_rejection(&drop_ctx);
-                let handle = ev.take_drop_handle();
-                if ev.paths.is_empty() {
-                    if let Some(handle) = handle {
-                        handle.reject();
-                    }
-                    ev.stop_propagation();
-                    return;
+        };
+        if drop.paths.is_empty() {
+            settle(false);
+            return;
+        }
+        if let Some(all_dirs) = drop_ctx
+            .drag()
+            .sources
+            .active_sources_all_directories_for(&drop.paths)
+        {
+            let Some(gap) = drop_coord
+                .resolve_sidebar_gap(&drop_ctx, section, drop.position, all_dirs)
+                .filter(|_| all_dirs)
+            else {
+                settle(false);
+                return;
+            };
+            let succeeded = match gap.section {
+                SidebarGapSection::QuickAccess => {
+                    QuickAccess(&drop_ctx).insert_quick_access_directories(drop.paths, gap.index)
                 }
-                if let Some(all_dirs) = drop_ctx
-                    .drag()
-                    .sources
-                    .active_sources_all_directories_for(&ev.paths)
-                {
-                    let gap = drop_coord.resolve_sidebar_gap(
-                        &drop_ctx,
-                        section,
-                        pos,
-                        all_dirs || was_active,
-                    );
-                    let Some(gap) = gap.filter(|_| all_dirs) else {
-                        if let Some(handle) = handle {
-                            handle.reject();
-                        }
-                        ev.stop_propagation();
-                        return;
-                    };
-                    let succeeded = match gap.section {
-                        SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
-                            .insert_quick_access_directories(ev.paths.clone(), gap.index),
-                        SidebarGapSection::Tabs => Navigator(&drop_ctx)
-                            .open_new_tabs_at_directories(ev.paths.clone(), gap.index),
-                    };
-                    if let Some(handle) = handle {
-                        if succeeded {
-                            handle.complete();
-                        } else {
-                            handle.reject();
-                        }
-                    }
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                    return;
+                SidebarGapSection::Tabs => {
+                    Navigator(&drop_ctx).open_new_tabs_at_directories(drop.paths, gap.index)
                 }
-                let allow_edge = was_active || can_drop_directories_on_gap(&drop_ctx, ev);
-                let Some(gap) = drop_coord.resolve_sidebar_gap(&drop_ctx, section, pos, allow_edge)
-                else {
-                    if let Some(handle) = handle {
-                        handle.reject();
-                    }
-                    ev.stop_propagation();
-                    return;
-                };
-                let settle = move |succeeded: bool| {
-                    if let Some(handle) = handle {
-                        if succeeded {
-                            handle.complete();
-                        } else {
-                            handle.reject();
-                        }
-                    }
-                };
-                match gap.section {
-                    SidebarGapSection::QuickAccess => QuickAccess(&drop_ctx)
-                        .insert_quick_access_paths(ev.paths.clone(), gap.index, settle),
-                    SidebarGapSection::Tabs => {
-                        Navigator(&drop_ctx).open_new_tabs_at(ev.paths.clone(), gap.index, settle)
-                    }
-                }
-                ev.prevent_default();
-                ev.stop_propagation();
-            },
-        )
+            };
+            settle(succeeded);
+            return;
+        }
+        let Some(gap) = drop_coord.resolve_sidebar_gap(&drop_ctx, section, drop.position, true)
+        else {
+            settle(false);
+            return;
+        };
+        match gap.section {
+            SidebarGapSection::QuickAccess => {
+                QuickAccess(&drop_ctx).insert_quick_access_paths(drop.paths, gap.index, settle);
+            }
+            SidebarGapSection::Tabs => {
+                Navigator(&drop_ctx).open_new_tabs_at(drop.paths, gap.index, settle);
+            }
+        }
+    }));
+
+    let reject_ctx = ctx.clone();
+    let reject_coord = Rc::clone(coord);
+    let on_reject = Some(UnsyncCallback::new(move |_: FileDropRejection| {
+        reject_coord.clear_external_spring();
+        reject_coord.clear_sidebar_gap();
+        clear_pending_drag_rejection(&reject_ctx);
+    }));
+
+    let leave_coord = Rc::clone(coord);
+    file_drop_target_attrs(FileDropTarget {
+        active: Signal::stored_local(false),
+        options: FileDropOptions::copy_only(),
+        evaluate: Some(evaluate),
+        on_hover_change: None,
+        on_drop,
+        on_reject,
+    })
+    .listener(events::DRAG_LEAVE, ListenerOptions::DEFAULT, move |_| {
+        if leave_coord.is_sidebar_gap_active(section) {
+            leave_coord.clear_sidebar_gap();
+        }
+    })
 }
 
 pub(super) fn tabs_drop_zone_attrs(ctx: &Context) -> Attrs {

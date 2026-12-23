@@ -63,12 +63,25 @@ pub(super) fn should_refresh_collection_watch(
     tab.is_watch_current(generation) && tab.navigation.location() == expected
 }
 
-async fn run_debounced_watch_loop(
-    cancel: CancellationToken,
-    mut raw_rx: mpsc::Receiver<()>,
+enum DebouncedSource<'a> {
+    Directory(&'a mut directory::Watching),
+    Channel(&'a mut mpsc::Receiver<()>),
+}
+
+impl DebouncedSource<'_> {
+    async fn next_change(&mut self) -> bool {
+        match self {
+            Self::Directory(watching) => watching.changed().await,
+            Self::Channel(rx) => rx.recv().await.is_some(),
+        }
+    }
+}
+
+async fn wait_debounced_batch(
+    cancel: &CancellationToken,
+    source: &mut DebouncedSource<'_>,
     debounce: Duration,
-    mut on_batch: impl FnMut() -> bool,
-) {
+) -> bool {
     enum WaitEvent {
         Cancelled,
         Changed,
@@ -80,36 +93,47 @@ async fn run_debounced_watch_loop(
         Changed,
         Closed,
     }
-    loop {
-        let wait = tokio::select! {
-            () = cancel.cancelled() => WaitEvent::Cancelled,
-            event = raw_rx.recv() => match event {
-                Some(()) => WaitEvent::Changed,
-                None => WaitEvent::Closed,
-            },
-        };
-        match wait {
-            WaitEvent::Cancelled | WaitEvent::Closed => return,
-            WaitEvent::Changed => {}
-        }
 
+    let wait = tokio::select! {
+        () = cancel.cancelled() => WaitEvent::Cancelled,
+        alive = source.next_change() => {
+            if alive { WaitEvent::Changed } else { WaitEvent::Closed }
+        }
+    };
+    match wait {
+        WaitEvent::Cancelled | WaitEvent::Closed => return false,
+        WaitEvent::Changed => {}
+    }
+
+    if !debounce.is_zero() {
         let deadline = tokio::time::Instant::now() + debounce;
         loop {
             let event = tokio::select! {
                 () = cancel.cancelled() => DebounceEvent::Cancelled,
                 () = tokio::time::sleep_until(deadline) => DebounceEvent::Elapsed,
-                item = raw_rx.recv() => match item {
-                    Some(()) => DebounceEvent::Changed,
-                    None => DebounceEvent::Closed,
-                },
+                alive = source.next_change() => {
+                    if alive { DebounceEvent::Changed } else { DebounceEvent::Closed }
+                }
             };
             match event {
-                DebounceEvent::Cancelled | DebounceEvent::Closed => return,
+                DebounceEvent::Cancelled | DebounceEvent::Closed => return false,
                 DebounceEvent::Elapsed => break,
                 DebounceEvent::Changed => {}
             }
         }
+    }
 
+    true
+}
+
+async fn run_debounced_watch_loop(
+    cancel: CancellationToken,
+    mut raw_rx: mpsc::Receiver<()>,
+    debounce: Duration,
+    mut on_batch: impl FnMut() -> bool,
+) {
+    let mut source = DebouncedSource::Channel(&mut raw_rx);
+    while wait_debounced_batch(&cancel, &mut source, debounce).await {
         if !on_batch() {
             return;
         }
@@ -150,45 +174,13 @@ impl Navigator<'_> {
             let Ok(mut watching) = directory::Watching::with_limit(&path, incremental_limit) else {
                 return;
             };
-            enum WaitEvent {
-                Cancelled,
-                Changed,
-                Closed,
-            }
-            enum DebounceEvent {
-                Cancelled,
-                Elapsed,
-                Changed,
-                Closed,
-            }
-            loop {
-                let wait = tokio::select! {
-                    () = cancel.cancelled() => WaitEvent::Cancelled,
-                    alive = watching.changed() => {
-                        if alive { WaitEvent::Changed } else { WaitEvent::Closed }
-                    }
-                };
-                match wait {
-                    WaitEvent::Cancelled | WaitEvent::Closed => return,
-                    WaitEvent::Changed => {}
-                }
-                if !debounce.is_zero() {
-                    let deadline = tokio::time::Instant::now() + debounce;
-                    loop {
-                        let event = tokio::select! {
-                            () = cancel.cancelled() => DebounceEvent::Cancelled,
-                            () = tokio::time::sleep_until(deadline) => DebounceEvent::Elapsed,
-                            alive = watching.changed() => {
-                                if alive { DebounceEvent::Changed } else { DebounceEvent::Closed }
-                            }
-                        };
-                        match event {
-                            DebounceEvent::Cancelled | DebounceEvent::Closed => return,
-                            DebounceEvent::Elapsed => break,
-                            DebounceEvent::Changed => {}
-                        }
-                    }
-                }
+            while wait_debounced_batch(
+                &cancel,
+                &mut DebouncedSource::Directory(&mut watching),
+                debounce,
+            )
+            .await
+            {
                 let changes = watching.take_changes();
                 if tx.send(changes).is_err() {
                     return;

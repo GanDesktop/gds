@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{Error, Mode, Payload, Snapshot, UriSnapshot};
+use super::{Error, Mode, Payload, Snapshot, UriSnapshot, ops::ClipboardSnapshot};
 
 /// Structured capabilities decoded from a platform clipboard MIME offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +80,20 @@ enum CacheEntry {
     },
 }
 
+/// Whether a cached clipboard snapshot is platform-backed or an in-process fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CacheOrigin {
+    Platform,
+    LocalFallback(Option<u64>),
+}
+
+/// Snapshot currently held by [`Cache`] along with its kind-specific metadata and origin.
+pub(super) struct CachedEntry<S: ClipboardSnapshot> {
+    pub(super) snapshot: Arc<S>,
+    pub(super) meta: S::Meta,
+    pub(super) origin: CacheOrigin,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     entry: CacheEntry,
@@ -91,33 +105,11 @@ pub(super) struct Cache {
 
 impl Cache {
     pub(super) fn current(&self) -> Option<Arc<Snapshot>> {
-        match &self.entry {
-            CacheEntry::Platform(contents) => contents.snapshot.clone(),
-            CacheEntry::LocalFallback {
-                payload: FallbackPayload::Local(snapshot),
-                ..
-            } => Some(snapshot.clone()),
-            CacheEntry::Empty
-            | CacheEntry::LocalFallback {
-                payload: FallbackPayload::Uris { .. },
-                ..
-            } => None,
-        }
+        self.local_entry().map(|entry| entry.snapshot)
     }
 
     pub(super) fn current_uris(&self) -> Option<Arc<UriSnapshot>> {
-        match &self.entry {
-            CacheEntry::Platform(contents) => contents.uri_snapshot.clone(),
-            CacheEntry::LocalFallback {
-                payload: FallbackPayload::Uris { snapshot, .. },
-                ..
-            } => Some(snapshot.clone()),
-            CacheEntry::Empty
-            | CacheEntry::LocalFallback {
-                payload: FallbackPayload::Local(_),
-                ..
-            } => None,
-        }
+        self.uri_entry().map(|entry| entry.snapshot)
     }
 
     pub(super) fn can_paste(&self) -> bool {
@@ -237,93 +229,92 @@ impl Cache {
         self.set_entry(CacheEntry::Empty);
     }
 
-    fn set_entry(&mut self, entry: CacheEntry) {
-        self.generation = self.generation.wrapping_add(1);
-        self.refreshing = false;
-        self.cut_paths = match &entry {
-            CacheEntry::Platform(OfferContents {
-                snapshot: Some(snapshot),
-                ..
-            })
-            | CacheEntry::LocalFallback {
-                payload: FallbackPayload::Local(snapshot),
-                ..
-            } if snapshot.mode == Mode::Cut => snapshot.paths.iter().cloned().collect(),
-            _ => HashSet::new(),
-        };
-        self.cut_uris = match &entry {
-            CacheEntry::Platform(OfferContents {
-                uri_snapshot: Some(snapshot),
-                ..
-            })
-            | CacheEntry::LocalFallback {
-                payload: FallbackPayload::Uris { snapshot, .. },
-                ..
-            } if snapshot.mode == Mode::Cut => snapshot.uris.iter().cloned().collect(),
-            _ => HashSet::new(),
-        };
-        self.entry = entry;
-    }
-
-    pub(super) fn note_pasted(&mut self, pasted: &Snapshot, succeeded: &[PathBuf]) {
-        let (current, fallback_baseline) = match &self.entry {
+    pub(super) fn local_entry(&self) -> Option<CachedEntry<Snapshot>> {
+        match &self.entry {
             CacheEntry::Platform(OfferContents {
                 snapshot: Some(current),
                 ..
-            }) => (current.clone(), None),
+            }) => Some(CachedEntry {
+                snapshot: current.clone(),
+                meta: (),
+                origin: CacheOrigin::Platform,
+            }),
             CacheEntry::LocalFallback {
                 payload: FallbackPayload::Local(current),
                 baseline_revision,
-            } => (current.clone(), Some(*baseline_revision)),
-            _ => return,
-        };
-        if current.mode != Mode::Cut || current.identity != pasted.identity {
-            return;
-        }
-        let completed: HashSet<_> = succeeded.iter().collect();
-        let mut remaining = current.as_ref().clone();
-        remaining.paths.retain(|path| !completed.contains(path));
-        if remaining.paths.len() != current.paths.len() {
-            if remaining.paths.is_empty() {
-                self.clear();
-            } else if let Some(baseline) = fallback_baseline {
-                self.record_local_write(&remaining, baseline);
-            } else {
-                self.record_write(&remaining);
-            }
+            } => Some(CachedEntry {
+                snapshot: current.clone(),
+                meta: (),
+                origin: CacheOrigin::LocalFallback(*baseline_revision),
+            }),
+            _ => None,
         }
     }
 
-    pub(super) fn note_uris_pasted(&mut self, pasted: &UriSnapshot, succeeded: &[String]) {
-        let (current, copyable, fallback_baseline) = match &self.entry {
+    pub(super) fn uri_entry(&self) -> Option<CachedEntry<UriSnapshot>> {
+        match &self.entry {
             CacheEntry::Platform(OfferContents {
                 uri_snapshot: Some(current),
                 remote_copy,
                 ..
-            }) => (current.clone(), *remote_copy, None),
+            }) => Some(CachedEntry {
+                snapshot: current.clone(),
+                meta: *remote_copy,
+                origin: CacheOrigin::Platform,
+            }),
             CacheEntry::LocalFallback {
                 payload: FallbackPayload::Uris { snapshot, copyable },
                 baseline_revision,
-            } => (snapshot.clone(), *copyable, Some(*baseline_revision)),
-            _ => return,
+            } => Some(CachedEntry {
+                snapshot: snapshot.clone(),
+                meta: *copyable,
+                origin: CacheOrigin::LocalFallback(*baseline_revision),
+            }),
+            _ => None,
+        }
+    }
+
+    fn set_entry(&mut self, entry: CacheEntry) {
+        self.generation = self.generation.wrapping_add(1);
+        self.refreshing = false;
+        self.entry = entry;
+        self.cut_paths = cut_set(self.current().as_deref());
+        self.cut_uris = cut_set(self.current_uris().as_deref());
+    }
+
+    pub(super) fn note_pasted_snapshot<S: ClipboardSnapshot>(
+        &mut self,
+        pasted: &S,
+        succeeded: &[S::Item],
+    ) {
+        let Some(CachedEntry {
+            snapshot: current,
+            meta,
+            origin,
+        }) = S::cached_entry(self)
+        else {
+            return;
         };
-        if current.mode != Mode::Cut || current.identity != pasted.identity {
+        if current.mode() != Mode::Cut || current.identity() != pasted.identity() {
             return;
         }
-        let completed: HashSet<&str> = succeeded.iter().map(String::as_str).collect();
+        let completed: HashSet<&S::Item> = succeeded.iter().collect();
         let mut remaining = current.as_ref().clone();
         remaining
-            .uris
-            .retain(|uri| !completed.contains(uri.as_str()));
-        if remaining.uris.len() != current.uris.len() {
-            if remaining.uris.is_empty() {
+            .items_mut()
+            .retain(|item| !completed.contains(item));
+        if remaining.items().len() != current.items().len() {
+            if remaining.items().is_empty() {
                 self.clear();
-            } else if let Some(baseline) = fallback_baseline {
-                self.record_local_uri_write(&remaining, copyable, baseline);
             } else {
-                self.record_uri_write(&remaining, copyable);
+                S::store(self, &remaining, meta, origin);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_uris_pasted(&mut self, pasted: &UriSnapshot, succeeded: &[String]) {
+        self.note_pasted_snapshot(pasted, succeeded);
     }
 
     pub(super) fn begin_refresh(&mut self) -> Option<u64> {
@@ -364,4 +355,11 @@ impl Cache {
         self.set_entry(next_entry);
         true
     }
+}
+
+fn cut_set<S: ClipboardSnapshot>(snapshot: Option<&S>) -> HashSet<S::Item> {
+    snapshot
+        .filter(|snap| snap.mode() == Mode::Cut)
+        .map(|snap| snap.items().iter().cloned().collect())
+        .unwrap_or_default()
 }

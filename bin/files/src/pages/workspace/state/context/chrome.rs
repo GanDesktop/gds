@@ -1,9 +1,8 @@
 //! Window chrome, focus, pane navigation, notifications, and lazy settings helpers on [`Context`].
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::HashMap,
-    rc::Rc,
 };
 
 use gds::{
@@ -228,36 +227,7 @@ pub(in crate::pages::workspace) fn observe_window_title(
     on_cleanup_local(move || drop(title_fx));
 }
 
-pub(in crate::pages::workspace) fn local_memo<T: PartialEq + Clone + 'static>(
-    compute: impl Fn() -> T + 'static,
-) -> Signal<T, LocalStorage> {
-    let owner = Owner::current();
-    let owner_fx = owner.clone();
-    let compute = Rc::new(compute);
-    let compute_fx = Rc::clone(&compute);
-    let slot: Rc<OnceCell<RwSignal<T, LocalStorage>>> = Rc::new(OnceCell::new());
-    let slot_fx = Rc::clone(&slot);
-    let fx = RenderEffect::new(move |_| {
-        let next = compute_fx();
-        if let Some(signal) = slot_fx.get() {
-            if signal.with_untracked(|current| *current != next) {
-                signal.set(next);
-            }
-        } else {
-            let signal = match &owner_fx {
-                Some(parent) => parent.with(|| RwSignal::new_local(next)),
-                None => RwSignal::new_local(next),
-            };
-            let _ = slot_fx.set(signal);
-        }
-    });
-    on_cleanup_local(move || drop(fx));
-    let signal = *slot.get_or_init(|| match &owner {
-        Some(parent) => parent.with(|| RwSignal::new_local(compute())),
-        None => RwSignal::new_local(compute()),
-    });
-    Signal::from(signal.read_only())
-}
+pub(in crate::pages::workspace) use gds::ui::support::local_memo;
 
 /// Lazily constructs `widgets::settings::View` under the window's stable reactive `Owner`
 /// so browser and file-picker windows avoid spawning Settings diagnostics until opened.

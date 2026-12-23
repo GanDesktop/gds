@@ -4,13 +4,11 @@
 }
 
 .gds-files-collection-notice {
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    flex: 1 1 0%;
 }
 
-.gds-files-collection-notice--error {
-    border-color: var(--gds-error);
+.gds-files-notice--loading .gds-inline-banner__icon {
+    display: none;
 }
 
 .gds-files-collection-notice__lead {
@@ -23,7 +21,6 @@
 }
 
 .gds-files-collection-notice__text {
-    font-size: var(--gds-text-sm, 14px);
     color: var(--gds-foreground);
 }
 

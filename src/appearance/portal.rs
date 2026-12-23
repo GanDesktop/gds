@@ -1,6 +1,7 @@
 //! Shared XDG Settings Portal snapshot and change stream.
 use super::{
     DesktopAppearance, DesktopSnapshot as Snapshot,
+    desktop::SessionDesktop,
     mode::{Contrast, Mode},
 };
 use ashpd::desktop::settings::{
@@ -295,11 +296,7 @@ fn parse_icon_theme(settings: &Settings) -> Option<String> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if desktop
-        .split(':')
-        .any(|item| item.eq_ignore_ascii_case("KDE"))
-    {
+    if SessionDesktop::current() == Some(SessionDesktop::Kde) {
         kde.or(gnome)
     } else {
         gnome.or(kde)

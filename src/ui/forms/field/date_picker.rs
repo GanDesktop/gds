@@ -3,9 +3,7 @@ use std::cell::Cell;
 use chrono::{Datelike, Duration, NaiveDate};
 use zgui::geom::{DevicePx, Point};
 use zgui::prelude::*;
-use zgui::reactive::{
-    LocalStorage, Memo, RenderEffect, RwSignal, UnsyncCallback, on_cleanup_local,
-};
+use zgui::reactive::{LocalStorage, RenderEffect, RwSignal, UnsyncCallback, on_cleanup_local};
 use zgui::view::{AttrName, ClassName, ScrollBehavior, ScrollTarget, ShowProps};
 use zgui::vocab::{HasPopup, Key, NamedKey, PointerButton, Role, UiState};
 use zgui::{component, view};
@@ -15,11 +13,12 @@ use zgui_ui::{
 };
 use zgui_ui_primitives::{Align, Binding, Controllable, Placement, Side};
 
+use super::calendar_grid::{CalendarGridVariant, CalendarMonthGridProps, attr_flag};
 use super::datetime_model::{
-    WeekStartDay, build_month_cells, days_in_month, format_date_display, format_year_label, is_zh,
-    month_full_label, month_short_label, parse_flexible_date, shift_month, weekday_short_initials,
+    WeekStartDay, days_in_month, format_date_display, format_year_label, is_zh, month_full_label,
+    month_short_label, parse_flexible_date, shift_month,
 };
-use super::install_field_stylesheets;
+use super::{clear_draft_signals, install_field_stylesheets, prevent_trigger_blur};
 use crate::ui::button::IconButtonProps;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::{i18n_text_or, node_scale};
@@ -39,29 +38,6 @@ enum HeaderMenu {
 enum MenuAlign {
     Start,
     End,
-}
-
-fn prevent_trigger_blur(ev: &mut EventCx<'_, events::PointerDown>) {
-    if ev.button == Some(PointerButton::Primary) {
-        ev.prevent_default();
-        ev.activate_now();
-    }
-}
-
-fn clear_draft_signals(
-    editing: RwSignal<bool, LocalStorage>,
-    draft: RwSignal<String, LocalStorage>,
-) {
-    if editing.try_get_untracked() == Some(true) {
-        editing.try_set(false);
-    }
-    if draft.try_with_untracked(|s| !s.is_empty()) == Some(true) {
-        draft.try_set(String::new());
-    }
-}
-
-fn attr_flag(on: bool) -> Option<String> {
-    on.then(|| "true".to_owned())
 }
 
 fn menu_class(kind: HeaderMenu, align: MenuAlign) -> String {
@@ -345,97 +321,6 @@ impl DatePickerState {
 }
 
 #[component]
-fn DatePickerDayCell(
-    state: DatePickerState,
-    cells: Memo<Vec<super::datetime_model::CalendarDayCell>>,
-    index: usize,
-) -> impl IntoView {
-    let cell = Memo::new(move |_| cells.with(|list| list.get(index).copied()));
-    let attrs = Attrs::new()
-        .attribute(AttrName::new("data-outside"), move || {
-            attr_flag(cell.get().is_some_and(|c| !c.in_month))
-        })
-        .attribute(AttrName::new("data-today"), move || {
-            attr_flag(cell.get().is_some_and(|c| c.date == state.today.get()))
-        })
-        .attribute(AttrName::new("data-selected"), move || {
-            attr_flag(cell.get().is_some_and(|c| c.date == state.chosen.get()))
-        })
-        .attribute(AttrName::new("data-focused"), move || {
-            let (focused, selected) = (state.focused_date.get(), state.chosen.get());
-            attr_flag(
-                cell.get()
-                    .is_some_and(|c| c.date == focused && c.date != selected),
-            )
-        })
-        .attribute(AttrName::new("data-in-range"), move || {
-            let (start, end) = state.range_bounds()?;
-            attr_flag(cell.get().is_some_and(|c| c.date >= start && c.date <= end))
-        })
-        .attribute(AttrName::new("data-range-edge"), move || {
-            let (start, end) = state.range_bounds()?;
-            attr_flag(cell.get().is_some_and(|c| c.date == start || c.date == end))
-        })
-        .state(UiState::CHECKED, move || {
-            let selected = state.chosen.get();
-            cell.get().is_some_and(|c| c.date == selected)
-        })
-        .a11y_from(
-            A11yBinding::new(Role::Button)
-                .label(move || {
-                    cell.get()
-                        .map_or_else(String::new, |c| format_date_display(c.date, is_zh()))
-                })
-                .selected(move || {
-                    let selected = state.chosen.get();
-                    cell.get().is_some_and(|c| c.date == selected)
-                }),
-        );
-    view! {
-        control(
-            class = "gds-date-picker__day",
-            on:pointer_down = prevent_trigger_blur,
-            on:click = move |_| {
-                if let Some(c) = cell.get_untracked() {
-                    state.commit_date(c.date);
-                }
-            },
-            {..attrs}
-        ) {
-            {move || cell.get().map_or_else(String::new, |c| c.date.day().to_string())}
-        }
-    }
-}
-
-#[component]
-fn DatePickerDayGrid(state: DatePickerState) -> impl IntoView {
-    let cells = Memo::new(move |_| {
-        build_month_cells(
-            state.view_year.get(),
-            state.view_month.get(),
-            state.week_start.get(),
-        )
-    });
-    let headers =
-        Signal::derive_local(move || weekday_short_initials(state.week_start.get(), is_zh()));
-
-    view! {
-        box(class = "gds-date-picker__weekdays", a11y:hidden = true) {
-            for idx in move || 0..7_usize, key = |i: &usize| *i {
-                text(class = "gds-date-picker__weekday") {
-                    {move || headers.get()[idx]}
-                }
-            }
-        }
-        box(class = "gds-date-picker__days") {
-            for index in move || 0..42_usize, key = |i: &usize| *i {
-                DatePickerDayCell(state = state, cells = cells, index = index)
-            }
-        }
-    }
-}
-
-#[component]
 fn DropdownMenuItem(
     selected: Signal<bool, LocalStorage>,
     label: Signal<String, LocalStorage>,
@@ -627,7 +512,20 @@ fn DatePickerPopup(state: DatePickerState) -> impl IntoView {
                 on:click = move |_| state.step_month(1),
             )
         }
-        DatePickerDayGrid(state = state)
+        CalendarMonthGrid(
+            year = Signal::from(state.view_year),
+            month = Signal::from(state.view_month),
+            week_start = state.week_start,
+            today = state.today,
+            selected = Signal::derive_local(move || Some(state.chosen.get())),
+            variant = {
+                CalendarGridVariant::Popup {
+                    focused_date: Signal::from(state.focused_date),
+                    range_bounds: Signal::derive_local(move || state.range_bounds()),
+                }
+            },
+            on_select = UnsyncCallback::new(move |date| state.commit_date(date)),
+        )
         row(class = "gds-date-picker__footer") {
             control(
                 class = "gds-date-picker__today",

@@ -10,7 +10,7 @@ use super::super::state::{
     model::Pane,
     ui_flags::{AccordionSelection, CollapsibleSection, QuickAccessAddState},
 };
-use super::tabs::Navigator;
+use super::{loader::validate_directories_and_apply, tabs::Navigator};
 use crate::{entities::location::Location, shared::i18n};
 
 pub(in crate::pages::workspace) struct QuickAccess<'a>(pub &'a Context);
@@ -123,32 +123,13 @@ impl QuickAccess<'_> {
         index: usize,
         on_done: impl FnOnce(bool) + 'static,
     ) {
-        if paths.is_empty() {
-            on_done(false);
-            return;
-        }
-        let weak = self.0.downgrade();
-        let task = self.0.services().tasks.spawn_blocking_named(
+        validate_directories_and_apply(
+            self.0,
             "Validate folders for Quick Access",
-            move || {
-                let all_dirs = paths.iter().all(|path| path.is_dir());
-                (paths, all_dirs)
-            },
+            paths,
+            move |ctx, paths| QuickAccess(ctx).insert_quick_access_directories(paths, index),
+            on_done,
         );
-        self.0.services().owner.with(|| {
-            drop(spawn_local(async move {
-                let Ok((paths, true)) = task.await else {
-                    on_done(false);
-                    return;
-                };
-                let Some(ctx) = weak.upgrade() else {
-                    on_done(false);
-                    return;
-                };
-                let succeeded = QuickAccess(&ctx).insert_quick_access_directories(paths, index);
-                on_done(succeeded);
-            }));
-        });
     }
 
     fn reveal_quick_access(&self) {

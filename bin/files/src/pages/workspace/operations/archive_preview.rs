@@ -1,11 +1,18 @@
 //! Open-with default dispatch and read-only single-file / nested-archive preview extraction.
 
-use std::ffi::OsStr;
+use std::{
+    ffi::OsStr,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+};
 
 use gds::service::{
     archive::{self, ArchiveAddress, ArchiveFormat, ArchivePath, EntryKind, Error as ArchiveError},
     desktop::{OpenMode, mime_apps},
+    task_manager::{self, Scope},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::super::{
     navigation::Navigator,
@@ -24,7 +31,7 @@ use crate::{
         },
         location::Location,
     },
-    features::file_operations::PreviewDirGuard,
+    features::file_operations::{PreviewDirGuard, PreviewSession},
     shared::{DESKTOP_ENTRY_ID, i18n},
 };
 
@@ -59,9 +66,101 @@ pub(in crate::pages::workspace) fn is_candidate_archive_name(path: &std::path::P
         .is_some()
 }
 
+pub(super) enum PreviewStage<E> {
+    Ready(PathBuf),
+    Cancelled,
+    Failed(E),
+}
+
+pub(super) enum StagedPreview<T, E> {
+    Ready(T),
+    Cancelled,
+    Io(io::Error),
+    TaskFailed(task_manager::Error),
+    Failed(E),
+}
+
+pub(super) struct PreviewStageLabels {
+    pub(super) subdir: Option<&'static str>,
+    pub(super) allocate: &'static str,
+    pub(super) seal: &'static str,
+}
+
+/// Allocate a private preview directory guarded by [`PreviewDirGuard`], run `stage` to populate a
+/// single file inside it, clean up immediately on cancellation or failure, and seal/register the
+/// resulting read-only preview file on a blocking worker.
+pub(super) async fn stage_and_seal_preview<T, E, StageFut>(
+    scope: Scope,
+    previews: PreviewSession,
+    cancel: CancellationToken,
+    labels: PreviewStageLabels,
+    stage: impl FnOnce(PathBuf) -> StageFut,
+    on_sealed: impl FnOnce(PathBuf) -> T + Send + 'static,
+) -> StagedPreview<T, E>
+where
+    T: Send + 'static,
+    StageFut: Future<Output = PreviewStage<E>>,
+{
+    if cancel.is_cancelled() {
+        return StagedPreview::Cancelled;
+    }
+    let subdir = labels.subdir;
+    let allocated = match scope
+        .spawn_blocking_named(labels.allocate, move || {
+            let store = match subdir {
+                Some(name) => previews.store_named(name)?,
+                None => previews.store()?,
+            };
+            store.allocate()
+        })
+        .await
+    {
+        Ok(Ok(dir)) => dir,
+        Ok(Err(err)) => return StagedPreview::Io(err),
+        Err(err) => return StagedPreview::TaskFailed(err),
+    };
+    let mut guard = PreviewDirGuard::new(scope.clone(), allocated);
+    if cancel.is_cancelled() {
+        guard.cleanup_now().await;
+        return StagedPreview::Cancelled;
+    }
+    let Some(dir_path) = guard.path().map(Path::to_path_buf) else {
+        return StagedPreview::Cancelled;
+    };
+    let dest_file = match stage(dir_path).await {
+        PreviewStage::Ready(file) => file,
+        PreviewStage::Cancelled => {
+            guard.cleanup_now().await;
+            return StagedPreview::Cancelled;
+        }
+        PreviewStage::Failed(err) => {
+            guard.cleanup_now().await;
+            return StagedPreview::Failed(err);
+        }
+    };
+    if cancel.is_cancelled() {
+        guard.cleanup_now().await;
+        return StagedPreview::Cancelled;
+    }
+    let Some(dir) = guard.take() else {
+        return StagedPreview::Cancelled;
+    };
+    match scope
+        .spawn_blocking_named(labels.seal, move || {
+            let sealed_path = dir.seal_and_register(&dest_file)?;
+            Ok::<_, io::Error>(on_sealed(sealed_path))
+        })
+        .await
+    {
+        Ok(Ok(output)) => StagedPreview::Ready(output),
+        Ok(Err(err)) => StagedPreview::Io(err),
+        Err(err) => StagedPreview::TaskFailed(err),
+    }
+}
+
 enum PreviewOutcome {
     Ready {
-        path: std::path::PathBuf,
+        path: PathBuf,
         is_nested_archive: bool,
     },
     Failed(ArchiveError),
@@ -186,77 +285,58 @@ impl ArchivePreviewOps<'_> {
         self.0.work(
             "Extract archive preview",
             async move {
-                let store = match previews.store_named("archive-preview") {
-                    Ok(store) => store,
-                    Err(err) => return Ok(PreviewOutcome::Failed(ArchiveError::Io(err))),
-                };
-                let alloc_res = scope
-                    .spawn_blocking_named("Allocate archive preview dir", move || store.allocate())
-                    .await;
-                let dir = match alloc_res {
-                    Ok(Ok(dir)) => dir,
-                    Ok(Err(err)) => return Ok(PreviewOutcome::Failed(ArchiveError::Io(err))),
-                    Err(_) => return Ok(PreviewOutcome::Failed(ArchiveError::Cancelled)),
-                };
-                let mut guard = PreviewDirGuard::new(scope.clone(), dir);
-                let Some(dir_path) = guard.path().map(std::path::Path::to_path_buf) else {
-                    return Ok(PreviewOutcome::Failed(ArchiveError::Cancelled));
-                };
-                let dest_file = dir_path.join(OsStr::new(&file_name));
-
-                let extract_dest = dest_file.clone();
+                let extract_scope = scope.clone();
                 let extract_cancel = cancel.clone();
-                let extract_res = scope
-                    .spawn_blocking_named("Extract single archive entry", move || {
-                        archive::extract_single_to_file(
-                            &archive_path,
-                            &inner_path,
-                            &extract_dest,
-                            password.as_deref(),
-                            MAX_ARCHIVE_PREVIEW_BYTES,
-                            &extract_cancel,
-                        )
-                    })
-                    .await;
-
-                match extract_res {
-                    Ok(Ok(_bytes)) => {}
-                    Ok(Err(err)) => {
-                        guard.cleanup_now().await;
-                        return Ok(PreviewOutcome::Failed(err));
-                    }
-                    Err(_) => {
-                        guard.cleanup_now().await;
-                        return Ok(PreviewOutcome::Failed(ArchiveError::Cancelled));
-                    }
-                }
-
-                if cancel.is_cancelled() {
-                    guard.cleanup_now().await;
-                    return Ok(PreviewOutcome::Failed(ArchiveError::Cancelled));
-                }
-
-                let Some(dir) = guard.take() else {
-                    return Ok(PreviewOutcome::Failed(ArchiveError::Cancelled));
-                };
-                let seal_res = scope
-                    .spawn_blocking_named("Seal archive preview", move || {
-                        let sealed_path = dir.seal_and_register(&dest_file)?;
+                let staged = stage_and_seal_preview(
+                    scope,
+                    previews,
+                    cancel,
+                    PreviewStageLabels {
+                        subdir: Some("archive-preview"),
+                        allocate: "Allocate archive preview dir",
+                        seal: "Seal archive preview",
+                    },
+                    move |dir_path| async move {
+                        let dest_file = dir_path.join(OsStr::new(&file_name));
+                        let extract_dest = dest_file.clone();
+                        match extract_scope
+                            .spawn_blocking_named("Extract single archive entry", move || {
+                                archive::extract_single_to_file(
+                                    &archive_path,
+                                    &inner_path,
+                                    &extract_dest,
+                                    password.as_deref(),
+                                    MAX_ARCHIVE_PREVIEW_BYTES,
+                                    &extract_cancel,
+                                )
+                            })
+                            .await
+                        {
+                            Ok(Ok(_bytes)) => PreviewStage::Ready(dest_file),
+                            Ok(Err(err)) => PreviewStage::Failed(err),
+                            Err(_) => PreviewStage::Cancelled,
+                        }
+                    },
+                    |sealed_path| {
                         let is_nested_archive = archive::detect_format(&sealed_path)
                             .ok()
                             .flatten()
                             .is_some();
-                        Ok::<_, std::io::Error>((sealed_path, is_nested_archive))
-                    })
-                    .await;
+                        (sealed_path, is_nested_archive)
+                    },
+                )
+                .await;
 
-                match seal_res {
-                    Ok(Ok((path, is_nested_archive))) => Ok(PreviewOutcome::Ready {
+                match staged {
+                    StagedPreview::Ready((path, is_nested_archive)) => Ok(PreviewOutcome::Ready {
                         path,
                         is_nested_archive,
                     }),
-                    Ok(Err(err)) => Ok(PreviewOutcome::Failed(ArchiveError::Io(err))),
-                    Err(_) => Ok(PreviewOutcome::Failed(ArchiveError::Cancelled)),
+                    StagedPreview::Cancelled | StagedPreview::TaskFailed(_) => {
+                        Ok(PreviewOutcome::Failed(ArchiveError::Cancelled))
+                    }
+                    StagedPreview::Io(err) => Ok(PreviewOutcome::Failed(ArchiveError::Io(err))),
+                    StagedPreview::Failed(err) => Ok(PreviewOutcome::Failed(err)),
                 }
             },
             move |ctx, result| {

@@ -10,12 +10,10 @@
 mod p0_p1;
 
 use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
+    cell::RefCell,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
     time::Duration,
 };
 
@@ -23,23 +21,16 @@ use anyhow::{Context as _, Result, ensure};
 use gds::{
     app::{Gds, ProcessResources},
     appearance::theme::{self, BuiltinTheme, ModePreference, Source},
+    e2e::{
+        capture::{
+            CaptureRegistry, CaptureState, FallbackMode, renderer_factory, write_png_snapshot,
+        },
+        driver::{drive_headless, pump_frames, resize_window},
+    },
     i18n::Language,
 };
-use zgui::{
-    app::app,
-    atlas::{MemorySink, TextureSink},
-    bits::DamageSet,
-    geom::DevicePx,
-    platform::{AppHandler, PlatformError, Surface, SurfaceEvent, SurfaceId},
-    prelude::*,
-    render::{
-        ExternalTexture, FrameOutcome, FrameStats, MemoryReport, RenderCapabilities, RenderTarget,
-        Renderer, ScrollShift, TextureHandle, VectorStatus,
-    },
-    scene::Scene,
-};
+use zgui::{app::app, platform::AppHandler, prelude::*};
 use zgui_platform_headless::Harness;
-use zgui_render_wgpu::{Pixels, SharedGraphics, WgpuRenderer, wgpu};
 
 use crate::{
     app::APP_ID,
@@ -55,7 +46,6 @@ use crate::{
     shared::catalog,
 };
 
-const CLEAR_PIXEL: image::Rgba<u8> = image::Rgba([24, 24, 28, 255]);
 const WIDE_SIZE: (f32, f32) = (1240.0, 760.0);
 const COMPACT_SIZE: (f32, f32) = (860.0, 700.0);
 const MICRO_SIZE: (f32, f32) = (520.0, 640.0);
@@ -382,27 +372,18 @@ pub(super) struct Session<'a> {
 impl Session<'_> {
     pub(super) fn capture(&mut self, name: &str, out_dir: &Path) -> Result<()> {
         pump_frames(self.harness);
-        let img = self
-            .capture
-            .borrow()
-            .latest_rgba
-            .clone()
-            .with_context(|| format!("expected rendered frame before capturing {name}"))?;
-        let first = *img.get_pixel(0, 0);
-        ensure!(
-            img.pixels().any(|px| *px != first),
-            "capture {name}: rendered frame is uniform solid color"
-        );
-        let png_path = out_dir.join(format!("{name}.png"));
-        img.save_with_format(&png_path, image::ImageFormat::Png)
-            .with_context(|| format!("write screenshot {}", png_path.display()))?;
+        let png_path = write_png_snapshot(name, &self.capture, out_dir)?;
+        let guard = self.capture.borrow();
+        let (width, height) = guard
+            .latest_rgba()
+            .map_or((0, 0), |img| (img.width(), img.height()));
         eprintln!(
             "[calendar-e2e] captured {} ({}x{}, {}, frames={})",
             png_path.display(),
-            img.width(),
-            img.height(),
-            self.capture.borrow().backend_label(),
-            self.capture.borrow().frames
+            width,
+            height,
+            guard.backend_label(),
+            guard.frames(),
         );
         Ok(())
     }
@@ -439,7 +420,7 @@ fn run_session(
     let loaded_catalog = catalog(language)?;
 
     let registry = CaptureRegistry::default();
-    let capture_for_scenario = Rc::clone(&registry.primary);
+    let capture_for_scenario = Rc::clone(registry.primary());
     let ctrl_slot: Rc<RefCell<Option<CalendarController>>> = Rc::new(RefCell::new(None));
     let ctrl_for_view = Rc::clone(&ctrl_slot);
     let common_for_ctx = Rc::clone(common);
@@ -450,7 +431,11 @@ fn run_session(
         .with_title("GDS Calendar".to_owned())
         .with_application_id(APP_ID)
         .with_size(width, height)
-        .with_renderer(renderer_factory(registry))
+        .with_renderer(renderer_factory(
+            registry,
+            "[calendar-e2e]",
+            FallbackMode::Placeholder,
+        ))
         .with_context(move || {
             let gds = common_for_ctx.install_gds();
             gds.appearance().motion().set_enabled(false);
@@ -484,290 +469,21 @@ fn run_session(
         })
         .context("build headless GDS Calendar application")?;
 
-    let err_slot: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
-    let err_out = Rc::clone(&err_slot);
-
-    handler
-        .drive(move |app| -> std::result::Result<(), PlatformError> {
-            let mut harness = Harness::new(app);
-            harness.redraw_on_configure(true);
-            harness.deliver_to_first(SurfaceEvent::Focused(true));
-            harness.deliver_to_first(SurfaceEvent::Resized(zgui::geom::Size::new(
-                DevicePx(width),
-                DevicePx(height),
-            )));
-            pump_frames(&mut harness);
-
-            let res = (|| -> Result<()> {
-                let controller = ctrl_slot
-                    .borrow()
-                    .as_ref()
-                    .copied()
-                    .context("Calendar workspace did not mount")?;
-                scenario(Session {
-                    harness: &mut harness,
-                    controller,
-                    capture: capture_for_scenario,
-                })
-            })();
-
-            if let Err(err) = res {
-                *err_out.borrow_mut() = Some(err);
-            }
-            harness.shut_down();
-            Ok(())
-        })
-        .map_err(|error| anyhow::anyhow!("zgui headless calendar harness failed: {error}"))?;
-
-    if let Some(err) = err_slot.borrow_mut().take() {
-        return Err(err);
-    }
-    Ok(())
-}
-
-pub(super) fn pump_frames(harness: &mut Harness<Box<dyn AppHandler>>) {
-    for _ in 0..8 {
-        harness.pump();
-        harness.advance(Duration::from_millis(24));
-        harness.pump();
-    }
-}
-
-#[derive(Default)]
-struct CaptureState {
-    latest_rgba: Option<image::RgbaImage>,
-    frames: u64,
-    gpu_backed: bool,
-}
-
-impl CaptureState {
-    fn backend_label(&self) -> &'static str {
-        if self.gpu_backed {
-            "wgpu+vello"
-        } else {
-            "cpu-fallback"
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-struct CaptureRegistry {
-    primary: Rc<RefCell<CaptureState>>,
-    by_surface: Rc<RefCell<HashMap<SurfaceId, Rc<RefCell<CaptureState>>>>>,
-    warned_fallback: Rc<Cell<bool>>,
-}
-
-impl CaptureRegistry {
-    fn state_for(&self, id: SurfaceId) -> Rc<RefCell<CaptureState>> {
-        let mut map = self.by_surface.borrow_mut();
-        if let Some(existing) = map.get(&id) {
-            return Rc::clone(existing);
-        }
-        let state = if map.is_empty() {
-            Rc::clone(&self.primary)
-        } else {
-            Rc::new(RefCell::new(CaptureState::default()))
-        };
-        map.insert(id, Rc::clone(&state));
-        state
-    }
-}
-
-fn pixels_to_rgba(pixels: &Pixels) -> image::RgbaImage {
-    let size = pixels.size();
-    let width = u32::try_from(size.width.max(1)).unwrap_or(1);
-    let height = u32::try_from(size.height.max(1)).unwrap_or(1);
-    let raw = pixels.bytes();
-    let mut rgba = Vec::with_capacity(raw.len());
-    let [bg_r, bg_g, bg_b, _] = CLEAR_PIXEL.0;
-    let blend = |r: u8, g: u8, b: u8, a: u8| -> [u8; 4] {
-        if a == 255 {
-            [r, g, b, 255]
-        } else {
-            let inv = u16::from(255 - a);
-            [
-                (u16::from(r) + (u16::from(bg_r) * inv + 127) / 255).min(255) as u8,
-                (u16::from(g) + (u16::from(bg_g) * inv + 127) / 255).min(255) as u8,
-                (u16::from(b) + (u16::from(bg_b) * inv + 127) / 255).min(255) as u8,
-                255,
-            ]
-        }
-    };
-    if pixels.is_bgra() {
-        for &[b, g, r, a] in raw.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&blend(r, g, b, a));
-        }
-    } else {
-        for &[r, g, b, a] in raw.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&blend(r, g, b, a));
-        }
-    }
-    image::RgbaImage::from_raw(width, height, rgba)
-        .unwrap_or_else(|| image::RgbaImage::from_pixel(width, height, CLEAR_PIXEL))
-}
-
-struct GpuCaptureRenderer {
-    renderer: WgpuRenderer,
-    capture: Rc<RefCell<CaptureState>>,
-}
-
-impl Renderer for GpuCaptureRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        self.renderer.capabilities()
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.renderer.configure(target);
-    }
-
-    fn composed_survives_configure(&self) -> bool {
-        self.renderer.composed_survives_configure()
-    }
-
-    fn shifts_composed_pixels(&self) -> bool {
-        self.renderer.shifts_composed_pixels()
-    }
-
-    fn shift_composed(&mut self, shift: ScrollShift) {
-        self.renderer.shift_composed(shift);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.renderer.target()
-    }
-
-    fn vector_status(&self) -> VectorStatus {
-        self.renderer.vector_status()
-    }
-
-    fn draw(&mut self, scene: &Scene, damage: &DamageSet) -> FrameOutcome {
-        let outcome = self.renderer.draw(scene, damage);
-        let mut guard = self.capture.borrow_mut();
-        guard.frames = guard.frames.saturating_add(1);
-        if matches!(outcome, FrameOutcome::Presented(_)) || guard.latest_rgba.is_none() {
-            let pixels = self
-                .renderer
-                .read_presented()
-                .unwrap_or_else(|| self.renderer.read_composed());
-            guard.latest_rgba = Some(pixels_to_rgba(&pixels));
-        }
-        outcome
-    }
-
-    fn register_external(&mut self, texture: ExternalTexture) -> TextureHandle {
-        self.renderer.register_external(texture)
-    }
-
-    fn release_external(&mut self, handle: TextureHandle) {
-        self.renderer.release_external(handle);
-    }
-
-    fn memory(&self) -> MemoryReport {
-        self.renderer.memory()
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        self.renderer.texture_sink()
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn core::any::Any> {
-        self.renderer.as_any_mut()
-    }
-
-    fn as_any(&self) -> Option<&dyn core::any::Any> {
-        self.renderer.as_any()
-    }
-}
-
-struct FallbackRenderer {
-    target: Option<RenderTarget>,
-    atlas: MemorySink,
-    capture: Rc<RefCell<CaptureState>>,
-}
-
-impl Renderer for FallbackRenderer {
-    fn capabilities(&self) -> RenderCapabilities {
-        RenderCapabilities::MINIMAL
-    }
-
-    fn configure(&mut self, target: RenderTarget) {
-        self.target = Some(target);
-    }
-
-    fn target(&self) -> Option<RenderTarget> {
-        self.target
-    }
-
-    fn draw(&mut self, scene: &Scene, _damage: &DamageSet) -> FrameOutcome {
-        let size = self.target.map(|t| t.size);
-        let width = size.map_or(1240, |s| u32::try_from(s.width.max(1)).unwrap_or(1));
-        let height = size.map_or(760, |s| u32::try_from(s.height.max(1)).unwrap_or(1));
-        let mut img = image::RgbaImage::from_pixel(width, height, CLEAR_PIXEL);
-        if width > 2 && height > 2 {
-            img.put_pixel(1, 1, image::Rgba([64, 140, 220, 255]));
-        }
-        let mut guard = self.capture.borrow_mut();
-        guard.frames = guard.frames.saturating_add(1);
-        guard.latest_rgba = Some(img);
-        FrameOutcome::Presented(FrameStats {
-            vector_passes: 0,
-            draw_calls: u32::try_from(scene.primitives.quads.len()).unwrap_or(u32::MAX),
-            damage_px: u64::from(width) * u64::from(height),
-            bytes_uploaded: 0,
-            memory: MemoryReport::ZERO,
-        })
-    }
-
-    fn register_external(&mut self, _texture: ExternalTexture) -> TextureHandle {
-        TextureHandle(0)
-    }
-
-    fn release_external(&mut self, _handle: TextureHandle) {}
-
-    fn memory(&self) -> MemoryReport {
-        MemoryReport::ZERO
-    }
-
-    fn texture_sink(&mut self) -> &mut dyn TextureSink {
-        &mut self.atlas
-    }
-}
-
-#[allow(clippy::type_complexity)]
-fn renderer_factory(
-    registry: CaptureRegistry,
-) -> Box<
-    dyn FnMut(
-        &Arc<dyn Surface>,
-        RenderTarget,
-    ) -> std::result::Result<Box<dyn Renderer>, zgui::Error>,
-> {
-    let graphics = SharedGraphics::new();
-    Box::new(move |surface, target| {
-        let state = registry.state_for(surface.id());
-        match graphics.renderer_offscreen(target, wgpu::TextureFormat::Bgra8Unorm, false) {
-            Ok(mut renderer) => {
-                zgui_render_vector_vello::attach(&mut renderer, target.size);
-                state.borrow_mut().gpu_backed = true;
-                Ok(Box::new(GpuCaptureRenderer {
-                    renderer,
-                    capture: state,
-                }) as Box<dyn Renderer>)
-            }
-            Err(failure) => {
-                if !registry.warned_fallback.replace(true) {
-                    eprintln!(
-                        "[calendar-e2e] no usable wgpu adapter ({failure}); falling back to software capture"
-                    );
-                }
-                let mut fallback = FallbackRenderer {
-                    target: None,
-                    atlas: MemorySink::new(),
-                    capture: state,
-                };
-                fallback.configure(target);
-                Ok(Box::new(fallback) as Box<dyn Renderer>)
-            }
-        }
-    })
+    drive_headless(
+        handler,
+        "zgui headless calendar harness failed",
+        move |harness| {
+            resize_window(harness, width, height);
+            let controller = ctrl_slot
+                .borrow()
+                .as_ref()
+                .copied()
+                .context("Calendar workspace did not mount")?;
+            scenario(Session {
+                harness,
+                controller,
+                capture: capture_for_scenario,
+            })
+        },
+    )
 }

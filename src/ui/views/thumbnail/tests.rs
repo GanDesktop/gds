@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use zgui::app::Fonts;
 use zgui::geom::{DevicePx, Size};
 use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
+use zgui::view::AnyView;
 use zgui_platform_headless::Harness;
 
-use super::{ThumbnailProps, ViewFn};
+use super::ThumbnailProps;
 use crate::app::test_support::noop_renderer;
 use crate::service::file_inspection::{Kind, Source};
 use crate::ui::file_inspection::{Cache, Options};
@@ -88,13 +89,13 @@ fn unrequested_and_unavailable_thumbnails_omit_status_and_render_custom_fallback
                             cache = disabled_cache.clone(),
                             source = image_src,
                             show_status = true,
-                            fallback = ViewFn::new(|| zgui::view! { text { "Custom fallback artwork" } }),
+                            fallback = || AnyView::new(zgui::view! { text { "Custom fallback artwork" } }),
                         )
                         Thumbnail(
                             cache = disabled_cache,
                             source = folder_src,
                             show_status = true,
-                            fallback = ViewFn::new(|| zgui::view! { text { "Unavailable folder fallback" } }),
+                            fallback = || AnyView::new(zgui::view! { text { "Unavailable folder fallback" } }),
                         )
                     }
                 }

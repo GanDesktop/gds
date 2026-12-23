@@ -4,13 +4,7 @@ use std::{collections::BTreeMap, fs, io, os::unix::fs::MetadataExt as _, path::P
 
 use nix::unistd::{Gid as NixGid, Group, Uid as NixUid, User, getegid, geteuid};
 
-/// Stable filesystem entry identity (`st_dev`, `st_ino`) used to verify that a
-/// path still refers to the same inode before applying metadata mutations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileIdentity {
-    pub dev: u64,
-    pub ino: u64,
-}
+pub(crate) use super::snapshot::FileIdentity;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct IdentityOption {
@@ -87,10 +81,7 @@ pub(crate) fn identity_of(path: &Path) -> Result<FileIdentity, Error> {
     if meta.file_type().is_symlink() {
         return Err(Error::Symlink);
     }
-    Ok(FileIdentity {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    })
+    Ok(FileIdentity::from_metadata(&meta))
 }
 
 /// Read current owner/group metadata and selectable identities without following symbolic links.
@@ -102,10 +93,7 @@ pub(crate) fn read(path: &Path) -> Result<Loaded, Error> {
     if meta.file_type().is_symlink() {
         return Err(Error::Symlink);
     }
-    let identity = FileIdentity {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    };
+    let identity = FileIdentity::from_metadata(&meta);
     let uid = meta.uid();
     let gid = meta.gid();
     let euid = geteuid().as_raw();

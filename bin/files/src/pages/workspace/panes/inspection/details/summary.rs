@@ -7,7 +7,7 @@ use gds::service::file_inspection::{FileFacts, Metadata, Source as InspectionSou
 use gds::service::file_tags;
 use gds::ui::feedback::tooltip::HintTooltipProps;
 use gds::ui::file_inspection::Cache;
-use gds::ui::thumbnail::{ThumbnailProps, ViewFn};
+use gds::ui::thumbnail::ThumbnailProps;
 use gds::ui::time::Timestamp;
 use gds::ui::{DescriptionRowProps, EmptyStateProps, IconName, TagProps, TagSize, ThemedIconProps};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -103,9 +103,9 @@ pub(super) fn details_stage_media_view(
                 Thumbnail(
                     cache = cache,
                     source = thumb_src,
-                    fallback = ViewFn::new(move || {
+                    fallback = move || {
                         file_artwork_view(icon, candidates.clone(), 64.0, is_directory)
-                    }),
+                    },
                     show_status = true,
                     class = "gds-files-details__thumb",
                 ) {}

@@ -62,3 +62,42 @@ impl DesktopSnapshot {
         self.icon_theme.as_deref()
     }
 }
+
+/// Primary desktop environment identified from `XDG_CURRENT_DESKTOP`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionDesktop {
+    Kde,
+    Gnome,
+}
+
+impl SessionDesktop {
+    /// Detects the active desktop environment from `XDG_CURRENT_DESKTOP`.
+    pub(crate) fn current() -> Option<Self> {
+        Self::from_env(&current_desktop_env().unwrap_or_default())
+    }
+
+    /// Parses a colon-separated `XDG_CURRENT_DESKTOP` value for KDE or GNOME.
+    pub(crate) fn from_env(desktop: &str) -> Option<Self> {
+        desktop_entries(desktop).find_map(|name| {
+            if name.eq_ignore_ascii_case("KDE") {
+                Some(Self::Kde)
+            } else if name.eq_ignore_ascii_case("GNOME") {
+                Some(Self::Gnome)
+            } else {
+                None
+            }
+        })
+    }
+}
+
+/// Reads the raw `XDG_CURRENT_DESKTOP` environment variable, if set.
+pub(crate) fn current_desktop_env() -> Option<String> {
+    std::env::var("XDG_CURRENT_DESKTOP").ok()
+}
+
+/// Splits a raw `XDG_CURRENT_DESKTOP` value into trimmed, non-empty desktop identifiers.
+pub(crate) fn desktop_entries(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(':')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+}

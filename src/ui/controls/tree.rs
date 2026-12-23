@@ -6,7 +6,7 @@ mod tests;
 
 pub use model::{
     TreeCheckState, TreeEntry, TreeItem, TreeKeyAction, compute_check_states, flatten_tree,
-    resolve_tree_key, toggle_tree_check, visible_tree_window,
+    resolve_tree_key, toggle_tree_check,
 };
 
 use std::collections::HashSet;

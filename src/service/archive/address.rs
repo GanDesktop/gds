@@ -416,30 +416,12 @@ fn encode_path_bytes(bytes: &[u8]) -> String {
 }
 
 fn decode_percent_bytes(encoded: &str) -> Result<Vec<u8>, Error> {
-    if !is_valid_percent_encoding(encoded.as_bytes()) {
+    if !crate::service::is_valid_percent_encoding(encoded) {
         return Err(Error::InvalidAddress(format!(
             "malformed percent-encoding: {encoded}"
         )));
     }
     Ok(percent_decode(encoded.as_bytes()).collect())
-}
-
-fn is_valid_percent_encoding(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len()
-                || !bytes[i + 1].is_ascii_hexdigit()
-                || !bytes[i + 2].is_ascii_hexdigit()
-            {
-                return false;
-            }
-            i += 3;
-        } else {
-            i += 1;
-        }
-    }
-    true
 }
 
 #[cfg(unix)]

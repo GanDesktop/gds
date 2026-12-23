@@ -2,6 +2,7 @@
 
 mod actions;
 mod archive;
+mod builder;
 mod columns;
 mod custom_actions;
 mod entries;

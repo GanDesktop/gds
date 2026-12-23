@@ -1,7 +1,6 @@
 //! Pure tree flattening and WAI-ARIA keyboard navigation model modeled after GPUI Kit `Tree`.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use zgui::vocab::{Key, NamedKey};
 
@@ -272,29 +271,6 @@ pub fn toggle_tree_check(roots: &[TreeItem], checked: &mut HashSet<String>, targ
             checked.insert(id);
         }
     }
-}
-
-/// Computes the visible row index window for virtualized tree rendering given scroll geometry.
-#[must_use]
-pub fn visible_tree_window(
-    total: usize,
-    scroll_top: f32,
-    viewport_height: f32,
-    row_height: f32,
-    overscan: usize,
-) -> Range<usize> {
-    if total == 0 || row_height <= 0.0 || viewport_height <= 0.0 {
-        return 0..0;
-    }
-    let clamped_top = scroll_top.max(0.0);
-    let first = (clamped_top / row_height).floor() as usize;
-    let visible_count = (viewport_height / row_height).ceil() as usize + 1;
-    let start = first.saturating_sub(overscan).min(total);
-    let end = first
-        .saturating_add(visible_count)
-        .saturating_add(overscan)
-        .min(total);
-    start..end
 }
 
 /// Semantic action produced by WAI-ARIA tree keyboard navigation.

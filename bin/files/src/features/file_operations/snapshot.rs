@@ -24,13 +24,33 @@ impl TargetKind {
     }
 }
 
+/// Stable Unix filesystem entry identity (`st_dev`, `st_ino`) used to verify
+/// that a path still refers to the same inode without sensitivity to timestamps
+/// or content length.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+#[cfg(unix)]
+impl FileIdentity {
+    pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        }
+    }
+}
+
 /// Filesystem identity and content stamp captured when an operation inspects or commits a target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
+    identity: FileIdentity,
     kind: TargetKind,
     size: u64,
     #[cfg(unix)]
@@ -61,9 +81,7 @@ impl Snapshot {
 
         Self {
             #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
+            identity: FileIdentity::from_metadata(metadata),
             kind: TargetKind::of(metadata.file_type()),
             size: metadata.len(),
             #[cfg(unix)]
@@ -82,9 +100,7 @@ impl Snapshot {
     pub(super) fn same_identity(&self, current: &Self) -> bool {
         #[cfg(unix)]
         {
-            self.device == current.device
-                && self.inode == current.inode
-                && self.kind == current.kind
+            self.identity == current.identity && self.kind == current.kind
         }
         #[cfg(not(unix))]
         {
@@ -97,7 +113,7 @@ impl Snapshot {
     pub(crate) fn same_inode(&self, other: &Self) -> bool {
         #[cfg(unix)]
         {
-            self.device == other.device && self.inode == other.inode
+            self.identity == other.identity
         }
         #[cfg(not(unix))]
         {
@@ -106,24 +122,47 @@ impl Snapshot {
         }
     }
 
+    /// Compare inode identity, entry kind, size, and modification timestamps while ignoring `ctime`.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn matches_content(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.kind == other.kind
+            && self.size == other.size
+            && self.modified == other.modified
+            && self.modified_nanos == other.modified_nanos
+    }
+
     /// Compare identity, size, and modification timestamps while ignoring `ctime`, which
     /// Linux `renameat2(..., RENAME_EXCHANGE)` itself updates when swapping a target into staging.
     #[cfg(target_os = "linux")]
     pub(super) fn matches_after_exchange(&self, swapped: &Self) -> bool {
-        self.device == swapped.device
-            && self.inode == swapped.inode
-            && self.kind == swapped.kind
-            && self.size == swapped.size
-            && self.modified == swapped.modified
-            && self.modified_nanos == swapped.modified_nanos
+        self.matches_content(swapped)
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(super) fn matches_directory_dev_ino(&self, dev: u64, ino: u64) -> bool {
-        self.kind == TargetKind::Directory && self.device == dev && self.inode == ino
+        self.kind == TargetKind::Directory && self.identity == FileIdentity { dev, ino }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn modified_secs(&self) -> i64 {
+        self.modified
     }
 
     pub(super) fn is_directory(&self) -> bool {
         self.kind == TargetKind::Directory
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+    pub(super) fn zeroed() -> Self {
+        Self {
+            identity: FileIdentity { dev: 0, ino: 0 },
+            kind: TargetKind::File,
+            size: 0,
+            modified: 0,
+            modified_nanos: 0,
+            changed: 0,
+            changed_nanos: 0,
+        }
     }
 }

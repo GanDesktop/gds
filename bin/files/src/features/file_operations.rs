@@ -95,6 +95,25 @@ pub(crate) async fn is_local_dir_into_self_async(
     Ok(canonical_dest.starts_with(&canonical_source))
 }
 
+/// Atomically rename `source` to `destination` without replacing an existing target
+/// via `renameat2(..., RENAME_NOREPLACE)` / FreeBSD `renameat_with(..., NOREPLACE)`.
+///
+/// # Errors
+/// Returns the raw kernel [`rustix::io::Errno`]. Never falls back to a replacing rename.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn rename_no_replace(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<(), rustix::io::Errno> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        source,
+        rustix::fs::CWD,
+        destination,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+}
+
 /// Ensure a private staging or preview directory tree is owner-accessible (`0o700` on Unix)
 /// so recursive deletion succeeds without following symbolic links.
 fn make_tree_removable(path: &std::path::Path) -> std::io::Result<()> {

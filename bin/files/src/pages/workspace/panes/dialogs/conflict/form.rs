@@ -7,21 +7,22 @@ use std::{
 };
 
 use gds::ui::button::{ButtonProps, ButtonSize, ButtonVariant};
-use gds::ui::feedback::dialog::{DialogDecision, handle_dialog_key_down};
+use gds::ui::feedback::dialog::DialogDecision;
+use gds::ui::field::InputFieldProps;
 use gds::ui::forms::checkbox::bool_binding;
-use gds::ui::{CheckboxProps, IconName};
+use gds::ui::{
+    CheckboxProps, FormFieldProps, IconName, ImeComposition, support::install_mount_focus,
+};
 use zgui::prelude::*;
 use zgui::reactive::{RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local};
 use zgui::view;
-use zgui::vocab::{Key, NamedKey, Role};
-use zgui_ui::InputProps;
 
+use super::super::shared::dialog_input_attrs;
 use crate::{
     features::file_operations::{
         names,
         paste::{ConflictKind, EntryKind, PasteConflict},
     },
-    pages::workspace::panes::ImeComposition,
     shared::i18n,
 };
 
@@ -113,15 +114,9 @@ impl RenameFormState {
     ) {
         // Focus dialog body on initial mount when rename starts collapsed so Escape works immediately
         // without putting a distracting cursor in a hidden or secondary text field.
-        let initial_body_focus = !self.can_return_from_rename;
-        let body_focus_effect = RenderEffect::new(move |mounted_before: Option<bool>| {
-            let mounted = body_node.get().is_some();
-            if !initial_body_focus && mounted && mounted_before != Some(true) {
-                body_node.focus();
-            }
-            mounted
-        });
-        on_cleanup_local(move || drop(body_focus_effect));
+        if self.can_return_from_rename {
+            install_mount_focus(body_node, |node| node.focus());
+        }
 
         // Whenever the inline rename input mounts (either on TypeMismatch open or after clicking
         // "Rename…"), focus it and select the suggested filename stem.
@@ -177,74 +172,51 @@ pub(super) fn render_rename_panel(
             return None;
         }
         let reset_val = reset_display_value.clone();
-        let key_confirm = Rc::clone(&on_confirm);
-        let key_esc = Rc::clone(&on_escape);
-        let ime_attrs = ime.attrs();
-        let ime_key = ime.clone();
-        Some(AnyView::new(view! {
-            column(class = "gds-files-conflict__rename") {
-                row(class = "gds-files-conflict__rename-head") {
-                    text(class = "gds-files-conflict__rename-label") {
-                        {i18n::text("transfer-conflict-rename-label")}
-                    }
-                    {{
-                        let reset_val = reset_val.clone();
-                        move || {
-                            rename_modified.get().then(|| {
-                                let reset_val = reset_val.clone();
-                                AnyView::new(view! {
-                                    Button(
-                                        variant = ButtonVariant::Ghost,
-                                        size = ButtonSize::Xs,
-                                        on:click = move |_| {
-                                            rename_value.set(reset_val.clone());
-                                            input_node.set_value(&reset_val);
-                                            input_node.focus();
-                                            input_node.set_selection(0..selection_end);
-                                        },
-                                    ) {
-                                        {i18n::text("transfer-conflict-rename-reset")}
-                                    }
-                                })
-                            })
-                        }
-                    }}
-                }
-                Input(
-                    value = rename_value,
-                    placeholder = i18n::text("transfer-conflict-placeholder"),
-                    invalid = rename_invalid,
-                    node_ref = input_node,
-                    {..ime_attrs},
-                    on:key_down = move |event| {
-                        if ime_key.is_active() {
-                            return;
-                        }
-                        if event.key == Key::Named(NamedKey::Enter)
-                            && !event.modifiers.control()
-                            && !event.modifiers.alt()
-                            && !event.modifiers.meta()
-                        {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            key_confirm();
-                        } else if event.key == Key::Named(NamedKey::Escape) {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            key_esc();
-                        } else {
-                            handle_dialog_key_down(false, decision_cb, event);
-                        }
-                    },
-                ) {}
-                {move || rename_error.get().map(|text| view! {
-                    text(
-                        class = "gds-files-conflict__error",
-                        a11y:role = Role::Alert,
+        let input_attrs = dialog_input_attrs(
+            &ime,
+            Rc::clone(&on_confirm),
+            Rc::clone(&on_escape),
+            decision_cb,
+        );
+        let reset_button = AnyView::new(move || {
+            let reset_val = reset_val.clone();
+            rename_modified.get().then(|| {
+                let reset_val = reset_val.clone();
+                AnyView::new(view! {
+                    Button(
+                        variant = ButtonVariant::Ghost,
+                        size = ButtonSize::Xs,
+                        on:click = move |_| {
+                            rename_value.set(reset_val.clone());
+                            input_node.set_value(&reset_val);
+                            input_node.focus();
+                            input_node.set_selection(0..selection_end);
+                        },
                     ) {
-                        {text}
+                        {i18n::text("transfer-conflict-rename-reset")}
                     }
-                })}
+                })
+            })
+        });
+        let rename_label = Signal::derive_local(|| i18n::text("transfer-conflict-rename-label"));
+        let rename_placeholder =
+            Signal::derive_local(|| i18n::text("transfer-conflict-placeholder"));
+        Some(AnyView::new(view! {
+            box(class = "gds-files-conflict__rename") {
+                FormField(
+                    label = rename_label,
+                    error = rename_error,
+                    for_control = input_node,
+                    trailing = Some(reset_button),
+                ) {
+                    InputField(
+                        value = rename_value,
+                        placeholder = rename_placeholder,
+                        invalid = rename_invalid,
+                        node_ref = input_node,
+                        input_attrs = input_attrs,
+                    ) {}
+                }
             }
         }))
     }

@@ -4,7 +4,7 @@ use zgui::vocab::{Key, NamedKey};
 
 use super::{
     TreeCheckState, TreeItem, TreeKeyAction, compute_check_states, flatten_tree, resolve_tree_key,
-    toggle_tree_check, visible_tree_window,
+    toggle_tree_check,
 };
 
 fn sample_tree() -> Vec<TreeItem> {
@@ -96,12 +96,4 @@ fn cascading_checkboxes_compute_indeterminate_and_skip_disabled() {
     assert!(!checked.contains("work-design"));
     let states = compute_check_states(&items, &checked);
     assert_eq!(states.get("work"), Some(&TreeCheckState::Unchecked));
-}
-
-#[test]
-fn visible_tree_window_clamps_to_total_and_overscans() {
-    assert_eq!(visible_tree_window(0, 0.0, 300.0, 30.0, 4), 0..0);
-    assert_eq!(visible_tree_window(100, 0.0, 300.0, 30.0, 4), 0..15);
-    assert_eq!(visible_tree_window(100, 300.0, 300.0, 30.0, 4), 6..25);
-    assert_eq!(visible_tree_window(20, 450.0, 300.0, 30.0, 4), 11..20);
 }

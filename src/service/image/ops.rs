@@ -1,6 +1,7 @@
 //! Offline CPU image transformations, halo-padded redaction operators, and vector/text compositing.
 
 mod redact;
+mod shapes;
 mod svg;
 #[cfg(test)]
 mod tests;
@@ -19,7 +20,7 @@ pub use transform::{
 pub use vector::{measure_text_bounds, measure_text_bounds_in_family};
 
 use redact::apply_mosaic_clipped;
-use svg::{append_svg_op, apply_multiply_polyline, apply_spotlights, flush_svg_overlay};
+use svg::{apply_multiply_polyline, apply_spotlights, flush_vector_overlay};
 use vector::{clamp_f32_bounds, clip_target, intersect_rect, op_dirty_bounds, union_rect};
 
 /// Dash pattern applied to vector strokes.
@@ -174,33 +175,33 @@ fn composite_clipped(
         None
     };
 
-    let mut svg_body = String::new();
+    let mut pending_ops: Vec<&RasterOp> = Vec::new();
     let mut dirty_bounds: Option<PixelRect> = None;
     let mut idx = 0;
     while idx < ops.len() {
         let op = &ops[idx];
         match op {
             RasterOp::Mosaic { region, block_size } => {
-                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
                 apply_mosaic_clipped(canvas, *region, *block_size, clip_rect);
                 idx += 1;
             }
             RasterOp::GaussianBlur { region, radius } => {
-                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
                 if let Some(target) = clip_target(*region, clip_rect) {
                     apply_gaussian_blur(canvas, target, *radius);
                 }
                 idx += 1;
             }
             RasterOp::SolidFill { region, color } => {
-                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
                 if let Some(target) = clip_target(*region, clip_rect) {
                     apply_solid_fill(canvas, target, *color);
                 }
                 idx += 1;
             }
             RasterOp::Spotlight { .. } => {
-                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
                 let start = idx;
                 while idx < ops.len() && matches!(ops[idx], RasterOp::Spotlight { .. }) {
                     idx += 1;
@@ -211,7 +212,7 @@ fn composite_clipped(
                 blend_mode: BlendMode::Multiply,
                 ..
             } => {
-                flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+                flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
                 apply_multiply_polyline(canvas, op, clip_rect)?;
                 idx += 1;
             }
@@ -223,7 +224,7 @@ fn composite_clipped(
                         idx += 1;
                         continue;
                     }
-                    append_svg_op(&mut svg_body, other);
+                    pending_ops.push(other);
                     dirty_bounds = Some(match dirty_bounds {
                         Some(existing) => union_rect(existing, op_box),
                         None => op_box,
@@ -233,6 +234,6 @@ fn composite_clipped(
             }
         }
     }
-    flush_svg_overlay(canvas, &mut svg_body, &mut dirty_bounds, clip_rect)?;
+    flush_vector_overlay(canvas, &mut pending_ops, &mut dirty_bounds, clip_rect)?;
     Ok(())
 }

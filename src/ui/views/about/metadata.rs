@@ -1,8 +1,7 @@
-use zgui::prelude::*;
-use zgui::view::events;
-use zgui::vocab::{Key, Modifiers, NamedKey};
+use zgui::vocab::{Key, KeyEvent, Modifiers, NamedKey};
 
 use crate::app::Gds;
+use crate::ui::shortcut::Shortcut;
 use crate::ui::support::i18n_text_or;
 
 pub const WIDTH: f32 = 420.;
@@ -39,16 +38,15 @@ pub(super) fn display_url(url: &str) -> String {
     without_scheme.trim_end_matches('/').to_owned()
 }
 
-pub(super) fn is_activate_key(ev: &EventCx<'_, events::KeyDown>) -> bool {
-    !ev.repeat
-        && ev.modifiers.held().is_empty()
-        && (ev.key == Key::Named(NamedKey::Enter) || ev.key == Key::Character(" ".into()))
+pub(super) fn is_activate_key(event: &KeyEvent, modifiers: Modifiers) -> bool {
+    Shortcut::new(Key::Named(NamedKey::Enter), Modifiers::NONE).matches_event(event, modifiers)
+        || Shortcut::new(Key::Named(NamedKey::Space), Modifiers::NONE)
+            .matches_event(event, modifiers)
 }
 
 pub(super) fn is_back_key(key: &Key, modifiers: Modifiers) -> bool {
-    let held = modifiers.held();
-    (held.is_empty() && *key == Key::Named(NamedKey::Escape))
-        || (held == Modifiers::ALT && *key == Key::Named(NamedKey::ArrowLeft))
+    Shortcut::new(Key::Named(NamedKey::Escape), Modifiers::NONE).matches(key, modifiers)
+        || Shortcut::new(Key::Named(NamedKey::ArrowLeft), Modifiers::ALT).matches(key, modifiers)
 }
 
 pub(super) fn open_external_url(url: &str) {

@@ -323,11 +323,8 @@ enum PublishError {
 fn publish_no_replace(staged_path: &Path, candidate: &Path) -> Result<(), PublishError> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        use rustix::{
-            fs::{CWD, RenameFlags, renameat_with},
-            io::Errno,
-        };
-        match renameat_with(CWD, staged_path, CWD, candidate, RenameFlags::NOREPLACE) {
+        use rustix::io::Errno;
+        match super::super::rename_no_replace(staged_path, candidate) {
             Ok(()) => return Ok(()),
             Err(Errno::EXIST) => return Err(PublishError::AlreadyExists),
             Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}

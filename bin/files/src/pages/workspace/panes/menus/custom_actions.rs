@@ -28,8 +28,9 @@ use gds::{
         menu::{MenuEntry, MenuIcon},
     },
 };
-use zgui::reactive::{UnsyncCallback, spawn_local};
+use zgui::reactive::spawn_local;
 
+use super::builder::MenuItemBuilder;
 use super::plugin_host::WorkspacePluginHost;
 use crate::{
     entities::{
@@ -556,27 +557,21 @@ fn project_plugin_node(
             handle,
             ..
         } => {
-            let weak = ctx.downgrade();
             let plugin_ctx = Arc::clone(plugin_ctx);
             let display_label = label.clone();
-            MenuEntry::Item {
-                label,
-                icon: icon.as_ref().and_then(map_icon),
-                tooltip,
-                shortcut: None,
-                disabled: surface_disabled || disabled,
-                destructive,
-                on_select: UnsyncCallback::new(move |()| {
-                    if let Some(ctx) = weak.upgrade() {
-                        let handle = handle.clone();
-                        let pctx = (*plugin_ctx).clone();
-                        let label = display_label.clone();
-                        ctx.services().owner.with(|| {
-                            execute_plugin_handle(&ctx, handle, pctx, label);
-                        });
-                    }
-                }),
-            }
+            MenuItemBuilder::new(label)
+                .maybe_icon(icon.as_ref().and_then(map_icon))
+                .tooltip(tooltip)
+                .disabled(surface_disabled || disabled)
+                .destructive(destructive)
+                .build(ctx, move |c| {
+                    execute_plugin_handle(
+                        c,
+                        handle.clone(),
+                        (*plugin_ctx).clone(),
+                        display_label.clone(),
+                    );
+                })
         }
         ResolvedPluginNode::Submenu {
             label,
@@ -602,28 +597,15 @@ fn project_script_node(
 ) -> MenuEntry {
     match node {
         ScriptNode::Script { label, path } => {
-            let weak = ctx.downgrade();
             let selection = Arc::clone(selection);
             let script_path = path.clone();
             let display_label = label.clone();
-            MenuEntry::Item {
-                label: label.clone(),
-                icon: Some(MenuIcon::from(IconName::FileTerminal)),
-                tooltip: None,
-                shortcut: None,
-                disabled,
-                destructive: false,
-                on_select: UnsyncCallback::new(move |()| {
-                    if let Some(ctx) = weak.upgrade() {
-                        let path = script_path.clone();
-                        let label = display_label.clone();
-                        let selection = Arc::clone(&selection);
-                        ctx.services().owner.with(|| {
-                            execute_script(&ctx, &path, label, &selection);
-                        });
-                    }
-                }),
-            }
+            MenuItemBuilder::new(label.clone())
+                .icon(IconName::FileTerminal)
+                .disabled(disabled)
+                .build(ctx, move |c| {
+                    execute_script(c, &script_path, display_label.clone(), &selection);
+                })
         }
         ScriptNode::Folder { label, children } => MenuEntry::Submenu {
             label: label.clone(),

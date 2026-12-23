@@ -141,8 +141,8 @@ pub(crate) fn normalize_symbolic_svg(raw: &str) -> Option<String> {
     ] {
         out = replace_ascii_case_insensitive(&out, literal, "currentColor");
     }
-    // Validate via `usvg` so malformed SVGs cleanly fall back to Lucide icons.
-    resvg::usvg::Tree::from_str(&out, &resvg::usvg::Options::default()).ok()?;
+    // Validate via shared bounded SVG parser so malformed or oversized SVGs cleanly fall back.
+    crate::service::svg::parse_tree(out.as_bytes(), None).ok()?;
     Some(out)
 }
 

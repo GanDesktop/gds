@@ -2,11 +2,12 @@
 
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
-use zgui::vocab::{PointerButton, Role};
+use zgui::vocab::Role;
 use zgui::{component, view};
 use zgui_ui_primitives::Binding;
 
 use super::input::InputFieldProps;
+use super::prevent_trigger_blur;
 use crate::ui::icon::{IconName, IconProps};
 use crate::ui::support::i18n_text_or;
 
@@ -48,12 +49,7 @@ pub fn PasswordField(
             a11y:label = move || toggle_label.get(),
             a11y:toggled_on = move || revealed.get(),
             a11y:disabled = move || disabled.get(),
-            on:pointer_down = |ev: &mut EventCx<'_, events::PointerDown>| {
-                if ev.button == Some(PointerButton::Primary) {
-                    ev.prevent_default();
-                    ev.activate_now();
-                }
-            },
+            on:pointer_down = prevent_trigger_blur,
             on:click = move |_| {
                 if !disabled.get_untracked() {
                     revealed.update(|r| *r = !*r);

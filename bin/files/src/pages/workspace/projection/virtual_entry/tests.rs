@@ -232,16 +232,70 @@ fn sort_virtual_entries_orders_dirs_first_across_name_size_modified_and_type() {
         &fixture,
         &mut entries,
         Sort {
+            key: Key::Name,
+            direction: Direction::Descending,
+        },
+        SyntheticEntry::view,
+    );
+    let desc_names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    assert_eq!(
+        desc_names,
+        vec![
+            "dir-b",
+            "dir-a",
+            "zeta.txt",
+            "special",
+            "photo.png",
+            "link",
+            "alpha.txt",
+        ]
+    );
+
+    sort_virtual_entries(
+        &fixture,
+        &mut entries,
+        Sort {
+            key: Key::Size,
+            direction: Direction::Ascending,
+        },
+        SyntheticEntry::view,
+    );
+    let size_asc: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    assert_eq!(
+        size_asc,
+        vec![
+            "dir-a",
+            "dir-b",
+            "photo.png",
+            "alpha.txt",
+            "zeta.txt",
+            "link",
+            "special",
+        ]
+    );
+
+    sort_virtual_entries(
+        &fixture,
+        &mut entries,
+        Sort {
             key: Key::Size,
             direction: Direction::Descending,
         },
         SyntheticEntry::view,
     );
-    assert_eq!(entries[0].name, "dir-b");
-    assert_eq!(entries[1].name, "dir-a");
-    assert_eq!(entries[2].name, "zeta.txt");
-    assert_eq!(entries[3].name, "alpha.txt");
-    assert_eq!(entries[4].name, "photo.png");
+    let size_desc: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    assert_eq!(
+        size_desc,
+        vec![
+            "dir-a",
+            "dir-b",
+            "alpha.txt",
+            "zeta.txt",
+            "photo.png",
+            "link",
+            "special",
+        ]
+    );
 
     sort_virtual_entries(
         &fixture,

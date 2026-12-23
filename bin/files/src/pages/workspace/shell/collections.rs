@@ -12,7 +12,10 @@ use gds::ui::feedback::tooltip::{HintTooltipProps, wrap_tokens};
 use gds::ui::menu::MenuFocusParkProps;
 use gds::ui::page::PageNoticeProps;
 use gds::ui::time::Timestamp;
-use gds::ui::{EmptyStateProps, IconName, IconProps, SpinnerProps, ThemedIconProps};
+use gds::ui::{
+    BannerTone, EmptyStateProps, IconName, IconProps, InlineBannerProps, SpinnerProps,
+    ThemedIconProps,
+};
 use gds::{i18n, t};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Signal};
@@ -50,6 +53,62 @@ use crate::pages::workspace::{
 
 const SURFACES_SHEET: &str = "gds-files-workspace-surfaces";
 pub(super) const COLLECTION_MAX_COLUMNS: usize = 5;
+
+pub(super) enum HeaderSortState {
+    Unsortable,
+    Inactive,
+    Active { ascending: bool },
+}
+
+pub(super) fn column_header_content(
+    label: String,
+    label_class: &'static str,
+    sort_class: &'static str,
+    sort: HeaderSortState,
+    align_end: bool,
+) -> AnyView {
+    let label_node = AnyView::new(view! {
+        text(class = label_class) {{label}}
+    });
+    let sort_indicator = match sort {
+        HeaderSortState::Unsortable => None,
+        HeaderSortState::Inactive => Some(AnyView::new(view! {
+            column(class = sort_class, a11y:hidden = true) {
+                column(style:align-items = "center", style:justify-content = "center") {
+                    Icon(name = IconName::ChevronUp, size = 8.0) {}
+                    Icon(name = IconName::ChevronDown, size = 8.0) {}
+                }
+            }
+        })),
+        HeaderSortState::Active { ascending } => {
+            let icon = if ascending {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            };
+            Some(AnyView::new(view! {
+                column(
+                    class = sort_class,
+                    attr:data-active = "true",
+                    a11y:hidden = true,
+                ) {
+                    Icon(name = icon, size = 12.0)
+                }
+            }))
+        }
+    };
+    if align_end {
+        AnyView::new(view! {
+            {sort_indicator}
+            {label_node}
+        })
+    } else {
+        AnyView::new(view! {
+            {label_node}
+            {sort_indicator}
+        })
+    }
+}
 
 pub(super) const fn collection_column_class(index: usize) -> &'static str {
     match index {
@@ -739,16 +798,22 @@ fn collection_notice(ctx: &Context) -> Option<AnyView> {
         && surface == NoticeSurface::Tags
     {
         let c = ctx.clone();
+        let actions = AnyView::new(view! {
+            Button(
+                variant = ButtonVariant::Outline,
+                on:click = move |_| UiState(&c).show_settings(),
+            ) {{i18n::text("settings")}}
+        });
         return Some(AnyView::new(view! {
-            PageNotice(class = "gds-files-collection-notice") {
-                row(class = "gds-files-collection-notice__lead") {
-                    Icon(name = IconName::Tag)
-                    text(class = "gds-files-collection-notice__text") {{i18n::text("tags-disabled")}}
-                }
-                Button(
-                    variant = ButtonVariant::Outline,
-                    on:click = move |_| UiState(&c).show_settings(),
-                ) {{i18n::text("settings")}}
+            PageNotice {
+                InlineBanner(
+                    tone = BannerTone::Info,
+                    icon = IconName::Tag,
+                    compact = true,
+                    summary = Signal::stored_local(i18n::text("tags-disabled")),
+                    actions = actions,
+                    class = "gds-files-collection-notice",
+                )
             }
         }));
     }
@@ -756,26 +821,37 @@ fn collection_notice(ctx: &Context) -> Option<AnyView> {
     if surface == NoticeSurface::Volumes && has_rows {
         if let Some(error) = ctx.services().volumes.error() {
             let c = ctx.clone();
+            let actions = AnyView::new(view! {
+                Button(
+                    variant = ButtonVariant::Outline,
+                    on:click = move |_| Navigator(&c).refresh(),
+                ) {{i18n::text("retry")}}
+            });
             return Some(AnyView::new(view! {
-                PageNotice(class = "gds-files-collection-notice gds-files-collection-notice--error") {
-                    row(class = "gds-files-collection-notice__lead") {
-                        Icon(name = IconName::CircleAlert)
-                        text(class = "gds-files-collection-notice__text") {{error}}
-                    }
-                    Button(
-                        variant = ButtonVariant::Outline,
-                        on:click = move |_| Navigator(&c).refresh(),
-                    ) {{i18n::text("retry")}}
+                PageNotice {
+                    InlineBanner(
+                        tone = BannerTone::Error,
+                        compact = true,
+                        summary = Signal::stored_local(error),
+                        actions = actions,
+                        class = "gds-files-collection-notice gds-files-collection-notice--error",
+                    )
                 }
             }));
         }
         if ctx.services().volumes.discovering() {
             let discovering_label = i18n::text("device-discovering");
             return Some(AnyView::new(view! {
-                PageNotice(class = "gds-files-collection-notice") {
-                    row(class = "gds-files-collection-notice__lead") {
-                        Spinner(label = discovering_label.clone())
-                        text(class = "gds-files-collection-notice__text") {{discovering_label}}
+                PageNotice {
+                    InlineBanner(
+                        tone = BannerTone::Info,
+                        compact = true,
+                        class = "gds-files-collection-notice gds-files-notice--loading",
+                    ) {
+                        row(class = "gds-files-collection-notice__lead") {
+                            Spinner(label = discovering_label.clone())
+                            text(class = "gds-inline-banner__summary gds-files-collection-notice__text") {{discovering_label}}
+                        }
                     }
                 }
             }));
@@ -817,31 +893,18 @@ fn collection_header(ctx: &Context) -> Option<AnyView> {
                 let ascending = sort.direction == Direction::Ascending;
                 let c = ctx.clone();
                 let a11y_label = SharedString::from(label.clone());
-                let label_node = AnyView::new(view! {
-                    text(class = "gds-files-collection-header__label") {{label}}
-                });
-                let sort_node = AnyView::new(view! {
-                    column(
-                        class = "gds-files-collection-header__sort",
-                        attr:data-active = active.then(|| "true".to_owned()),
-                    ) {
-                        {{if active {
-                            let icon = if ascending {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronDown
-                            };
-                            AnyView::new(view! { Icon(name = icon, size = 12.0) })
-                        } else {
-                            AnyView::new(view! {
-                                column(style:align-items = "center", style:justify-content = "center") {
-                                    Icon(name = IconName::ChevronUp, size = 8.0) {}
-                                    Icon(name = IconName::ChevronDown, size = 8.0) {}
-                                }
-                            })
-                        }}}
-                    }
-                });
+                let sort_state = if active {
+                    HeaderSortState::Active { ascending }
+                } else {
+                    HeaderSortState::Inactive
+                };
+                let content = column_header_content(
+                    label,
+                    "gds-files-collection-header__label",
+                    "gds-files-collection-header__sort",
+                    sort_state,
+                    is_right_aligned,
+                );
                 AnyView::new(view! {
                     row(
                         class = format!("gds-files-collection-header__cell {col_class}"),
@@ -856,17 +919,7 @@ fn collection_header(ctx: &Context) -> Option<AnyView> {
                             a11y:label = a11y_label,
                             on:click = move |_| Dispatch(&c).column_sort(col),
                         ) {
-                            {if is_right_aligned {
-                                AnyView::new(view! {
-                                    {sort_node}
-                                    {label_node}
-                                })
-                            } else {
-                                AnyView::new(view! {
-                                    {label_node}
-                                    {sort_node}
-                                })
-                            }}
+                            {content}
                         }
                     }
                 })

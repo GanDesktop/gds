@@ -152,6 +152,22 @@ fn about_url_guard_back_keys_and_localized_strings_work_with_and_without_gds() {
         &zgui::vocab::Key::Named(NamedKey::ArrowLeft),
         Modifiers::NONE
     ));
+    assert!(super::metadata::is_activate_key(
+        &KeyEvent::named(NamedKey::Enter, PhysicalKey::Code(KeyCode::Enter)),
+        Modifiers::NONE
+    ));
+    assert!(super::metadata::is_activate_key(
+        &KeyEvent::named(NamedKey::Space, PhysicalKey::Code(KeyCode::Space)),
+        Modifiers::NONE
+    ));
+    assert!(super::metadata::is_activate_key(
+        &KeyEvent::character(" "),
+        Modifiers::NONE
+    ));
+    assert!(!super::metadata::is_activate_key(
+        &KeyEvent::named(NamedKey::Space, PhysicalKey::Code(KeyCode::Space)),
+        Modifiers::CONTROL
+    ));
 
     install().ok();
     let scope = Mounted::new();

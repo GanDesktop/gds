@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use zgui::canvas::zgui_color::Color;
 
+use super::desktop::{current_desktop_env, desktop_entries};
+
 pub const TOOLBAR_HEIGHT: f32 = 48.0;
 pub const NOTIFICATION_INSET: f32 = 12.0;
 pub const NOTIFICATION_TOP_GAP: f32 = 8.0;
@@ -57,12 +59,12 @@ impl SurfaceOpacity {
 
     fn for_session(desktop: Option<&str>, has_tiling_socket: bool) -> Self {
         let tiling = match desktop.map(str::trim).filter(|name| !name.is_empty()) {
-            Some(desktop) => desktop.split(':').any(|name| {
+            Some(desktop) => desktop_entries(desktop).any(|name| {
                 [
                     "niri", "sway", "Hyprland", "river", "dwl", "qtile", "i3", "bspwm", "awesome",
                 ]
                 .iter()
-                .any(|tiling| name.trim().eq_ignore_ascii_case(tiling))
+                .any(|tiling| name.eq_ignore_ascii_case(tiling))
             }),
             None => has_tiling_socket,
         };
@@ -73,7 +75,7 @@ impl SurfaceOpacity {
 impl Default for SurfaceOpacity {
     fn default() -> Self {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+            let desktop = current_desktop_env();
             let has_tiling_socket = ["NIRI_SOCKET", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE"]
                 .iter()
                 .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));

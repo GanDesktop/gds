@@ -29,15 +29,8 @@ impl Address {
             ));
         }
         for value in [url.username(), url.path()] {
-            let bytes = value.as_bytes();
-            for (index, byte) in bytes.iter().enumerate() {
-                if *byte == b'%'
-                    && !bytes
-                        .get(index + 1..index + 3)
-                        .is_some_and(|v| v.iter().all(u8::is_ascii_hexdigit))
-                {
-                    return Err(Error::Address("invalid percent encoding".into()));
-                }
+            if !crate::service::is_valid_percent_encoding(value) {
+                return Err(Error::Address("invalid percent encoding".into()));
             }
             let decoded = percent_decode_str(value)
                 .decode_utf8()

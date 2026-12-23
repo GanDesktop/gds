@@ -7,7 +7,6 @@ use gds::ui::{
     IconName,
     menu::{MenuEntry, MenuIcon},
 };
-use zgui::reactive::UnsyncCallback;
 
 use super::super::{inspection::Inspection, terminals::TerminalDock};
 use super::actions::{
@@ -15,6 +14,7 @@ use super::actions::{
     open_selected_tab, open_selected_with, place_location, run_directory_action,
     show_selected_parent,
 };
+use super::builder::{MenuItemBuilder, labeled_item, localized_item as menu_item_entry};
 use super::custom_actions;
 use crate::{
     entities::{
@@ -63,56 +63,10 @@ fn command_icon(command: Command) -> Option<IconName> {
     })
 }
 
-fn menu_action(ctx: &Context, action: impl Fn(&Context) + 'static) -> UnsyncCallback<()> {
-    let weak = ctx.downgrade();
-    UnsyncCallback::new(move |()| {
-        if let Some(ctx) = weak.upgrade() {
-            ctx.services().owner.with(|| action(&ctx));
-        }
-    })
-}
-
-fn labeled_item(
-    ctx: &Context,
-    label: String,
-    icon: Option<IconName>,
-    shortcut: Option<Command>,
-    disabled: bool,
-    action: impl Fn(&Context) + 'static,
-) -> MenuEntry {
-    MenuEntry::Item {
-        label,
-        icon: icon.map(MenuIcon::from),
-        tooltip: None,
-        shortcut: shortcut.map(Command::shortcut),
-        disabled,
-        destructive: shortcut == Some(Command::DeletePermanent),
-        on_select: menu_action(ctx, action),
-    }
-}
-
-fn menu_item_entry(
-    ctx: &Context,
-    label_id: &'static str,
-    icon: Option<IconName>,
-    shortcut: Option<Command>,
-    disabled: bool,
-    action: impl Fn(&Context) + 'static,
-) -> MenuEntry {
-    labeled_item(
-        ctx,
-        i18n::text_untracked(label_id),
-        icon,
-        shortcut,
-        disabled,
-        action,
-    )
-}
-
 fn command_item(ctx: &Context, command: Command, action: impl Fn(&Context) + 'static) -> MenuEntry {
-    labeled_item(
+    menu_item_entry(
         ctx,
-        i18n::text_untracked(command.label_id()),
+        command.label_id(),
         command_icon(command),
         Some(command),
         false,
@@ -247,21 +201,12 @@ fn history_entries(ctx: &Context, tab: u64, visits: Vec<(usize, Location)>) -> V
                 |path| path.display().to_string(),
             );
             let icon = Some(location.icon());
-            let weak = ctx.downgrade();
-            MenuEntry::Item {
-                label,
-                icon: icon.map(MenuIcon::from),
-                tooltip: None,
-                shortcut: None,
-                disabled: false,
-                destructive: false,
-                on_select: UnsyncCallback::new(move |()| {
-                    if let Some(ctx) = weak.upgrade() {
-                        Navigator(&ctx).visit_history(tab, index, &location);
-                        ctx.focus_content_after_mount();
-                    }
-                }),
-            }
+            MenuItemBuilder::new(label)
+                .maybe_icon(icon)
+                .build(ctx, move |c| {
+                    Navigator(c).visit_history(tab, index, &location);
+                    c.focus_content_after_mount();
+                })
         })
         .collect()
 }
@@ -643,15 +588,14 @@ fn remote_entries(ctx: &Context, entry: &gds::service::remote::Entry) -> Vec<Men
             remote_busy || count != 1,
             |c| Dispatch(c).rename(),
         ),
-        MenuEntry::Item {
-            label: delete_label,
-            icon: command_icon(Command::DeletePermanent).map(MenuIcon::from),
-            tooltip: None,
-            shortcut: Some(Command::DeletePermanent.shortcut()),
-            disabled: remote_busy,
-            destructive: true,
-            on_select: menu_action(ctx, |c| Dispatch(c).delete(true)),
-        },
+        labeled_item(
+            ctx,
+            delete_label,
+            command_icon(Command::DeletePermanent),
+            Some(Command::DeletePermanent),
+            remote_busy,
+            |c| Dispatch(c).delete(true),
+        ),
         MenuEntry::Separator,
     ]);
     if !picker {
@@ -752,20 +696,14 @@ fn trash_entries(ctx: &Context, selection: bool) -> Vec<MenuEntry> {
                 true,
             ),
         ] {
-            let weak = ctx.downgrade();
-            entries.push(MenuEntry::Item {
-                label,
-                icon: Some(MenuIcon::from(icon)),
-                tooltip: None,
-                shortcut: Some(command.shortcut()),
-                disabled: busy || count == 0,
-                destructive: purge,
-                on_select: UnsyncCallback::new(move |()| {
-                    if let Some(ctx) = weak.upgrade() {
-                        LocalOps(&ctx).restore_trash(purge, false);
-                    }
-                }),
-            });
+            entries.push(
+                MenuItemBuilder::new(label)
+                    .icon(icon)
+                    .command(Some(command))
+                    .disabled(busy || count == 0)
+                    .destructive(purge)
+                    .build(ctx, move |c| LocalOps(c).restore_trash(purge, false)),
+            );
         }
         entries.push(MenuEntry::Separator);
     }

@@ -4,11 +4,11 @@ use std::{
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 use bzip2::read::MultiBzDecoder;
-use flate2::read::MultiGzDecoder;
+use flate2::read::{GzDecoder, MultiGzDecoder};
 use lzma_rust2::XzReader;
 use tokio_util::sync::CancellationToken;
 use zstd::stream::read::Decoder as ZstdDecoder;
@@ -21,6 +21,7 @@ use crate::service::archive::{
     index::{ArchiveIndex, EntryKind, EntryMeta, FileFingerprint, IndexBuilder, IndexLimits},
 };
 
+const MAX_GZIP_HEADER_BYTES: u64 = 256 * 1024;
 const MAX_GZIP_FNAME_BYTES: usize = 4096;
 const MAX_XZ_INDEX_BYTES: u64 = 64 * 1024;
 const MAX_XZ_INDEX_RECORDS: u64 = 4096;
@@ -103,32 +104,20 @@ pub(crate) fn index(
 }
 
 fn read_gzip_header(file: &mut File) -> Result<SingleHeaderInfo, Error> {
-    let mut fixed = [0u8; 10];
-    file.read_exact(&mut fixed)
-        .map_err(|err| Error::InvalidArchive(format!("truncated gzip header: {err}")))?;
-    if fixed[0] != 0x1F || fixed[1] != 0x8B || fixed[2] != 8 {
-        return Err(Error::InvalidArchive(
-            "invalid gzip magic/method".to_owned(),
-        ));
-    }
-    let flags = fixed[3];
-    let mtime = u32::from_le_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
-    let modified = (mtime > 0).then(|| UNIX_EPOCH + Duration::from_secs(u64::from(mtime)));
-
-    if flags & 0x04 != 0 {
-        // FEXTRA
-        let mut xlen_buf = [0u8; 2];
-        file.read_exact(&mut xlen_buf)
-            .map_err(|err| Error::InvalidArchive(format!("truncated gzip FEXTRA: {err}")))?;
-        let xlen = u16::from_le_bytes(xlen_buf);
-        file.seek(SeekFrom::Current(i64::from(xlen)))?;
-    }
-
-    let fname = if flags & 0x08 != 0 {
-        // FNAME (null-terminated, bounded read)
-        read_nul_terminated(file, MAX_GZIP_FNAME_BYTES).map(decode_gzip_fname)
-    } else {
-        None
+    let mut decoder = GzDecoder::new(file.take(MAX_GZIP_HEADER_BYTES));
+    let Some((modified, fname)) = decoder.header().map(|header| {
+        let modified = header.mtime_as_datetime();
+        let fname = header
+            .filename()
+            .filter(|bytes| bytes.len() <= MAX_GZIP_FNAME_BYTES)
+            .map(decode_gzip_fname);
+        (modified, fname)
+    }) else {
+        let message = decoder.read(&mut []).err().map_or_else(
+            || "invalid gzip header".to_owned(),
+            |err| format!("invalid gzip header: {err}"),
+        );
+        return Err(Error::InvalidArchive(message));
     };
 
     Ok(SingleHeaderInfo {
@@ -139,32 +128,16 @@ fn read_gzip_header(file: &mut File) -> Result<SingleHeaderInfo, Error> {
     })
 }
 
-fn read_nul_terminated(file: &mut File, limit: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut byte = [0u8; 1];
-    while out.len() < limit {
-        let n = file.read(&mut byte).ok()?;
-        if n == 0 {
-            return None;
-        }
-        if byte[0] == 0 {
-            return Some(out);
-        }
-        out.push(byte[0]);
-    }
-    None
-}
-
-fn decode_gzip_fname(bytes: Vec<u8>) -> String {
-    if let Ok(s) = std::str::from_utf8(&bytes) {
+fn decode_gzip_fname(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_owned();
     }
     if let Some(decoded) =
-        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(&bytes)
+        encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes)
     {
         return decoded.into_owned();
     }
-    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(&bytes);
+    let (decoded, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
     decoded.into_owned()
 }
 

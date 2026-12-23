@@ -280,7 +280,7 @@ pub(super) async fn parse(objects: &Objects) -> Snapshot {
         ]
         .into_iter()
         .find(|name| !name.is_empty())
-        .unwrap_or_else(|| format!("{:.1} GB", size as f64 / 1_000_000_000.));
+        .unwrap_or_else(|| gds::format_byte_size(size));
         let uuid = nonempty(text(block, "IdUUID"));
         let backing_uuid = backing_block.and_then(|backing| nonempty(text(backing, "IdUUID")));
         let crypto_uuid = if locked { uuid.clone() } else { backing_uuid };
