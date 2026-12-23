@@ -559,3 +559,96 @@ fn escape_xml_attr_strips_illegal_xml10_control_characters() {
             && node.attribute("name") == Some("GDSFiles")
     }));
 }
+
+#[test]
+fn update_preserves_comments_and_cdata_containing_closing_tag_markers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let xbel = dir.path().join("tricky.xbel");
+    let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0"
+      xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks"
+      xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">
+  <!-- root comment mentioning </xbel> and </bookmark> -->
+  <bookmark href="file:///tmp/in-apps.txt" added="2026-11-20T09:00:00Z" modified="2026-11-20T09:00:00Z" visited="2026-11-20T09:00:00Z">
+    <info>
+      <metadata owner="http://freedesktop.org">
+        <mime:mime-type type="text/plain"/>
+        <bookmark:applications>
+          <bookmark:application name="Firefox" exec="firefox %u" modified="2026-11-20T09:00:00Z" count="1"/>
+          <!-- trailing comment with </bookmark:applications> </metadata> -->
+        </bookmark:applications>
+      </metadata>
+    </info>
+  </bookmark>
+  <bookmark href="file:///tmp/in-meta.txt" added="2026-11-20T10:00:00Z" modified="2026-11-20T10:00:00Z" visited="2026-11-20T10:00:00Z">
+    <info>
+      <metadata owner="http://freedesktop.org">
+        <mime:mime-type type="text/plain"/>
+        <!-- comment with </metadata> -->
+      </metadata>
+    </info>
+  </bookmark>
+  <bookmark href="file:///tmp/no-info.txt" added="2026-11-20T11:00:00Z" modified="2026-11-20T11:00:00Z" visited="2026-11-20T11:00:00Z">
+    <desc><![CDATA[note with </info> and </bookmark> markers]]></desc>
+    <!-- comment with </bookmark> -->
+  </bookmark>
+  <bookmark href="file:///tmp/non-empty-app.txt" added="2026-11-20T12:00:00Z" modified="2026-11-20T12:00:00Z" visited="2026-11-20T12:00:00Z">
+    <info>
+      <metadata owner="http://freedesktop.org">
+        <mime:mime-type type="text/plain"/>
+        <bookmark:applications>
+          <bookmark:application name="GDS Files" exec="old" modified="2026-11-20T12:00:00Z" count="2"></bookmark:application>
+        </bookmark:applications>
+      </metadata>
+    </info>
+  </bookmark>
+</xbel>
+"#;
+    fs::write(&xbel, sample).expect("write tricky fixture");
+
+    for (file, ts) in [
+        ("/tmp/in-apps.txt", "2026-11-24T12:00:00Z"),
+        ("/tmp/in-meta.txt", "2026-11-24T12:01:00Z"),
+        ("/tmp/no-info.txt", "2026-11-24T12:02:00Z"),
+        ("/tmp/non-empty-app.txt", "2026-11-24T12:03:00Z"),
+    ] {
+        record_at_timestamp(
+            &xbel,
+            Path::new(file),
+            Some("text/plain"),
+            "GDS Files",
+            "'gds-files' %u",
+            ts,
+        )
+        .expect("record bookmark with comment/cdata traps");
+    }
+
+    let raw = fs::read_to_string(&xbel).expect("read rewritten xbel");
+    let doc = Document::parse(&raw).expect("rewritten XBEL must be valid XML 1.0");
+
+    assert!(raw.contains("<!-- root comment mentioning </xbel> and </bookmark> -->"));
+    assert!(raw.contains("<!-- trailing comment with </bookmark:applications> </metadata> -->"));
+    assert!(raw.contains("<!-- comment with </metadata> -->"));
+    assert!(raw.contains("<![CDATA[note with </info> and </bookmark> markers]]>"));
+    assert!(raw.contains("<!-- comment with </bookmark> -->"));
+
+    let entries = read_from(&xbel).expect("read back all 4 bookmarks");
+    assert_eq!(entries.len(), 4);
+
+    let gds_apps: Vec<_> = doc
+        .descendants()
+        .filter(|node| {
+            node.is_element()
+                && node.tag_name().name() == "application"
+                && node.tag_name().namespace() == Some(BOOKMARK_NS)
+                && node.attribute("name") == Some("GDS Files")
+        })
+        .collect();
+    assert_eq!(gds_apps.len(), 4);
+    assert!(
+        gds_apps
+            .iter()
+            .any(|node| node.attribute("count") == Some("3")),
+        "existing non-empty application element must be replaced with incremented count=3"
+    );
+}

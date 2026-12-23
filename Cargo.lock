@@ -3400,6 +3400,7 @@ dependencies = [
  "png 0.18.1",
  "portable-pty",
  "process-wrap",
+ "quick-xml",
  "rcgen",
  "resvg",
  "rodio",

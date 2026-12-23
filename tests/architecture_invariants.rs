@@ -2935,7 +2935,6 @@ const LEGACY_OVERSIZED_PROD_FILES: &[&str] = &[
     "bin/mail/src/pages/mailbox/document.rs",
     "bin/mail/src/pages/mailbox/e2e/scenarios.rs",
     "src/service/desktop/client.rs",
-    "src/service/desktop/recent_files.rs",
     "src/service/file_inspection/thumbnail/cache.rs",
     "src/service/image/metadata/exif_ifd.rs",
     "src/service/plugins_js/bindings.rs",
