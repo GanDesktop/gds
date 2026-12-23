@@ -362,19 +362,9 @@ fn skip_gif_sub_blocks(bytes: &[u8], mut pos: usize) -> Option<usize> {
 }
 
 fn probe_webp_frames(bytes: &[u8]) -> Option<u32> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
-        return None;
-    }
-    let mut pos = 12usize;
-    let mut anmf_frames = 0u32;
-    while pos < bytes.len() {
-        let Ok((fourcc, _)) = container::read_riff_chunk(bytes, &mut pos) else {
-            break;
-        };
-        if &fourcc == b"ANMF" {
-            anmf_frames = anmf_frames.saturating_add(1);
-        }
-    }
+    let webp = img_parts::webp::WebP::from_bytes(img_parts::Bytes::copy_from_slice(bytes)).ok()?;
+    let anmf_frames =
+        u32::try_from(webp.chunks_by_id(img_parts::webp::CHUNK_ANMF).count()).unwrap_or(u32::MAX);
     Some(anmf_frames.max(1))
 }
 

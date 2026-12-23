@@ -1,5 +1,20 @@
 //! Lossless container chunk rewriters for JPEG, PNG, and WebP metadata updates.
+//!
+//! PNG and WebP container framing, CRC32 validation, RIFF padding, and `VP8X` dimension
+//! upgrades delegate to [`img_parts`]. JPEG rewriting retains a strict full-stream marker/ECS
+//! scanner because `img_parts::jpeg::Jpeg` stops at the first `SOS` and skips non-`0xFF`
+//! pre-scan bytes, which would neither strip post-`SOS` privacy markers nor reject malformed
+//! marker padding.
 
+use img_parts::{
+    Bytes, ImageEXIF as _,
+    png::{Png, PngChunk},
+    riff::RiffContent,
+    webp::{
+        CHUNK_ALPH, CHUNK_ANIM, CHUNK_ANMF, CHUNK_EXIF as WEBP_CHUNK_EXIF, CHUNK_ICCP, CHUNK_VP8,
+        CHUNK_VP8L, CHUNK_VP8X, CHUNK_XMP, WebP,
+    },
+};
 use png::text_metadata::EncodableTextChunk as _;
 
 use crate::service::image::{Error, source::Format};
@@ -9,10 +24,14 @@ use super::{
     exif_ifd::{TiffBuildOptions, build_exif_tiff, strip_exif_header},
 };
 
-pub(super) const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const JPEG_EXIF_HEADER: &[u8; 6] = b"Exif\0\0";
 const MAX_PNG_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_PNG_CHUNK_LEN: usize = 0x7FFF_FFFF;
+const PNG_CHUNK_IHDR: [u8; 4] = *b"IHDR";
+const PNG_CHUNK_EXIF: [u8; 4] = *b"eXIf";
+const PNG_CHUNK_IDAT: [u8; 4] = *b"IDAT";
+const PNG_CHUNK_IEND: [u8; 4] = *b"IEND";
+const PNG_CHUNK_TIME: [u8; 4] = *b"tIME";
 
 /// Rewrites metadata chunks in a JPEG, PNG, or WebP container without re-encoding pixels.
 ///
@@ -292,175 +311,44 @@ fn should_strip_jpeg_segment<'a>(
     strips_privacy_or_all && matches!(marker, 0xED | 0xFE)
 }
 
-pub(super) struct PngChunk<'a> {
-    pub kind: [u8; 4],
-    pub data: &'a [u8],
-    pub raw: &'a [u8],
-}
-
-pub(super) fn read_png_chunk<'a>(
-    bytes: &'a [u8],
-    pos: &mut usize,
-    verify_crc: bool,
-) -> Result<PngChunk<'a>, Error> {
-    let start = *pos;
-    let len_bytes: [u8; 4] = bytes
-        .get(start..start + 4)
-        .and_then(|slice| slice.try_into().ok())
-        .ok_or(Error::InvalidMetadata("truncated PNG chunk length"))?;
-    let len = u32::from_be_bytes(len_bytes) as usize;
-    if len > MAX_PNG_CHUNK_LEN {
-        return Err(Error::InvalidMetadata("PNG chunk length exceeds 2 GiB"));
-    }
-    let kind: [u8; 4] = bytes
-        .get(start + 4..start + 8)
-        .and_then(|slice| slice.try_into().ok())
-        .ok_or(Error::InvalidMetadata("truncated PNG chunk type"))?;
-    let data_end = start
-        .checked_add(8)
-        .and_then(|off| off.checked_add(len))
-        .ok_or(Error::InvalidMetadata("PNG chunk length overflow"))?;
-    let crc_end = data_end
-        .checked_add(4)
-        .ok_or(Error::InvalidMetadata("PNG chunk CRC overflow"))?;
-    let raw = bytes
-        .get(start..crc_end)
-        .ok_or(Error::InvalidMetadata("truncated PNG chunk payload"))?;
-    if verify_crc {
-        let crc_bytes: [u8; 4] = raw[8 + len..12 + len]
-            .try_into()
-            .map_err(|_| Error::InvalidMetadata("truncated PNG chunk CRC"))?;
-        let expected_crc = u32::from_be_bytes(crc_bytes);
-        if crc32fast::hash(&raw[4..8 + len]) != expected_crc {
-            return Err(Error::InvalidMetadata("invalid PNG chunk CRC"));
-        }
-    }
-    *pos = crc_end;
-    Ok(PngChunk {
-        kind,
-        data: &bytes[start + 8..data_end],
-        raw,
-    })
-}
-
-pub(super) fn read_riff_chunk<'a>(
-    bytes: &'a [u8],
-    pos: &mut usize,
-) -> Result<([u8; 4], &'a [u8]), Error> {
-    let start = *pos;
-    let header = bytes
-        .get(start..start + 8)
-        .ok_or(Error::InvalidMetadata("truncated WebP chunk header"))?;
-    let fourcc = [header[0], header[1], header[2], header[3]];
-    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-    let data_start = start + 8;
-    let data_end = data_start
-        .checked_add(size)
-        .ok_or(Error::InvalidMetadata("WebP chunk size overflow"))?;
-    if data_end > bytes.len() {
-        return Err(Error::InvalidMetadata("truncated WebP chunk"));
-    }
-    let next_pos = data_end
-        .checked_add(size % 2)
-        .ok_or(Error::InvalidMetadata("WebP chunk padding overflow"))?;
-    if next_pos > bytes.len() {
-        return Err(Error::InvalidMetadata(
-            "missing WebP odd chunk padding byte",
-        ));
-    }
-    *pos = next_pos;
-    Ok((fourcc, &bytes[data_start..data_end]))
-}
-
 fn rewrite_png(
     bytes: &[u8],
     edits: Option<&EditableFields>,
     policy: SanitizePolicy,
 ) -> Result<Vec<u8>, Error> {
-    if bytes.len() < 8 || bytes[..8] != PNG_SIG {
-        return Err(Error::InvalidMetadata("missing PNG signature"));
+    let mut png = Png::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|_| Error::InvalidMetadata("invalid or corrupted PNG container"))?;
+
+    let chunks = png.chunks();
+    if chunks.first().map(PngChunk::kind) != Some(PNG_CHUNK_IHDR)
+        || chunks[1..]
+            .iter()
+            .any(|chunk| chunk.kind() == PNG_CHUNK_IHDR)
+    {
+        return Err(Error::InvalidMetadata(
+            "missing, duplicate, or misplaced PNG IHDR chunk",
+        ));
     }
-
-    let mut existing_exif: Option<&[u8]> = None;
-    let mut header_chunk: Option<&[u8]> = None;
-    let mut pre_idat: Vec<&[u8]> = Vec::new();
-    let mut from_idat: Vec<&[u8]> = Vec::new();
-    let mut seen_idat = false;
-    let mut seen_iend = false;
-    let mut pos = 8usize;
-
-    while pos < bytes.len() {
-        let chunk = read_png_chunk(bytes, &mut pos, true)?;
-        if chunk.kind == *b"IHDR" {
-            if header_chunk.is_some() || seen_idat {
-                return Err(Error::InvalidMetadata(
-                    "duplicate or misplaced PNG IHDR chunk",
-                ));
-            }
-            header_chunk = Some(chunk.raw);
-            continue;
-        }
-        if chunk.kind == *b"eXIf" {
-            existing_exif = Some(chunk.data);
-            continue;
-        }
-        if matches!(&chunk.kind, b"tEXt" | b"iTXt" | b"zTXt") {
-            let key = png_text_keyword(chunk.data);
-            if policy == SanitizePolicy::StripAll {
-                continue;
-            }
-            if policy == SanitizePolicy::StripPrivacy {
-                if edits.is_some() || !matches!(key, Some("Title" | "Description")) {
-                    continue;
-                }
-            } else if edits.is_some()
-                && matches!(
-                    key,
-                    Some(
-                        "Title"
-                            | "Description"
-                            | "Author"
-                            | "Copyright"
-                            | "XML:com.adobe.xmp"
-                            | "Raw profile type xmp"
-                    )
-                )
-            {
-                continue;
-            }
-        }
-        if chunk.kind == *b"tIME"
-            && matches!(
-                policy,
-                SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
-            )
-        {
-            continue;
-        }
-        if chunk.kind == *b"IDAT" {
-            seen_idat = true;
-        }
-        if seen_idat {
-            from_idat.push(chunk.raw);
-        } else {
-            pre_idat.push(chunk.raw);
-        }
-        if chunk.kind == *b"IEND" {
-            seen_iend = true;
-            break;
-        }
-    }
-
-    let header = header_chunk.ok_or(Error::InvalidMetadata("missing PNG IHDR chunk"))?;
-    if !seen_idat {
+    if !chunks.iter().any(|chunk| chunk.kind() == PNG_CHUNK_IDAT) {
         return Err(Error::InvalidMetadata("missing PNG IDAT chunk"));
     }
-    if !seen_iend {
+    if chunks.last().map(PngChunk::kind) != Some(PNG_CHUNK_IEND) {
         return Err(Error::InvalidMetadata("missing PNG IEND chunk"));
     }
+    if chunks
+        .iter()
+        .any(|chunk| chunk.contents().len() > MAX_PNG_CHUNK_LEN)
+    {
+        return Err(Error::InvalidMetadata("PNG chunk exceeds 2 GiB"));
+    }
+
+    let existing_exif = png
+        .chunks_by_type(PNG_CHUNK_EXIF)
+        .last()
+        .map(|chunk| chunk.contents().clone());
 
     let new_tiff = build_exif_tiff(
-        existing_exif,
+        existing_exif.as_deref(),
         TiffBuildOptions {
             policy,
             edits,
@@ -468,16 +356,33 @@ fn rewrite_png(
             pixel_dims: None,
         },
     )?;
-
-    let mut out = Vec::with_capacity(bytes.len() + new_tiff.len() + 128);
-    out.extend_from_slice(&PNG_SIG);
-    out.extend_from_slice(header);
-    for raw in pre_idat {
-        out.extend_from_slice(raw);
+    if new_tiff.len() > MAX_PNG_CHUNK_LEN {
+        return Err(Error::InvalidMetadata("PNG chunk exceeds 2 GiB"));
     }
 
+    let has_edits = edits.is_some();
+    png.chunks_mut().retain(|chunk| {
+        let kind = chunk.kind();
+        if kind == PNG_CHUNK_EXIF {
+            return false;
+        }
+        if kind == PNG_CHUNK_TIME
+            && matches!(
+                policy,
+                SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
+            )
+        {
+            return false;
+        }
+        if matches!(&kind, b"tEXt" | b"iTXt" | b"zTXt") {
+            return !should_drop_png_text(chunk.contents(), has_edits, policy);
+        }
+        true
+    });
+
+    let mut inserted = Vec::new();
     if !new_tiff.is_empty() {
-        write_png_chunk(&mut out, *b"eXIf", &new_tiff)?;
+        inserted.push(PngChunk::new(PNG_CHUNK_EXIF, Bytes::from(new_tiff)));
     }
     if policy != SanitizePolicy::StripAll
         && let Some(fields) = edits
@@ -492,15 +397,50 @@ fn rewrite_png(
         }
         for (keyword, value) in pairs {
             if let Some(trimmed) = value.map(str::trim).filter(|t| !t.is_empty()) {
-                png::text_metadata::ITXtChunk::new(keyword, trimmed).encode(&mut out)?;
+                let mut encoded = Vec::new();
+                png::text_metadata::ITXtChunk::new(keyword, trimmed).encode(&mut encoded)?;
+                let mut raw = Bytes::from(encoded);
+                let chunk = PngChunk::from_bytes(&mut raw)
+                    .map_err(|_| Error::InvalidMetadata("failed to encode PNG iTXt chunk"))?;
+                inserted.push(chunk);
             }
         }
     }
 
-    for raw in from_idat {
-        out.extend_from_slice(raw);
-    }
+    let insert_pos = png
+        .chunks()
+        .iter()
+        .position(|chunk| chunk.kind() == PNG_CHUNK_IDAT)
+        .unwrap_or(1);
+    png.chunks_mut().splice(insert_pos..insert_pos, inserted);
+
+    let mut out = Vec::with_capacity(png.len());
+    png.encoder()
+        .write_to(&mut out)
+        .map_err(|_| Error::InvalidMetadata("failed to encode PNG container"))?;
     Ok(out)
+}
+
+fn should_drop_png_text(data: &[u8], has_edits: bool, policy: SanitizePolicy) -> bool {
+    let key = png_text_keyword(data);
+    if policy == SanitizePolicy::StripAll {
+        return true;
+    }
+    if policy == SanitizePolicy::StripPrivacy {
+        return has_edits || !matches!(key, Some("Title" | "Description"));
+    }
+    has_edits
+        && matches!(
+            key,
+            Some(
+                "Title"
+                    | "Description"
+                    | "Author"
+                    | "Copyright"
+                    | "XML:com.adobe.xmp"
+                    | "Raw profile type xmp"
+            )
+        )
 }
 
 fn png_text_keyword(data: &[u8]) -> Option<&str> {
@@ -508,103 +448,31 @@ fn png_text_keyword(data: &[u8]) -> Option<&str> {
     std::str::from_utf8(&data[..sep]).ok()
 }
 
-fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), Error> {
-    let Ok(len) = u32::try_from(data.len()) else {
-        return Err(Error::InvalidMetadata("PNG chunk exceeds 4 GiB"));
-    };
-    if data.len() > MAX_PNG_CHUNK_LEN {
-        return Err(Error::InvalidMetadata("PNG chunk exceeds 2 GiB"));
-    }
-    out.extend_from_slice(&len.to_be_bytes());
-    let crc_start = out.len();
-    out.extend_from_slice(&kind);
-    out.extend_from_slice(data);
-    let crc = crc32fast::hash(&out[crc_start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-    Ok(())
-}
-
 fn rewrite_webp(
     bytes: &[u8],
     edits: Option<&EditableFields>,
     policy: SanitizePolicy,
 ) -> Result<Vec<u8>, Error> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
-        return Err(Error::InvalidMetadata("invalid WebP RIFF header"));
+    let mut webp = WebP::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|_| Error::InvalidMetadata("invalid or truncated WebP container"))?;
+    if usize::try_from(webp.len()).ok() != Some(bytes.len()) {
+        return Err(Error::InvalidMetadata("WebP container has trailing bytes"));
+    }
+    if let Some(vp8x) = webp.chunk_by_id(CHUNK_VP8X)
+        && vp8x.content().data().map(Bytes::len) != Some(10)
+    {
+        return Err(Error::InvalidMetadata("invalid WebP VP8X chunk size"));
     }
 
-    let mut pos = 12usize;
-    let mut vp8x_payload: Option<[u8; 10]> = None;
-    let mut existing_exif: Option<&[u8]> = None;
-    let mut xmp_chunk: Option<&[u8]> = None;
-    let mut has_iccp = false;
-    let mut has_alpha = false;
-    let mut has_anim = false;
-    let mut body_chunks: Vec<([u8; 4], &[u8])> = Vec::new();
-    let mut unknown_chunks: Vec<([u8; 4], &[u8])> = Vec::new();
-    let mut iccp_chunk: Option<&[u8]> = None;
-    let mut inferred_dims: Option<(u32, u32, bool)> = None;
-
-    while pos < bytes.len() {
-        let (fourcc, payload) = read_riff_chunk(bytes, &mut pos)?;
-
-        match &fourcc {
-            b"VP8X" => {
-                if payload.len() != 10 {
-                    return Err(Error::InvalidMetadata("invalid WebP VP8X chunk size"));
-                }
-                let mut arr = [0u8; 10];
-                arr.copy_from_slice(payload);
-                vp8x_payload = Some(arr);
-            }
-            b"EXIF" => {
-                existing_exif = Some(strip_exif_header(payload));
-            }
-            b"XMP " => {
-                if edits.is_none()
-                    && !matches!(
-                        policy,
-                        SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
-                    )
-                {
-                    xmp_chunk = Some(payload);
-                }
-            }
-            b"ICCP" => {
-                has_iccp = true;
-                iccp_chunk = Some(payload);
-            }
-            b"ANIM" => {
-                has_anim = true;
-                body_chunks.push((fourcc, payload));
-            }
-            b"ANMF" => {
-                has_anim = true;
-                body_chunks.push((fourcc, payload));
-            }
-            b"ALPH" => {
-                has_alpha = true;
-                body_chunks.push((fourcc, payload));
-            }
-            b"VP8 " => {
-                inferred_dims = inferred_dims.or_else(|| parse_vp8_dims(payload));
-                body_chunks.push((fourcc, payload));
-            }
-            b"VP8L" => {
-                inferred_dims = inferred_dims.or_else(|| parse_vp8l_dims(payload));
-                if let Some((_, _, alpha)) = inferred_dims {
-                    has_alpha |= alpha;
-                }
-                body_chunks.push((fourcc, payload));
-            }
-            _ => {
-                unknown_chunks.push((fourcc, payload));
-            }
-        }
-    }
-
+    // Read raw EXIF payload verbatim so malformed/truncated inputs still reach `build_exif_tiff`
+    // rather than being hidden by `WebP::exif()`'s TIFF-prefix filter.
+    let existing_exif = webp
+        .chunks_by_id(WEBP_CHUNK_EXIF)
+        .last()
+        .and_then(|chunk| chunk.content().data())
+        .cloned();
     let new_tiff = build_exif_tiff(
-        existing_exif,
+        existing_exif.as_deref().map(strip_exif_header),
         TiffBuildOptions {
             policy,
             edits,
@@ -613,112 +481,75 @@ fn rewrite_webp(
         },
     )?;
 
-    let has_xmp = xmp_chunk.is_some();
-    let needs_extended = vp8x_payload.is_some()
-        || !new_tiff.is_empty()
-        || iccp_chunk.is_some()
-        || has_xmp
-        || has_anim;
-
-    let mut riff_body = Vec::with_capacity(bytes.len() + new_tiff.len() + 32);
-    riff_body.extend_from_slice(b"WEBP");
-
-    if needs_extended {
-        let mut vp8x = match vp8x_payload {
-            Some(arr) => arr,
-            None => {
-                let (w, h, _) = inferred_dims.ok_or(Error::InvalidMetadata(
-                    "cannot determine WebP canvas dimensions for VP8X header",
-                ))?;
-                encode_vp8x(w, h)?
-            }
-        };
-        let mut flags = u32::from_le_bytes([vp8x[0], vp8x[1], vp8x[2], vp8x[3]]);
-        // Clear ICCP/EXIF/XMP bits and recompute accurately from retained chunks.
-        flags &= !((1 << 5) | (1 << 3) | (1 << 2));
-        if has_iccp {
-            flags |= 1 << 5;
-        }
-        if has_alpha {
-            flags |= 1 << 4;
-        }
-        if !new_tiff.is_empty() {
-            flags |= 1 << 3;
-        }
-        if has_xmp {
-            flags |= 1 << 2;
-        }
-        if has_anim {
-            flags |= 1 << 1;
-        }
-        vp8x[..4].copy_from_slice(&flags.to_le_bytes());
-        write_riff_chunk(&mut riff_body, *b"VP8X", &vp8x)?;
+    if u32::try_from(new_tiff.len()).is_err()
+        || u32::try_from(
+            bytes
+                .len()
+                .saturating_add(new_tiff.len())
+                .saturating_add(32),
+        )
+        .is_err()
+    {
+        return Err(Error::InvalidMetadata("WebP container exceeds 4 GiB"));
     }
 
-    if let Some(iccp) = iccp_chunk {
-        write_riff_chunk(&mut riff_body, *b"ICCP", iccp)?;
-    }
-    for (fourcc, payload) in body_chunks {
-        write_riff_chunk(&mut riff_body, fourcc, payload)?;
-    }
-    if !new_tiff.is_empty() {
-        write_riff_chunk(&mut riff_body, *b"EXIF", &new_tiff)?;
-    }
-    if let Some(xmp) = xmp_chunk {
-        write_riff_chunk(&mut riff_body, *b"XMP ", xmp)?;
-    }
-    for (fourcc, payload) in unknown_chunks {
-        write_riff_chunk(&mut riff_body, fourcc, payload)?;
+    if edits.is_some()
+        || matches!(
+            policy,
+            SanitizePolicy::StripPrivacy | SanitizePolicy::StripAll
+        )
+    {
+        webp.remove_chunks_by_id(CHUNK_XMP);
     }
 
-    let Ok(riff_len) = u32::try_from(riff_body.len()) else {
-        return Err(Error::InvalidMetadata("WebP RIFF body exceeds 4 GiB"));
-    };
-    let mut out = Vec::with_capacity(riff_body.len() + 8);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&riff_len.to_le_bytes());
-    out.extend_from_slice(&riff_body);
+    if !webp.has_chunk(CHUNK_VP8X) && !new_tiff.is_empty() && webp.dimensions().is_none() {
+        return Err(Error::InvalidMetadata(
+            "cannot determine WebP canvas dimensions for VP8X header",
+        ));
+    }
+
+    webp.set_exif((!new_tiff.is_empty()).then(|| Bytes::from(new_tiff)));
+    sync_webp_vp8x_xmp_flag(&mut webp);
+    webp.chunks_mut()
+        .sort_by_key(|chunk| webp_chunk_order(chunk.id()));
+
+    let mut out = Vec::with_capacity(webp.len() as usize);
+    webp.encoder()
+        .write_to(&mut out)
+        .map_err(|_| Error::InvalidMetadata("failed to encode WebP container"))?;
     Ok(out)
 }
 
-fn write_riff_chunk(out: &mut Vec<u8>, fourcc: [u8; 4], payload: &[u8]) -> Result<(), Error> {
-    let Ok(len) = u32::try_from(payload.len()) else {
-        return Err(Error::InvalidMetadata("WebP chunk exceeds 4 GiB"));
-    };
-    out.extend_from_slice(&fourcc);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(payload);
-    if payload.len() % 2 == 1 {
-        out.push(0);
+fn sync_webp_vp8x_xmp_flag(webp: &mut WebP) {
+    const VP8X_XMP_BIT: u8 = 1 << 2;
+    let has_xmp = webp.has_chunk(CHUNK_XMP);
+    if let Some(vp8x) = webp
+        .chunks_mut()
+        .iter_mut()
+        .find(|chunk| chunk.id() == CHUNK_VP8X)
+        && let RiffContent::Data(data) = vp8x.content_mut()
+        && let Some(&first) = data.first()
+    {
+        let updated = if has_xmp {
+            first | VP8X_XMP_BIT
+        } else {
+            first & !VP8X_XMP_BIT
+        };
+        if updated != first {
+            let mut next = data.to_vec();
+            next[0] = updated;
+            *data = Bytes::from(next);
+        }
     }
-    Ok(())
 }
 
-fn encode_vp8x(width: u32, height: u32) -> Result<[u8; 10], Error> {
-    if width == 0 || height == 0 || width > (1 << 24) || height > (1 << 24) {
-        return Err(Error::InvalidMetadata("WebP dimensions out of VP8X range"));
+fn webp_chunk_order(id: [u8; 4]) -> u8 {
+    match id {
+        CHUNK_VP8X => 0,
+        CHUNK_ICCP => 1,
+        CHUNK_ANIM | CHUNK_ANMF | CHUNK_ALPH | CHUNK_VP8 | CHUNK_VP8L => 2,
+        WEBP_CHUNK_EXIF => 3,
+        CHUNK_XMP => 4,
+        _ => 5,
     }
-    let w = (width - 1).to_le_bytes();
-    let h = (height - 1).to_le_bytes();
-    Ok([0, 0, 0, 0, w[0], w[1], w[2], h[0], h[1], h[2]])
-}
-
-fn parse_vp8l_dims(payload: &[u8]) -> Option<(u32, u32, bool)> {
-    if payload.len() < 5 || payload[0] != 0x2F {
-        return None;
-    }
-    let bits = u32::from_le_bytes(payload[1..5].try_into().ok()?);
-    let width = (bits & 0x3FFF) + 1;
-    let height = ((bits >> 14) & 0x3FFF) + 1;
-    let alpha = ((bits >> 28) & 1) != 0;
-    Some((width, height, alpha))
-}
-
-fn parse_vp8_dims(payload: &[u8]) -> Option<(u32, u32, bool)> {
-    if payload.len() < 10 || payload[3] != 0x9D || payload[4] != 0x01 || payload[5] != 0x2A {
-        return None;
-    }
-    let width = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF);
-    let height = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF);
-    Some((width, height, false))
 }
