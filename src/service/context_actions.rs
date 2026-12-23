@@ -1,10 +1,10 @@
 //! Shared context-menu predicate engine, drop-in `scripts/` discovery & live hot-reloading,
 //! and supervised background process-group execution.
 
-mod loader;
+pub(crate) mod loader;
 pub(crate) mod matcher;
 pub(crate) mod model;
-mod registry;
+pub(crate) mod registry;
 mod runner;
 #[cfg(test)]
 mod tests;

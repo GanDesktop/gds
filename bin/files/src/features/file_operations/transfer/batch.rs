@@ -235,13 +235,11 @@ pub(super) fn resolve_source_parent(source: &Path) -> Result<(PathBuf, fs::Metad
     let parent = source.parent().ok_or_else(|| Error::InvalidSource {
         path: source.to_owned(),
     })?;
-    let leaf = source.file_name().ok_or_else(|| Error::InvalidSource {
-        path: source.to_owned(),
-    })?;
-    let canonical_source = parent
-        .canonicalize()
+    let canonical_source = super::super::canonicalize_parent_join_leaf(source)
         .map_err(|error| Error::filesystem("resolve source parent", parent, error))?
-        .join(leaf);
+        .ok_or_else(|| Error::InvalidSource {
+            path: source.to_owned(),
+        })?;
     let metadata = fs::symlink_metadata(&canonical_source)
         .map_err(|error| Error::filesystem("inspect source", source, error))?;
     Ok((canonical_source, metadata))

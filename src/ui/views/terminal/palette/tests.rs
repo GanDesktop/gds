@@ -40,3 +40,28 @@ fn paint_and_query_share_roles_and_standard_indexed_colors() {
     assert_eq!(palette.selected_text, roles.selection_text);
     assert_eq!(palette.background(&overrides).alpha(), 0.4);
 }
+
+#[test]
+fn fallback_populates_xterm_256_color_cube_and_grayscale() {
+    let palette = Palette::fallback();
+    let queries = palette.query_colors();
+    assert_eq!(queries[16], Rgb { r: 0, g: 0, b: 0 });
+    assert_eq!(queries[196], Rgb { r: 255, g: 0, b: 0 });
+    assert_eq!(
+        queries[231],
+        Rgb {
+            r: 255,
+            g: 255,
+            b: 255
+        }
+    );
+    assert_eq!(queries[232], Rgb { r: 8, g: 8, b: 8 });
+    assert_eq!(
+        queries[255],
+        Rgb {
+            r: 238,
+            g: 238,
+            b: 238
+        }
+    );
+}

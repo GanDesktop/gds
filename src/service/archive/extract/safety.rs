@@ -10,14 +10,15 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-use crate::service::archive::{address::ArchivePath, error::Error, read::check_cancelled};
+use crate::service::archive::{
+    address::ArchivePath, error::Error, format::COMPOUND_EXTENSIONS, read::check_cancelled,
+};
 
 const COPY_BUF_BYTES: usize = 64 * 1024;
 const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 256 * 1024;
 const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
 const MAX_SYMLINK_HOPS: usize = 40;
 const MAX_RENAME_ATTEMPTS: usize = 10_000;
-const COMPOUND_ARCHIVE_EXTS: &[&str] = &[".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"];
 
 pub(super) struct CopyLimits {
     pub max_total_bytes: Option<u64>,
@@ -325,7 +326,7 @@ fn split_stem_and_ext(path: &Path) -> (String, String) {
         return (String::new(), String::new());
     };
     let lower = name.to_ascii_lowercase();
-    for ext in COMPOUND_ARCHIVE_EXTS {
+    for (ext, _) in COMPOUND_EXTENSIONS {
         if lower.ends_with(ext) && name.len() > ext.len() {
             let split_at = name.len() - ext.len();
             if let (Some(stem), Some(suffix)) = (name.get(..split_at), name.get(split_at..)) {

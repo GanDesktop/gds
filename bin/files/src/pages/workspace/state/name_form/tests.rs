@@ -29,4 +29,11 @@ fn purpose_icons_labels_and_rename_validation_match_gpui_parity() {
         rename_form.checked_name("summary.txt"),
         Ok(OsString::from("summary.txt"))
     );
+
+    let archive_form = NameForm::new(
+        NamePurpose::Rename,
+        "Rename".into(),
+        OsString::from("backup.tar.gz"),
+    );
+    assert_eq!(archive_form.selection_end, "backup".len());
 }

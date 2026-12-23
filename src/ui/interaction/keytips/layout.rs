@@ -32,10 +32,6 @@ fn rect_center_y(r: Rect<CssPx, Css>) -> f32 {
     r.top().0 + r.height().0 * 0.5
 }
 
-pub(super) fn rects_intersect(a: Rect<CssPx, Css>, b: Rect<CssPx, Css>) -> bool {
-    a.intersects(b)
-}
-
 fn free(origin: Point<CssPx, Css>, size: Size<CssPx, Css>, placed: &[Rect<CssPx, Css>]) -> bool {
     let dilated = Rect::new(origin, size).outset(Edges::uniform(CssPx(LABEL_SEPARATION)));
     placed.iter().all(|existing| !dilated.intersects(*existing))

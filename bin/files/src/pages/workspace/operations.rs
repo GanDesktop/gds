@@ -13,6 +13,7 @@ pub(in crate::pages::workspace) mod picker;
 mod remote;
 mod remote_transfer;
 mod tags;
+mod transfer_ui;
 
 pub(in crate::pages::workspace) use archive::ArchiveOps;
 pub(in crate::pages::workspace) use archive_preview::is_candidate_archive_name;

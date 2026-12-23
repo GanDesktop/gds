@@ -1,11 +1,12 @@
 //! Bounded LRU index cache validated by file fingerprint, plus session passwords.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
+use hashlink::LinkedHashMap;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -19,37 +20,27 @@ pub const DEFAULT_CACHE_CAPACITY: usize = 32;
 
 struct CacheState {
     capacity: usize,
-    entries: HashMap<PathBuf, Arc<ArchiveIndex>>,
-    order: VecDeque<PathBuf>,
+    entries: LinkedHashMap<PathBuf, Arc<ArchiveIndex>>,
     passwords: HashMap<PathBuf, String>,
 }
 
 impl CacheState {
     fn touch(&mut self, path: &Path) {
-        if let Some(pos) = self.order.iter().position(|p| p == path) {
-            self.order.remove(pos);
-        }
-        self.order.push_back(path.to_path_buf());
+        self.entries.to_back(path);
     }
 
     fn insert(&mut self, path: PathBuf, index: Arc<ArchiveIndex>) {
         if self.capacity == 0 {
             return;
         }
-        self.touch(&path);
         self.entries.insert(path, index);
-        while self.order.len() > self.capacity {
-            if let Some(evicted) = self.order.pop_front() {
-                self.entries.remove(&evicted);
-            }
+        while self.entries.len() > self.capacity {
+            self.entries.pop_front();
         }
     }
 
     fn remove(&mut self, path: &Path) {
         self.entries.remove(path);
-        if let Some(pos) = self.order.iter().position(|p| p == path) {
-            self.order.remove(pos);
-        }
     }
 }
 
@@ -75,8 +66,7 @@ impl ArchiveCache {
         Self {
             state: Arc::new(Mutex::new(CacheState {
                 capacity,
-                entries: HashMap::new(),
-                order: VecDeque::new(),
+                entries: LinkedHashMap::new(),
                 passwords: HashMap::new(),
             })),
         }

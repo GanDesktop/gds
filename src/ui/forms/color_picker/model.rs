@@ -56,15 +56,9 @@ impl RgbColor {
     /// Returns WCAG 2.1 linearized relative luminance in `0.0..=1.0` for selecting contrasting foreground ink.
     #[must_use]
     pub fn relative_luminance(self) -> f32 {
-        fn linear(channel: u8) -> f32 {
-            let s = f32::from(channel) / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+        crate::appearance::theme::color::relative_luminance(
+            zgui::canvas::zgui_color::Color::srgb_u8(self.r, self.g, self.b, 255),
+        )
     }
 
     /// Returns `true` when dark ink (`#111111`) provides higher WCAG contrast than white (`#FFFFFF`).

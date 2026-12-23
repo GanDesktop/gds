@@ -32,24 +32,17 @@ pub(crate) fn archive_stem(archive_path: &Path) -> OsString {
     let Some(name) = archive_path.file_name().filter(|n| !n.is_empty()) else {
         return OsString::from(FALLBACK_ARCHIVE_NAME);
     };
-    let path = Path::new(name);
-    let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
+    let Some(parts) = names::split_name(name) else {
         return name.to_os_string();
     };
-    if is_ext_in(ext, COMPOUND_TAR_EXTS) {
-        if stem.eq_ignore_ascii_case(OsStr::new(".tar")) {
-            return name.to_os_string();
+    if parts.compound_mid.is_some() {
+        if is_ext_in(parts.extension, COMPOUND_TAR_EXTS) {
+            return parts.stem.to_os_string();
         }
-        let inner = Path::new(stem);
-        if let (Some(inner_stem), Some(inner_ext)) = (inner.file_stem(), inner.extension())
-            && inner_ext.eq_ignore_ascii_case(OsStr::new("tar"))
-            && is_usable_stem(inner_stem)
-        {
-            return inner_stem.to_os_string();
-        }
+        return name.to_os_string();
     }
-    if is_ext_in(ext, SIMPLE_ARCHIVE_EXTS) && is_usable_stem(stem) {
-        return stem.to_os_string();
+    if is_ext_in(parts.extension, SIMPLE_ARCHIVE_EXTS) {
+        return parts.stem.to_os_string();
     }
     name.to_os_string()
 }
@@ -154,10 +147,6 @@ fn is_ext_in(ext: &OsStr, allowed: &[&str]) -> bool {
     allowed
         .iter()
         .any(|candidate| ext.eq_ignore_ascii_case(OsStr::new(candidate)))
-}
-
-fn is_usable_stem(stem: &OsStr) -> bool {
-    !stem.is_empty() && stem != OsStr::new(".") && stem != OsStr::new("..")
 }
 
 fn common_parent_name(sources: &[PathBuf]) -> Option<OsString> {

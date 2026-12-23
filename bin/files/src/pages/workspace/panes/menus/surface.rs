@@ -517,15 +517,16 @@ pub(super) fn page_menu(ctx: &Context, entries: fn(&Context) -> Vec<MenuEntry>) 
 }
 
 pub(super) fn show_context_menu(ctx: &Context) {
-    let Some(bounds) = ctx.focus().list.window_bounds() else {
+    let list = ctx.focus().list;
+    let Some(bounds) = gds::ui::support::node_css_bounds(&list) else {
         return;
     };
-    let scale = ctx.focus().list.scale().max(1.0);
+    let scale = gds::ui::support::node_scale(&list);
     let port = RectF::new(
-        bounds.origin.x.0 / scale,
-        bounds.origin.y.0 / scale,
-        (bounds.size.width.0 / scale).max(1.0),
-        (bounds.size.height.0 / scale).max(1.0),
+        bounds.origin.x.0,
+        bounds.origin.y.0,
+        bounds.size.width.0.max(1.0),
+        bounds.size.height.0.max(1.0),
     );
 
     let (target, grid) = ctx.read_untracked(|state| {

@@ -31,19 +31,14 @@ impl Kind {
             path: path.to_owned(),
             source,
         })?;
-        let parent = path.parent().ok_or_else(|| Error::InvalidTarget {
-            path: path.to_owned(),
-        })?;
-        let name = path.file_name().ok_or_else(|| Error::InvalidTarget {
-            path: path.to_owned(),
-        })?;
-        let target = parent
-            .canonicalize()
+        let target = super::canonicalize_parent_join_leaf(path)
             .map_err(|source| Error::Filesystem {
                 path: path.to_owned(),
                 source,
             })?
-            .join(name);
+            .ok_or_else(|| Error::InvalidTarget {
+                path: path.to_owned(),
+            })?;
         // Only the parent is resolved. remove_dir_all also avoids following links
         // encountered within the directory; a link leaf always uses remove_file.
         let result = if metadata.file_type().is_dir() {

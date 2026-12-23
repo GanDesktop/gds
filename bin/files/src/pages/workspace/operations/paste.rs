@@ -3,10 +3,8 @@
 use std::{
     cell::RefCell,
     path::{Component, Path, PathBuf},
-    rc::Rc,
 };
 
-use gds::i18n as gds_i18n;
 use gds::service::desktop::file_transfer;
 use gds::ui::drag::ExternalFileDrop;
 use tokio::sync::{mpsc, watch};
@@ -20,7 +18,13 @@ use super::super::{
         model::FILES_TASK_KEY,
     },
 };
-use super::{lifecycle::Lifecycle, remote::format_transfer_progress};
+use super::{
+    lifecycle::Lifecycle,
+    remote::format_transfer_progress,
+    transfer_ui::{
+        TransferOutcome, TransferScope, prompt_transfer_conflict, report_transfer_outcome,
+    },
+};
 use crate::{
     features::file_operations::{
         history,
@@ -273,8 +277,13 @@ fn canonical_paths_equal(a: &Path, b: &Path) -> bool {
 }
 
 fn is_canonical_strict_descendant(source: &Path, destination: &Path) -> bool {
-    if std::fs::symlink_metadata(source).is_ok_and(|meta| meta.is_dir())
-        && let (Ok(canon_src), Ok(canon_dst)) = (source.canonicalize(), destination.canonicalize())
+    let Ok(Some(canon_src)) =
+        crate::features::file_operations::canonicalize_parent_join_leaf(source)
+    else {
+        return false;
+    };
+    if std::fs::symlink_metadata(&canon_src).is_ok_and(|meta| meta.is_dir())
+        && let Ok(canon_dst) = destination.canonicalize()
     {
         return canon_dst != canon_src && canon_dst.starts_with(&canon_src);
     }
@@ -669,21 +678,15 @@ impl PasteOps<'_> {
     ) {
         let mode = job.mode;
         let conflict_for_resolve = conflict.clone();
-        let resolve_weak = self.0.downgrade();
-        let cancel_weak = self.0.downgrade();
-        let shared = Rc::new(RefCell::new(Some((job, active))));
-        let resolve_slot = Rc::clone(&shared);
-        let cancel_slot = Rc::clone(&shared);
-
-        let conflict_id = self.0.conflict_prompt(
+        prompt_transfer_conflict(
+            self.0,
             mode,
             conflict,
-            move |resolution| {
-                let Some((mut next_job, active)) = resolve_slot.borrow_mut().take() else {
-                    return;
-                };
+            (job, active),
+            |(_, active)| active.lease.key().to_owned(),
+            move |ctx, (mut next_job, active), resolution| {
                 active.lease.set_on_cancel(None);
-                let Some(ctx) = resolve_weak.upgrade() else {
+                let Some(ctx) = ctx else {
                     drop(active);
                     return;
                 };
@@ -692,19 +695,16 @@ impl PasteOps<'_> {
                     PasteOps(&ctx).after_local_paste(next_job, active, BatchCompletion::Cancelled);
                     return;
                 }
-                next_job.resolve_conflict(conflict_for_resolve.clone(), resolution);
+                next_job.resolve_conflict(conflict_for_resolve, resolution);
                 PasteOps(&ctx).inspect_paste_step(next_job, active);
             },
-            move || {
-                let Some((mut cancelled_job, active)) = cancel_slot.borrow_mut().take() else {
-                    return;
-                };
+            move |ctx, (mut cancelled_job, active)| {
                 // Cancelling a conflict prompt means the batch did not finish cleanly; reject any
                 // pending Wayland drop offer immediately so a move source never deletes files.
                 active.origin.settle_drop(DropOutcome::Rejected);
                 active.lease.set_on_cancel(None);
                 cancelled_job.abort_remaining();
-                let Some(ctx) = cancel_weak.upgrade() else {
+                let Some(ctx) = ctx else {
                     drop(active);
                     return;
                 };
@@ -720,25 +720,6 @@ impl PasteOps<'_> {
                 }
             },
         );
-
-        // Wire footer Tasks cancellation so cancelling "files" dismisses an active or queued
-        // conflict prompt and settles the paste cleanly. Release `shared.borrow()` before updating
-        // `background_tasks` so re-entrant cancellation hooks cannot hit `BorrowMutError`.
-        let task_key = shared
-            .borrow()
-            .as_ref()
-            .map(|(_, active)| active.lease.key().to_owned());
-        if let Some(task_key) = task_key {
-            let task_cancel_weak = self.0.downgrade();
-            self.0.set_background_task_on_cancel(
-                &task_key,
-                Some(Rc::new(move || {
-                    if let Some(ctx) = task_cancel_weak.upgrade() {
-                        let _ = ctx.cancel_conflict_prompt(conflict_id);
-                    }
-                })),
-            );
-        }
     }
 
     fn execute_paste_step(&self, mut job: PasteJob, active: ActivePaste) {
@@ -983,93 +964,23 @@ impl PasteOps<'_> {
             Navigator(self.0).reveal_paths(summary.committed);
         }
 
-        if failed_count > 0 || summary.clipboard_error.is_some() || aborted {
-            if aborted
-                && failed_count == 0
-                && summary.clipboard_error.is_none()
-                && summary.succeeded.is_empty()
-                && summary.merged_dirs == 0
-            {
-                self.0
-                    .report_notice(i18n::text_untracked("paste-cancelled"));
-            } else {
-                let headline = if aborted && failed_count == 0 {
-                    gds::t_untracked!(
-                        "paste-aborted-partial",
-                        completed = summary.succeeded.len() as i64
-                    )
-                } else {
-                    gds::t_untracked!(
-                        "transfer-partial",
-                        succeeded = summary.succeeded.len() as i64,
-                        failed = failed_count as i64
-                    )
-                };
-                let mut details = summary.failures;
-                if let Some(err) = summary.clipboard_error {
-                    details.push(gds::t_untracked!("clipboard-update-failed", error = err));
-                }
-                let message = if details.is_empty() {
-                    headline.clone()
-                } else {
-                    format!("{headline}\n{}", details.join("\n"))
-                };
-                self.0.report_notice(message);
-                self.0.notify_if_unfocused(
-                    "local-transfer",
-                    i18n::text_untracked("transfer-notify-failed-title"),
-                    headline,
-                    true,
-                );
-            }
-        } else if !summary.succeeded.is_empty() && summary.skipped > 0 {
-            let message = if summary.mode == transfer::Mode::Move {
-                gds::t_untracked!(
-                    "move-done-skipped",
-                    succeeded = summary.succeeded.len() as i64,
-                    skipped = summary.skipped as i64
-                )
-            } else {
-                gds::t_untracked!(
-                    "copy-done-skipped",
-                    succeeded = summary.succeeded.len() as i64,
-                    skipped = summary.skipped as i64
-                )
-            };
-            self.0.report_success(message.clone());
-            self.0.notify_if_unfocused(
-                "local-transfer",
-                i18n::text_untracked("transfer-notify-title"),
-                message,
-                false,
-            );
-        } else if !summary.succeeded.is_empty() {
-            let key = if summary.mode == transfer::Mode::Move {
-                "move-done"
-            } else {
-                "copy-done"
-            };
-            let message = gds_i18n::count_untracked(key, summary.succeeded.len());
-            self.0.report_success(message.clone());
-            self.0.notify_if_unfocused(
-                "local-transfer",
-                i18n::text_untracked("transfer-notify-title"),
-                message,
-                false,
-            );
-        } else if summary.merged_dirs > 0 && summary.skipped == 0 {
-            let message = gds_i18n::count_untracked("paste-merged", summary.merged_dirs);
-            self.0.report_success(message.clone());
-            self.0.notify_if_unfocused(
-                "local-transfer",
-                i18n::text_untracked("transfer-notify-title"),
-                message,
-                false,
-            );
-        } else if summary.skipped > 0 {
-            self.0
-                .report_info(gds_i18n::count_untracked("paste-skipped", summary.skipped));
+        let mut failure_details = summary.failures;
+        if let Some(err) = summary.clipboard_error {
+            failure_details.push(gds::t_untracked!("clipboard-update-failed", error = err));
         }
+        report_transfer_outcome(
+            self.0,
+            TransferOutcome {
+                scope: TransferScope::Local,
+                mode: summary.mode,
+                cancelled: aborted,
+                succeeded: summary.succeeded.len(),
+                skipped: summary.skipped,
+                merged_dirs: summary.merged_dirs,
+                failed_count,
+                failure_details,
+            },
+        );
         self.0.restore_content_focus_if_idle();
     }
 }

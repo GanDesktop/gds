@@ -13,7 +13,7 @@ fn preserves_insertion_order_and_deduplicates() {
 
     selection.replace(["beta", "alpha", "beta", "gamma", "alpha"]);
     assert_eq!(selection, vec!["beta", "alpha", "gamma"]);
-    assert_eq!(selection.as_slice(), &["beta", "alpha", "gamma"]);
+    assert_eq!(selection, &["beta", "alpha", "gamma"]);
     assert_eq!(selection.first(), Some(&"beta"));
     assert_eq!(selection.last(), Some(&"gamma"));
     assert!(!selection.insert("alpha"));
@@ -133,7 +133,7 @@ fn range_updates_share_items_and_membership_uses_the_backing_index() {
 #[test]
 fn backing_keeps_the_first_position_of_duplicate_keys() {
     let backing = SelectionBacking::from_items(["b", "a", "b", "c"]);
-    assert_eq!(backing.items(), &["b", "a", "c"]);
+    assert_eq!(backing.items(), &["b", "a", "c"][..]);
     assert_eq!(backing.position(&"b"), Some(0));
     assert_eq!(backing.position(&"c"), Some(2));
     assert_eq!(backing.position(&"missing"), None);
@@ -144,7 +144,7 @@ fn range_transitions_cleanly_across_retain_toggle_insert_and_remove() {
     let backing = SelectionBacking::from_items(["a", "b", "c", "d", "e"]);
     let mut selection = Selection::new();
     selection.set_range(&backing, 1, 3);
-    assert_eq!(selection.as_slice(), &["b", "c", "d"]);
+    assert_eq!(selection, &["b", "c", "d"]);
     assert!(!selection.contains(&"a"));
     assert!(selection.contains(&"b"));
     assert!(selection.contains(&"d"));
@@ -157,12 +157,12 @@ fn range_transitions_cleanly_across_retain_toggle_insert_and_remove() {
 
     // Toggle off an interior element materializes a Set without mutating the snapshot.
     assert!(!selection.toggle("c"));
-    assert_eq!(selection.as_slice(), &["b", "d"]);
-    assert_eq!(snapshot.as_slice(), &["b", "c", "d"]);
+    assert_eq!(selection, &["b", "d"]);
+    assert_eq!(snapshot, &["b", "c", "d"]);
 
     // Insert appends in order.
     assert!(selection.insert("a"));
-    assert_eq!(selection.as_slice(), &["b", "d", "a"]);
+    assert_eq!(selection, &["b", "d", "a"]);
 
     // Out-of-bounds or inverted range collapses to Empty.
     selection.set_range(&backing, 3, 1);
@@ -177,8 +177,8 @@ fn replacing_a_single_selection_preserves_the_previous_snapshot() {
     selection.set_single("alpha");
     let previous = selection.clone();
     selection.set_single("beta");
-    assert_eq!(previous.as_slice(), &["alpha"]);
-    assert_eq!(selection.as_slice(), &["beta"]);
+    assert_eq!(previous, &["alpha"]);
+    assert_eq!(selection, &["beta"]);
 }
 
 #[test]
@@ -186,15 +186,15 @@ fn range_boundary_edits_preserve_order_and_compaction_releases_the_backing() {
     let backing = SelectionBacking::from_items(["a", "b", "c", "d", "e", "f"]);
     let mut selection = Selection::new();
     selection.set_range(&backing, 1, 3);
-    assert_eq!(selection.as_slice(), &["b", "c", "d"]);
+    assert_eq!(selection, &["b", "c", "d"]);
 
     assert!(selection.insert("e"));
-    assert_eq!(selection.as_slice(), &["b", "c", "d", "e"]);
+    assert_eq!(selection, &["b", "c", "d", "e"]);
 
     assert!(selection.remove(&"b"));
-    assert_eq!(selection.as_slice(), &["c", "d", "e"]);
+    assert_eq!(selection, &["c", "d", "e"]);
     assert!(selection.remove(&"e"));
-    assert_eq!(selection.as_slice(), &["c", "d"]);
+    assert_eq!(selection, &["c", "d"]);
 
     selection.set_range(&backing, 0, 5);
     let mut calls = 0usize;
@@ -203,7 +203,7 @@ fn range_boundary_edits_preserve_order_and_compaction_releases_the_backing() {
         matches!(*item, "b" | "c" | "d")
     });
     assert_eq!(calls, 6);
-    assert_eq!(selection.as_slice(), &["b", "c", "d"]);
+    assert_eq!(selection, &["b", "c", "d"]);
 
     // Compacting detaches SelectionBacking while preserving exact order.
     let weak_backing = std::sync::Arc::downgrade(&backing);
@@ -211,7 +211,7 @@ fn range_boundary_edits_preserve_order_and_compaction_releases_the_backing() {
     assert!(weak_backing.upgrade().is_some());
     selection.compact();
     assert!(weak_backing.upgrade().is_none());
-    assert_eq!(selection.as_slice(), &["b", "c", "d"]);
+    assert_eq!(selection, &["b", "c", "d"]);
 }
 
 #[test]
@@ -225,6 +225,6 @@ fn compacting_a_single_row_keeps_its_value_and_releases_its_backing() {
     assert_eq!(selection.range_on(&other), None);
     drop(backing);
     selection.compact();
-    assert_eq!(selection.as_slice(), &["b"]);
+    assert_eq!(selection, &["b"]);
     assert!(weak.upgrade().is_none());
 }

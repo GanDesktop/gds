@@ -12,13 +12,14 @@ mod tests;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Weak},
     time::Duration,
 };
 
+use hashlink::LinkedHashMap;
 use tokio::sync::mpsc;
 use zgui::prelude::*;
 use zgui::reactive::{
@@ -47,8 +48,8 @@ const THEMED_ICON_SHEET: &str = "gds-themed-icon";
 const THEMED_ICON_CSS: &str = include_css!("themed_icon.css");
 
 const MAX_CACHED_ASSETS: usize = 512;
-const LRU_COMPACT_MIN_LEN: usize = 64;
-const LRU_COMPACT_FACTOR: usize = 4;
+const TRIGGER_COMPACT_MIN_LEN: usize = 64;
+const TRIGGER_COMPACT_FACTOR: usize = 4;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Ordered list of FreeDesktop Icon Naming Spec candidate names (most specific first).
@@ -156,28 +157,8 @@ impl PartialEq for DecodedAsset {
 
 struct CachedAsset {
     request_id: u64,
-    lru_seq: u64,
     state: DecodedAsset,
     trigger: Arc<ArcTrigger>,
-}
-
-fn touch_lru_entry(
-    assets: &mut HashMap<AssetKey, CachedAsset>,
-    lru: &mut VecDeque<(u64, AssetKey)>,
-    clock: &Cell<u64>,
-    key: &AssetKey,
-) {
-    let Some(entry) = assets.get_mut(key) else {
-        return;
-    };
-    let seq = clock.get().wrapping_add(1);
-    clock.set(seq);
-    entry.lru_seq = seq;
-    lru.push_back((seq, key.clone()));
-    let limit = assets.len().max(LRU_COMPACT_MIN_LEN) * LRU_COMPACT_FACTOR;
-    if lru.len() > limit {
-        lru.retain(|(recorded, k)| assets.get(k).is_some_and(|e| e.lru_seq == *recorded));
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -197,7 +178,6 @@ struct RegistryInner {
     pinned_theme: RefCell<Option<String>>,
     theme_generation: Cell<u64>,
     next_request_id: Cell<u64>,
-    lru_clock: Cell<u64>,
     decode_owner: RefCell<TaskOwner>,
     decode_tasks: RefCell<HashMap<AssetKey, Task>>,
     refresh_owner: RefCell<TaskOwner>,
@@ -206,9 +186,8 @@ struct RegistryInner {
     watcher: RefCell<Option<WatcherState>>,
     loading_index: Cell<bool>,
     refresh_queued: Cell<bool>,
-    assets: RefCell<HashMap<AssetKey, CachedAsset>>,
+    assets: RefCell<LinkedHashMap<AssetKey, CachedAsset>>,
     triggers: RefCell<HashMap<AssetKey, Weak<ArcTrigger>>>,
-    lru: RefCell<VecDeque<(u64, AssetKey)>>,
     #[cfg(test)]
     test_roots: RefCell<Option<(Vec<PathBuf>, Vec<PathBuf>)>>,
     #[cfg(test)]
@@ -240,7 +219,6 @@ impl IconThemeRegistry {
                 pinned_theme: RefCell::new(None),
                 theme_generation: Cell::new(0),
                 next_request_id: Cell::new(0),
-                lru_clock: Cell::new(0),
                 decode_owner: RefCell::new(decode_owner),
                 decode_tasks: RefCell::new(HashMap::new()),
                 refresh_owner: RefCell::new(refresh_owner),
@@ -249,9 +227,8 @@ impl IconThemeRegistry {
                 watcher: RefCell::new(None),
                 loading_index: Cell::new(false),
                 refresh_queued: Cell::new(false),
-                assets: RefCell::new(HashMap::new()),
+                assets: RefCell::new(LinkedHashMap::new()),
                 triggers: RefCell::new(HashMap::new()),
-                lru: RefCell::new(VecDeque::new()),
                 #[cfg(test)]
                 test_roots: RefCell::new(None),
                 #[cfg(test)]
@@ -574,7 +551,6 @@ impl IconThemeRegistry {
             .collect();
         let dropped_assets: Vec<(AssetKey, CachedAsset)> =
             self.0.assets.borrow_mut().drain().collect();
-        self.0.lru.borrow_mut().clear();
         let triggers: Vec<Arc<ArcTrigger>> = self
             .0
             .triggers
@@ -615,7 +591,7 @@ impl IconThemeRegistry {
         }
         let trigger = Arc::new(ArcTrigger::new());
         triggers.insert(key.clone(), Arc::downgrade(&trigger));
-        let limit = capacity.max(LRU_COMPACT_MIN_LEN) * LRU_COMPACT_FACTOR;
+        let limit = capacity.max(TRIGGER_COMPACT_MIN_LEN) * TRIGGER_COMPACT_FACTOR;
         if triggers.len() > limit {
             triggers.retain(|_, weak| weak.strong_count() > 0);
         }
@@ -645,12 +621,7 @@ impl IconThemeRegistry {
         let trigger = self.trigger_for_key(key);
         let state = {
             let mut assets = self.0.assets.borrow_mut();
-            let mut lru = self.0.lru.borrow_mut();
-            let state = assets.get(key).map(|entry| entry.state.clone());
-            if state.is_some() {
-                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, key);
-            }
-            state
+            assets.to_back(key).map(|entry| entry.state.clone())
         };
         trigger.track();
         (state, trigger)
@@ -727,12 +698,10 @@ impl IconThemeRegistry {
     ) -> (DecodedAsset, Arc<ArcTrigger>) {
         {
             let mut assets = self.0.assets.borrow_mut();
-            let mut lru = self.0.lru.borrow_mut();
             if let Some(hit) = assets
-                .get(&key)
+                .to_back(&key)
                 .map(|entry| (entry.state.clone(), Arc::clone(&entry.trigger)))
             {
-                touch_lru_entry(&mut assets, &mut lru, &self.0.lru_clock, &key);
                 return hit;
             }
         }
@@ -744,39 +713,26 @@ impl IconThemeRegistry {
         let capacity = self.max_cached_assets().max(1);
         let (evicted_assets, evicted_tasks) = {
             let mut assets = self.0.assets.borrow_mut();
-            let mut lru = self.0.lru.borrow_mut();
             let mut decode_tasks = self.0.decode_tasks.borrow_mut();
             let mut removed_assets = Vec::new();
             let mut cancelled = Vec::new();
             while assets.len() >= capacity {
-                let Some((seq, evicted)) = lru.pop_front() else {
+                let Some((evicted, asset)) = assets.pop_front() else {
                     break;
                 };
-                let is_current = assets
-                    .get(&evicted)
-                    .is_some_and(|entry| entry.lru_seq == seq);
-                if !is_current {
-                    continue;
-                }
-                if let Some(asset) = assets.remove(&evicted) {
-                    removed_assets.push(asset);
-                }
+                removed_assets.push(asset);
                 if let Some(task) = decode_tasks.remove(&evicted) {
                     cancelled.push(task);
                 }
             }
-            let seq = self.0.lru_clock.get().wrapping_add(1);
-            self.0.lru_clock.set(seq);
             assets.insert(
                 key.clone(),
                 CachedAsset {
                     request_id,
-                    lru_seq: seq,
                     state: DecodedAsset::Loading,
                     trigger: Arc::clone(&trigger),
                 },
             );
-            lru.push_back((seq, key.clone()));
             (removed_assets, cancelled)
         };
         for task in evicted_tasks {

@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
+use gds::ui::support::{node_css_bounds, node_scale};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, on_cleanup_local};
 use zgui::view::{ListenerGuard, ListenerOptions, events, install_stylesheet};
@@ -9,7 +10,7 @@ use zgui::vocab::{Key, Modifiers, NamedKey, PointerButton};
 use zgui::{include_css, view};
 
 use super::super::{
-    projection::geometry::{Geometry, Grid, virtual_row_height},
+    projection::geometry::{Geometry, Grid, RectF, virtual_row_height},
     state::{
         context::Context,
         model::{Row, RowKey, Tab, Visit},
@@ -26,14 +27,6 @@ const MARQUEE_CSS: &str = include_css!("marquee.css");
 pub(in crate::pages::workspace) enum Layout {
     List { viewport: NodeRef },
     Grid,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct RectOverlay {
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -100,7 +93,7 @@ impl Marquee<'_> {
         }
 
         let surface_node = NodeRef::new();
-        let rect_signal: RwSignal<Option<RectOverlay>, LocalStorage> = RwSignal::new_local(None);
+        let rect_signal: RwSignal<Option<RectF>, LocalStorage> = RwSignal::new_local(None);
         let drag_state: Rc<RefCell<Option<MarqueeDrag>>> = Rc::new(RefCell::new(None));
         let escape_guard: Rc<RefCell<Option<ListenerGuard>>> = Rc::new(RefCell::new(None));
 
@@ -202,7 +195,7 @@ impl Marquee<'_> {
                     let dx = win_pos.0 - drag.start_win.0;
                     let dy = win_pos.1 - drag.start_win.1;
                     let just_activated = if !drag.active {
-                        if (dx * dx + dy * dy).sqrt() < MARQUEE_THRESHOLD {
+                        if dx.hypot(dy) < MARQUEE_THRESHOLD {
                             return;
                         }
                         drag.active = true;
@@ -296,8 +289,8 @@ impl Marquee<'_> {
                 {move || rect_signal.get().map(|rect| view! {
                     box(
                         class = "gds-files-marquee__box",
-                        style:left = format!("{:.1}px", rect.left),
-                        style:top = format!("{:.1}px", rect.top),
+                        style:left = format!("{:.1}px", rect.x),
+                        style:top = format!("{:.1}px", rect.y),
                         style:width = format!("{:.1}px", rect.width),
                         style:height = format!("{:.1}px", rect.height),
                     ) {}
@@ -334,64 +327,48 @@ fn to_content_coords(
 ) -> (f32, f32) {
     match layout {
         Layout::List { viewport } => {
-            let x_scale = viewport.scale().max(1.0);
-            let x = viewport
-                .window_bounds()
-                .or_else(|| surface_node.window_bounds())
+            let x = node_css_bounds(&viewport)
+                .or_else(|| node_css_bounds(&surface_node))
                 .map_or(win_pos.0, |bounds| {
-                    win_pos.0 - bounds.origin.x.0 / x_scale + viewport.scroll_offset().x.0 / x_scale
+                    win_pos.0 - bounds.origin.x.0
+                        + viewport.scroll_offset().x.0 / node_scale(&viewport)
                 });
             let list = ctx.focus().list;
-            let y_scale = list.scale().max(1.0);
-            let y = list
-                .window_bounds()
-                .or_else(|| surface_node.window_bounds())
+            let y = node_css_bounds(&list)
+                .or_else(|| node_css_bounds(&surface_node))
                 .map_or(win_pos.1, |bounds| {
-                    win_pos.1 - bounds.origin.y.0 / y_scale + list.scroll_offset().y.0 / y_scale
+                    win_pos.1 - bounds.origin.y.0 + list.scroll_offset().y.0 / node_scale(&list)
                 });
             (x, y)
         }
         Layout::Grid => {
             let scroll_node = ctx.focus().list;
-            let bounds = scroll_node
-                .window_bounds()
-                .or_else(|| surface_node.window_bounds());
-            let scale = scroll_node.scale().max(1.0);
+            let scale = node_scale(&scroll_node);
             let offset = scroll_node.scroll_offset();
-            if let Some(bounds) = bounds {
-                (
-                    win_pos.0 - bounds.origin.x.0 / scale + offset.x.0 / scale,
-                    win_pos.1 - bounds.origin.y.0 / scale + offset.y.0 / scale,
-                )
-            } else {
-                win_pos
-            }
+            node_css_bounds(&scroll_node)
+                .or_else(|| node_css_bounds(&surface_node))
+                .map_or(win_pos, |bounds| {
+                    (
+                        win_pos.0 - bounds.origin.x.0 + offset.x.0 / scale,
+                        win_pos.1 - bounds.origin.y.0 + offset.y.0 / scale,
+                    )
+                })
         }
     }
 }
 
-fn compute_overlay_rect(
-    surface_node: NodeRef,
-    a: (f32, f32),
-    b: (f32, f32),
-) -> Option<RectOverlay> {
-    let bounds = surface_node.window_bounds()?;
-    let scale = surface_node.scale().max(1.0);
-    let origin_x = bounds.origin.x.0 / scale;
-    let origin_y = bounds.origin.y.0 / scale;
-    let max_w = bounds.size.width.0 / scale;
-    let max_h = bounds.size.height.0 / scale;
+fn compute_overlay_rect(surface_node: NodeRef, a: (f32, f32), b: (f32, f32)) -> Option<RectF> {
+    let bounds = node_css_bounds(&surface_node)?;
+    let origin_x = bounds.origin.x.0;
+    let origin_y = bounds.origin.y.0;
+    let max_w = bounds.size.width.0;
+    let max_h = bounds.size.height.0;
 
     let x0 = (a.0.min(b.0) - origin_x).clamp(0.0, max_w);
     let y0 = (a.1.min(b.1) - origin_y).clamp(0.0, max_h);
     let x1 = (a.0.max(b.0) - origin_x).clamp(0.0, max_w);
     let y1 = (a.1.max(b.1) - origin_y).clamp(0.0, max_h);
-    Some(RectOverlay {
-        left: x0,
-        top: y0,
-        width: (x1 - x0).max(1.0),
-        height: (y1 - y0).max(1.0),
-    })
+    Some(RectF::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)))
 }
 
 fn list_hit_range(rect: ContentRect, row_h: f32, count: usize) -> Range<usize> {
@@ -578,7 +555,7 @@ fn apply_grid_marquee_to_tab(
         }
         let hit_keys: Vec<RowKey> = hit_indices
             .iter()
-            .filter_map(|&idx| items.get(idx).cloned())
+            .filter_map(|&idx| items.get_index(idx).cloned())
             .collect();
         apply_key_hits(tab.navigation.view_mut(), &hit_keys, baseline, mode);
         return;
@@ -605,7 +582,7 @@ fn apply_marquee_selection(ctx: &Context, layout: Layout, rect: ContentRect, dra
         }
         Layout::Grid => {
             let grid = geometry.grid_geometry_untracked();
-            let scale = ctx.focus().list.scale().max(1.0);
+            let scale = node_scale(&ctx.focus().list);
             ctx.update_selection(|state| {
                 apply_grid_marquee_to_tab(
                     state.tab_mut(),

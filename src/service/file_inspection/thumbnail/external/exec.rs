@@ -1,7 +1,6 @@
 //! Executable `$PATH` lookup and FreeDesktop `.thumbnailer` `Exec=` argv parsing/expansion.
 
 use std::{
-    env,
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
@@ -26,20 +25,13 @@ pub(super) fn is_executable_file(path: &Path) -> bool {
 
 pub(super) fn find_in_path(program: impl AsRef<OsStr>) -> Option<PathBuf> {
     let program = Path::new(program.as_ref());
+    if program.as_os_str().is_empty() {
+        return None;
+    }
     if program.is_absolute() || program.components().count() > 1 {
         return is_executable_file(program).then(|| program.to_path_buf());
     }
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let candidate = dir.join(program);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    which::which_global(program).ok()
 }
 
 pub(super) fn has_placeholder(arg: &str, code: char) -> bool {

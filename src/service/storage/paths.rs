@@ -97,8 +97,7 @@ async fn check_ancestor(ancestor: &Path) -> Result<(), Error> {
 }
 
 fn map_open_error(error: io::Error) -> Error {
-    #[cfg(unix)]
-    if error.raw_os_error() == Some(nix::libc::ELOOP) {
+    if crate::persistence::regular_file::is_symlink_error(&error) {
         return private();
     }
     error.into()

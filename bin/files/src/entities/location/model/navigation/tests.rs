@@ -342,7 +342,7 @@ fn refresh_preserves_range_and_back_navigation_releases_the_departed_backing() {
     );
     let visit_a = navigation.history_view(0).expect("visit 0 retained");
     assert_eq!(
-        visit_a.selection.as_slice(),
+        visit_a.selection,
         &[dir_a.join("first"), dir_a.join("second")]
     );
     drop(backing_a);
@@ -368,7 +368,7 @@ fn refresh_preserves_range_and_back_navigation_releases_the_departed_backing() {
     );
     let visit_b = navigation.history_view(1).expect("visit 1 retained");
     assert_eq!(
-        visit_b.selection.as_slice(),
+        visit_b.selection,
         &[dir_b.join("second"), dir_b.join("third")]
     );
     drop(backing_b);

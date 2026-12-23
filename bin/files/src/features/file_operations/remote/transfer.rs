@@ -365,28 +365,11 @@ impl Work {
         name: &str,
         policy: CollisionPolicy,
     ) -> Result<RootCommit, Error> {
-        if let Resource::Local(source) = source {
-            // Canonicalize only the source parent so a leaf symlink is not followed
-            // into its target directory (matching `transfer::check_into_self`).
-            let canonical_source = match (source.parent(), source.file_name()) {
-                (Some(parent), Some(leaf)) => {
-                    let parent = if parent.as_os_str().is_empty() {
-                        Path::new(".")
-                    } else {
-                        parent
-                    };
-                    tokio::fs::canonicalize(parent).await?.join(leaf)
-                }
-                _ => tokio::fs::canonicalize(source).await?,
-            };
-            let metadata = tokio::fs::symlink_metadata(&canonical_source).await?;
-            if metadata.is_dir()
-                && tokio::fs::canonicalize(directory)
-                    .await?
-                    .starts_with(&canonical_source)
-            {
-                return Err(Error::Unsupported("copying a directory into itself"));
-            }
+        if let Resource::Local(source) = source
+            && crate::features::file_operations::is_local_dir_into_self_async(source, directory)
+                .await?
+        {
+            return Err(Error::Unsupported("copying a directory into itself"));
         }
         let staging_dir = self.create_local_staging(directory).await?;
         let staged_path = staging_dir.path().join(name);

@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -14,7 +15,10 @@ use super::super::{
         model::{Contents, FILES_TASK_KEY},
     },
 };
-use crate::{features::file_operations::history, shared::i18n};
+use crate::{
+    features::file_operations::{history, names},
+    shared::i18n,
+};
 
 const NAME_PREVIEW_LIMIT: usize = 5;
 
@@ -53,17 +57,11 @@ pub(super) fn preview_slice(names: Vec<String>) -> (Vec<String>, usize) {
 }
 
 pub(super) fn next_free_remote_name(default_name: &str, reserved: &HashSet<String>) -> String {
-    if !reserved.contains(default_name) {
-        return default_name.to_owned();
-    }
-    let mut index = 2usize;
-    loop {
-        let candidate = format!("{default_name} ({index})");
-        if !reserved.contains(&candidate) {
-            return candidate;
-        }
-        index += 1;
-    }
+    let reserved_os: HashSet<OsString> = reserved.iter().map(OsString::from).collect();
+    names::free_name_in_memory(OsStr::new(default_name), &reserved_os).map_or_else(
+        |_| default_name.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 pub(in crate::pages::workspace) struct Lifecycle<'a>(pub &'a Context);

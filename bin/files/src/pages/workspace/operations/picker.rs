@@ -432,12 +432,5 @@ fn format_validation_failure(message_id: &str, detail: Option<&str>) -> String {
 }
 
 pub(in crate::pages::workspace) fn save_stem_end(name: &str) -> usize {
-    if let Some(stem) = Path::new(name).file_stem().and_then(|s| s.to_str())
-        && !stem.is_empty()
-        && name.starts_with(stem)
-        && name.as_bytes().get(stem.len()) == Some(&b'.')
-    {
-        return stem.len();
-    }
-    name.len()
+    crate::entities::file::names::stem_selection_end(name)
 }

@@ -1,44 +1,25 @@
 //! Copy-on-write ordered selection set with `O(1)` cloning, range slicing, and membership lookup.
 
-use std::{
-    borrow::Borrow,
-    collections::{HashMap, HashSet, hash_map::Entry},
-    fmt,
-    hash::Hash,
-    ops::Index,
-    sync::Arc,
-};
+use std::{borrow::Borrow, fmt, hash::Hash, ops::Index, sync::Arc};
 
-/// Shared ordered backing slice and `O(1)` position index for contiguous range selections.
+use indexmap::{IndexSet, set::Slice as IndexSetSlice};
+
+/// Shared ordered backing set with `O(1)` position lookup for contiguous range selections.
 ///
 /// Items are deduplicated on construction in first-seen order so every index in `items`
-/// maps 1-to-1 with its position in `positions`.
+/// maps 1-to-1 with its position in the backing set.
 pub(crate) struct SelectionBacking<T> {
-    items: Box<[T]>,
-    positions: HashMap<T, usize>,
+    items: IndexSet<T>,
 }
 
 impl<T> SelectionBacking<T> {
     pub(crate) fn from_items<I>(iter: I) -> Arc<Self>
     where
         I: IntoIterator<Item = T>,
-        T: Clone + Eq + Hash,
+        T: Eq + Hash,
     {
-        let iter = iter.into_iter();
-        let (lower, _) = iter.size_hint();
-        let mut items = Vec::with_capacity(lower);
-        let mut positions = HashMap::with_capacity(lower);
-        for item in iter {
-            let next_index = items.len();
-            if let Entry::Vacant(slot) = positions.entry(item.clone()) {
-                slot.insert(next_index);
-                items.push(item);
-            }
-        }
-        Arc::new(Self {
-            items: items.into_boxed_slice(),
-            positions,
-        })
+        let items: IndexSet<T> = iter.into_iter().collect();
+        Arc::new(Self { items })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -49,8 +30,8 @@ impl<T> SelectionBacking<T> {
         self.items.is_empty()
     }
 
-    pub(crate) fn items(&self) -> &[T] {
-        &self.items
+    pub(crate) fn items(&self) -> &IndexSetSlice<T> {
+        self.items.as_slice()
     }
 
     pub(crate) fn position<Q>(&self, value: &Q) -> Option<usize>
@@ -58,7 +39,7 @@ impl<T> SelectionBacking<T> {
         T: Borrow<Q> + Eq + Hash,
         Q: Hash + Eq + ?Sized,
     {
-        self.positions.get(value).copied()
+        self.items.get_index_of(value)
     }
 }
 
@@ -68,10 +49,55 @@ impl<T: fmt::Debug> fmt::Debug for SelectionBacking<T> {
     }
 }
 
-#[derive(Clone)]
-struct Inner<T> {
-    order: Vec<T>,
-    set: HashSet<T>,
+/// Borrowed iterator over [`Selection`] items in selection order.
+pub(crate) enum Iter<'a, T> {
+    Slice(std::slice::Iter<'a, T>),
+    Indexed(indexmap::set::Iter<'a, T>),
+}
+
+impl<T> Clone for Iter<'_, T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Slice(iter) => Self::Slice(iter.clone()),
+            Self::Indexed(iter) => Self::Indexed(iter.clone()),
+        }
+    }
+}
+
+impl<'a, T> Iterator for Iter<'a, T> {
+    type Item = &'a T;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Slice(iter) => iter.next(),
+            Self::Indexed(iter) => iter.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Slice(iter) => iter.size_hint(),
+            Self::Indexed(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl<T> DoubleEndedIterator for Iter<'_, T> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Slice(iter) => iter.next_back(),
+            Self::Indexed(iter) => iter.next_back(),
+        }
+    }
+}
+
+impl<T> ExactSizeIterator for Iter<'_, T> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(iter) => iter.len(),
+            Self::Indexed(iter) => iter.len(),
+        }
+    }
 }
 
 enum Repr<T> {
@@ -89,7 +115,7 @@ enum Repr<T> {
         start: usize,
         end: usize,
     },
-    Set(Arc<Inner<T>>),
+    Set(Arc<IndexSet<T>>),
 }
 
 impl<T> Clone for Repr<T> {
@@ -106,17 +132,17 @@ impl<T> Clone for Repr<T> {
                 start: *start,
                 end: *end,
             },
-            Self::Set(inner) => Self::Set(Arc::clone(inner)),
+            Self::Set(set) => Self::Set(Arc::clone(set)),
         }
     }
 }
 
-/// Ordered selection set backed by a shared copy-on-write allocation or a zero-copy range slice.
+/// Ordered selection set backed by a shared copy-on-write [`IndexSet`] or a zero-copy range slice.
 ///
 /// Empty selections remain [`Repr::Empty`] so [`Default`] performs zero heap allocation,
-/// single-item selections use [`Repr::Single`] without allocating a hash set, contiguous range
-/// selections share [`SelectionBacking`] in `O(1)`, and arbitrary multi-item selections keep
-/// `order` (unique items in first-seen order) synchronized with `set` (`O(1)` membership).
+/// single-item selections use [`Repr::Single`] without allocating a hash table, contiguous range
+/// selections share [`SelectionBacking`] in `O(1)`, and arbitrary multi-item selections store
+/// unique items once in insertion order with `O(1)` membership lookup.
 pub(crate) struct Selection<T> {
     repr: Repr<T>,
 }
@@ -131,7 +157,7 @@ impl<T> Selection<T> {
             Repr::Empty => 0,
             Repr::Single(_) => 1,
             Repr::Range { start, end, .. } => end - start + 1,
-            Repr::Set(inner) => inner.order.len(),
+            Repr::Set(set) => set.len(),
         }
     }
 
@@ -158,31 +184,43 @@ impl<T> Selection<T> {
         }
     }
 
-    pub(crate) fn as_slice(&self) -> &[T] {
+    pub(crate) fn get(&self, index: usize) -> Option<&T> {
         match &self.repr {
-            Repr::Empty => &[],
-            Repr::Single(item) => std::slice::from_ref(item.as_ref()),
+            Repr::Empty => None,
+            Repr::Single(item) => (index == 0).then_some(item.as_ref()),
             Repr::Range {
                 backing,
                 start,
                 end,
-            } => &backing.items()[*start..=*end],
-            Repr::Set(inner) => inner.order.as_slice(),
+            } => backing.items()[*start..=*end].get_index(index),
+            Repr::Set(set) => set.get_index(index),
         }
     }
 
-    #[cfg(test)]
+    pub(crate) fn single(&self) -> Option<&T> {
+        (self.len() == 1).then(|| self.get(0)).flatten()
+    }
+
     pub(crate) fn first(&self) -> Option<&T> {
-        self.as_slice().first()
+        self.get(0)
     }
 
     #[cfg(test)]
     pub(crate) fn last(&self) -> Option<&T> {
-        self.as_slice().last()
+        self.len().checked_sub(1).and_then(|idx| self.get(idx))
     }
 
-    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
-        self.as_slice().iter()
+    pub(crate) fn iter(&self) -> Iter<'_, T> {
+        match &self.repr {
+            Repr::Empty => Iter::Slice([].iter()),
+            Repr::Single(item) => Iter::Slice(std::slice::from_ref(item.as_ref()).iter()),
+            Repr::Range {
+                backing,
+                start,
+                end,
+            } => Iter::Indexed(backing.items()[*start..=*end].iter()),
+            Repr::Set(set) => Iter::Indexed(set.iter()),
+        }
     }
 
     pub(crate) fn contains<Q>(&self, value: &Q) -> bool
@@ -200,7 +238,7 @@ impl<T> Selection<T> {
             } => backing
                 .position(value)
                 .is_some_and(|index| index >= *start && index <= *end),
-            Repr::Set(inner) => inner.set.contains(value),
+            Repr::Set(set) => set.contains(value),
         }
     }
 
@@ -208,7 +246,7 @@ impl<T> Selection<T> {
     where
         T: Clone,
     {
-        self.as_slice().to_vec()
+        self.iter().cloned().collect()
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -254,26 +292,12 @@ impl<T> Selection<T> {
         else {
             return;
         };
-        self.repr = Self::repr_from_unique_slice(&backing.items[*start..=*end]);
-    }
-
-    fn repr_from_unique_slice(slice: &[T]) -> Repr<T>
-    where
-        T: Clone + Eq + Hash,
-    {
-        match slice {
-            [] => Repr::Empty,
-            [only] => Repr::Single(Arc::new(only.clone())),
-            many => {
-                let mut order = Vec::with_capacity(many.len());
-                let mut set = HashSet::with_capacity(many.len());
-                for item in many {
-                    order.push(item.clone());
-                    set.insert(item.clone());
-                }
-                Repr::Set(Arc::new(Inner { order, set }))
-            }
-        }
+        let slice = &backing.items()[*start..=*end];
+        self.repr = match slice.len() {
+            0 => Repr::Empty,
+            1 => Repr::Single(Arc::new(slice[0].clone())),
+            _ => Repr::Set(Arc::new(slice.iter().cloned().collect())),
+        };
     }
 
     /// Select the inclusive span `start..=end` from `backing` in `O(1)` without cloning or hashing.
@@ -309,7 +333,7 @@ impl<T> Selection<T> {
     where
         T: PartialEq,
     {
-        if self.len() == 1 && self.as_slice()[0] == item {
+        if self.single() == Some(&item) {
             return;
         }
         if let Repr::Single(arc) = &mut self.repr
@@ -344,22 +368,14 @@ impl<T> Selection<T> {
         };
 
         let (lower_rest, _) = iter.size_hint();
-        let capacity = lower_rest.saturating_add(2);
-        let mut order = Vec::with_capacity(capacity);
-        let mut set = HashSet::with_capacity(capacity);
-        set.insert(first.clone());
-        order.push(first);
-        set.insert(second.clone());
-        order.push(second);
-        for item in iter {
-            if set.insert(item.clone()) {
-                order.push(item);
-            }
-        }
-        if self.as_slice() == order.as_slice() {
+        let mut set = IndexSet::with_capacity(lower_rest.saturating_add(2));
+        set.insert(first);
+        set.insert(second);
+        set.extend(iter);
+        if self.len() == set.len() && self.iter().eq(set.iter()) {
             return;
         }
-        self.repr = Repr::Set(Arc::new(Inner { order, set }));
+        self.repr = Repr::Set(Arc::new(set));
     }
 
     pub(crate) fn insert(&mut self, item: T) -> bool
@@ -374,14 +390,10 @@ impl<T> Selection<T> {
                 self.repr = Repr::Single(Arc::new(item));
             }
             Repr::Single(existing) => {
-                let first = (**existing).clone();
-                let mut order = Vec::with_capacity(2);
-                let mut set = HashSet::with_capacity(2);
-                set.insert(first.clone());
-                order.push(first);
-                set.insert(item.clone());
-                order.push(item);
-                self.repr = Repr::Set(Arc::new(Inner { order, set }));
+                let mut set = IndexSet::with_capacity(2);
+                set.insert((**existing).clone());
+                set.insert(item);
+                self.repr = Repr::Set(Arc::new(set));
             }
             Repr::Range {
                 backing,
@@ -392,22 +404,14 @@ impl<T> Selection<T> {
                     *end += 1;
                     return true;
                 }
-                let slice = &backing.items[*start..=*end];
-                let capacity = slice.len() + 1;
-                let mut order = Vec::with_capacity(capacity);
-                let mut set = HashSet::with_capacity(capacity);
-                for existing in slice {
-                    order.push(existing.clone());
-                    set.insert(existing.clone());
-                }
-                set.insert(item.clone());
-                order.push(item);
-                self.repr = Repr::Set(Arc::new(Inner { order, set }));
+                let slice = &backing.items()[*start..=*end];
+                let mut set = IndexSet::with_capacity(slice.len() + 1);
+                set.extend(slice.iter().cloned());
+                set.insert(item);
+                self.repr = Repr::Set(Arc::new(set));
             }
             Repr::Set(arc) => {
-                let inner = Arc::make_mut(arc);
-                inner.set.insert(item.clone());
-                inner.order.push(item);
+                Arc::make_mut(arc).insert(item);
             }
         }
         true
@@ -446,56 +450,49 @@ impl<T> Selection<T> {
                 if pos == *start {
                     *start += 1;
                     if *start == *end {
-                        self.repr = Repr::Single(Arc::new(backing.items[*start].clone()));
+                        self.repr = Repr::Single(Arc::new(backing.items()[*start].clone()));
                     }
                     return true;
                 }
                 if pos == *end {
                     *end -= 1;
                     if *start == *end {
-                        self.repr = Repr::Single(Arc::new(backing.items[*start].clone()));
+                        self.repr = Repr::Single(Arc::new(backing.items()[*start].clone()));
                     }
                     return true;
                 }
                 // Splitting an interior item out of a single-span range falls back to `Set`;
                 // see `Repr::Range` doc comment on evolving to multi-segment runs if needed.
-                let capacity = *end - *start;
-                let mut order = Vec::with_capacity(capacity);
-                let mut set = HashSet::with_capacity(capacity);
-                for item in backing.items[*start..pos]
-                    .iter()
-                    .chain(&backing.items[(pos + 1)..=*end])
-                {
-                    order.push(item.clone());
-                    set.insert(item.clone());
-                }
-                self.repr = Repr::Set(Arc::new(Inner { order, set }));
+                let items = backing.items();
+                let mut set = IndexSet::with_capacity(*end - *start);
+                set.extend(
+                    items[*start..pos]
+                        .iter()
+                        .chain(items[(pos + 1)..=*end].iter())
+                        .cloned(),
+                );
+                self.repr = Repr::Set(Arc::new(set));
                 true
             }
             Repr::Set(arc) => {
-                if !arc.set.contains(value) {
+                if !arc.contains(value) {
                     return false;
                 }
-                if arc.order.len() == 1 {
+                if arc.len() == 1 {
                     self.repr = Repr::Empty;
                     return true;
                 }
-                if arc.order.len() == 2 {
-                    let remaining = arc
-                        .order
-                        .iter()
-                        .find(|item| (*item).borrow() != value)
-                        .cloned();
+                if arc.len() == 2 {
+                    let remaining = arc.iter().find(|item| (*item).borrow() != value).cloned();
                     self.repr = match remaining {
                         Some(item) => Repr::Single(Arc::new(item)),
                         None => Repr::Empty,
                     };
                     return true;
                 }
-                let inner = Arc::make_mut(arc);
-                inner.set.remove(value);
-                inner.order.retain(|item| item.borrow() != value);
-                if inner.order.is_empty() {
+                let set = Arc::make_mut(arc);
+                set.shift_remove(value);
+                if set.is_empty() {
                     self.repr = Repr::Empty;
                 }
                 true
@@ -532,7 +529,7 @@ impl<T> Selection<T> {
                 start,
                 end,
             } => {
-                let slice = &backing.items[*start..=*end];
+                let slice = &backing.items()[*start..=*end];
                 let Some(first_removed) = slice.iter().position(|item| !keep(item)) else {
                     return;
                 };
@@ -551,21 +548,15 @@ impl<T> Selection<T> {
                         };
                         return;
                     };
-                    let mut order = Vec::with_capacity(slice.len() - 1);
-                    let mut set = HashSet::with_capacity(slice.len() - 1);
-                    for item in &slice[..first_removed] {
-                        order.push(item.clone());
-                        set.insert(item.clone());
-                    }
-                    order.push(after_hole.clone());
+                    let mut set = IndexSet::with_capacity(slice.len() - 1);
+                    set.extend(slice[..first_removed].iter().cloned());
                     set.insert(after_hole.clone());
                     for item in tail {
                         if keep(item) {
-                            order.push(item.clone());
                             set.insert(item.clone());
                         }
                     }
-                    self.repr = Repr::Set(Arc::new(Inner { order, set }));
+                    self.repr = Repr::Set(Arc::new(set));
                 } else {
                     let mut idx = 1usize;
                     while idx < slice.len() && !keep(&slice[idx]) {
@@ -607,68 +598,57 @@ impl<T> Selection<T> {
                         };
                         return;
                     };
-                    let mut order = Vec::with_capacity(slice.len() - rel_start);
-                    let mut set = HashSet::with_capacity(slice.len() - rel_start);
-                    for item in &slice[rel_start..=rel_end] {
-                        order.push(item.clone());
-                        set.insert(item.clone());
-                    }
-                    order.push(after_hole.clone());
+                    let mut set = IndexSet::with_capacity(slice.len() - rel_start);
+                    set.extend(slice[rel_start..=rel_end].iter().cloned());
                     set.insert(after_hole.clone());
                     for item in tail {
                         if keep(item) {
-                            order.push(item.clone());
                             set.insert(item.clone());
                         }
                     }
-                    self.repr = Repr::Set(Arc::new(Inner { order, set }));
+                    self.repr = Repr::Set(Arc::new(set));
                 }
             }
             Repr::Set(arc) => {
                 // Avoid cloning or mutating the shared allocation when every element stays selected.
-                let Some(first_removed) = arc.order.iter().position(|item| !keep(item)) else {
+                let Some(first_removed) = arc.iter().position(|item| !keep(item)) else {
                     return;
                 };
                 let Repr::Set(arc) = &mut self.repr else {
                     return;
                 };
-                if let Some(inner) = Arc::get_mut(arc) {
-                    let removed = inner.order.split_off(first_removed);
-                    let mut removed_iter = removed.into_iter();
-                    if let Some(first) = removed_iter.next() {
-                        inner.set.remove(&first);
-                    }
-                    for item in removed_iter {
-                        if keep(&item) {
-                            inner.order.push(item);
+                if let Some(set) = Arc::get_mut(arc) {
+                    let mut idx = 0usize;
+                    set.retain(|item| {
+                        let current = idx;
+                        idx += 1;
+                        if current < first_removed {
+                            true
+                        } else if current == first_removed {
+                            false
                         } else {
-                            inner.set.remove(&item);
+                            keep(item)
                         }
-                    }
-                    if inner.order.is_empty() {
+                    });
+                    if set.is_empty() {
                         self.repr = Repr::Empty;
-                    } else if inner.order.len() == 1
-                        && let Some(only) = inner.order.pop()
+                    } else if set.len() == 1
+                        && let Some(only) = set.pop()
                     {
                         self.repr = Repr::Single(Arc::new(only));
                     }
                 } else {
-                    let mut order = Vec::with_capacity(arc.order.len() - 1);
-                    let mut set = HashSet::with_capacity(arc.order.len() - 1);
-                    for item in &arc.order[..first_removed] {
-                        order.push(item.clone());
-                        set.insert(item.clone());
-                    }
-                    for item in &arc.order[(first_removed + 1)..] {
+                    let mut set = IndexSet::with_capacity(arc.len() - 1);
+                    set.extend(arc.as_slice()[..first_removed].iter().cloned());
+                    for item in &arc.as_slice()[(first_removed + 1)..] {
                         if keep(item) {
-                            order.push(item.clone());
                             set.insert(item.clone());
                         }
                     }
-                    self.repr = match order.len() {
+                    self.repr = match set.len() {
                         0 => Repr::Empty,
-                        1 => Repr::Single(Arc::new(order.pop().expect("single retained item"))),
-                        _ => Repr::Set(Arc::new(Inner { order, set })),
+                        1 => Repr::Single(Arc::new(set.pop().expect("single retained item"))),
+                        _ => Repr::Set(Arc::new(set)),
                     };
                 }
             }
@@ -692,7 +672,7 @@ impl<T> Default for Selection<T> {
 
 impl<T: fmt::Debug> fmt::Debug for Selection<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.as_slice()).finish()
+        f.debug_list().entries(self.iter()).finish()
     }
 }
 
@@ -717,9 +697,7 @@ impl<T: PartialEq> PartialEq for Selection<T> {
         {
             return left_start == right_start && left_end == right_end;
         }
-        let left = self.as_slice();
-        let right = other.as_slice();
-        left.len() == right.len() && left == right
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
@@ -727,43 +705,37 @@ impl<T: Eq> Eq for Selection<T> {}
 
 impl<T: PartialEq> PartialEq<Vec<T>> for Selection<T> {
     fn eq(&self, other: &Vec<T>) -> bool {
-        self.as_slice() == other.as_slice()
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
 impl<T: PartialEq> PartialEq<Selection<T>> for Vec<T> {
     fn eq(&self, other: &Selection<T>) -> bool {
-        self.as_slice() == other.as_slice()
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
 impl<T: PartialEq> PartialEq<[T]> for Selection<T> {
     fn eq(&self, other: &[T]) -> bool {
-        self.as_slice() == other
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
 impl<T: PartialEq> PartialEq<&[T]> for Selection<T> {
     fn eq(&self, other: &&[T]) -> bool {
-        self.as_slice() == *other
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
 impl<T: PartialEq, const N: usize> PartialEq<[T; N]> for Selection<T> {
     fn eq(&self, other: &[T; N]) -> bool {
-        self.as_slice() == other.as_slice()
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
 impl<T: PartialEq, const N: usize> PartialEq<&[T; N]> for Selection<T> {
     fn eq(&self, other: &&[T; N]) -> bool {
-        self.as_slice() == other.as_slice()
-    }
-}
-
-impl<T> AsRef<[T]> for Selection<T> {
-    fn as_ref(&self) -> &[T] {
-        self.as_slice()
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
@@ -771,13 +743,13 @@ impl<T> Index<usize> for Selection<T> {
     type Output = T;
 
     fn index(&self, index: usize) -> &Self::Output {
-        &self.as_slice()[index]
+        self.get(index).expect("selection index out of bounds")
     }
 }
 
 impl<'a, T> IntoIterator for &'a Selection<T> {
     type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
+    type IntoIter = Iter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -788,8 +760,6 @@ impl<T: Clone> IntoIterator for Selection<T> {
     type Item = T;
     type IntoIter = std::vec::IntoIter<T>;
 
-    // `Self::IntoIter` is fixed to `std::vec::IntoIter<T>`, so `Repr::Range` must materialize a `Vec`.
-    #[allow(clippy::unnecessary_to_owned)]
     fn into_iter(self) -> Self::IntoIter {
         match self.repr {
             Repr::Empty => Vec::new().into_iter(),
@@ -800,11 +770,15 @@ impl<T: Clone> IntoIterator for Selection<T> {
                 backing,
                 start,
                 end,
-            } => backing.items[start..=end].to_vec().into_iter(),
-            Repr::Set(arc) => Arc::try_unwrap(arc)
-                .map(|inner| inner.order)
-                .unwrap_or_else(|arc| arc.order.clone())
+            } => backing.items()[start..=end]
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
                 .into_iter(),
+            Repr::Set(arc) => match Arc::try_unwrap(arc) {
+                Ok(set) => set.into_iter().collect::<Vec<_>>().into_iter(),
+                Err(arc) => arc.iter().cloned().collect::<Vec<_>>().into_iter(),
+            },
         }
     }
 }

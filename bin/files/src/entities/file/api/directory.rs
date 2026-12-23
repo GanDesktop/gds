@@ -1049,7 +1049,35 @@ pub(super) fn probe_desktop_entry(
         .map(|parsed| DesktopEntryInfo::from_parsed(&parsed))
 }
 
+pub(crate) fn str_contains_lowercased(raw: &str, lowercase_filter: &str) -> bool {
+    if lowercase_filter.is_empty() {
+        return true;
+    }
+    if raw.is_ascii() && lowercase_filter.is_ascii() {
+        raw.as_bytes()
+            .windows(lowercase_filter.len())
+            .any(|window| window.eq_ignore_ascii_case(lowercase_filter.as_bytes()))
+    } else {
+        raw.to_lowercase().contains(lowercase_filter)
+    }
+}
+
+pub(crate) fn str_starts_with_lowercased(raw: &str, lowercase_prefix: &str) -> bool {
+    if raw.is_ascii() {
+        lowercase_prefix.is_ascii()
+            && raw
+                .as_bytes()
+                .get(..lowercase_prefix.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(lowercase_prefix.as_bytes()))
+    } else {
+        raw.to_lowercase().starts_with(lowercase_prefix)
+    }
+}
+
 fn text_contains_lowercased(raw: &str, lowercased: Option<&str>, lowercase_filter: &str) -> bool {
+    if lowercase_filter.is_empty() {
+        return true;
+    }
     if raw.is_ascii() && lowercase_filter.is_ascii() {
         raw.as_bytes()
             .windows(lowercase_filter.len())

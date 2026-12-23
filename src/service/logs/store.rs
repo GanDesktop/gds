@@ -288,10 +288,7 @@ fn sensitive_field(name: &str) -> bool {
 
 fn bounded(mut text: String, max_bytes: usize) -> String {
     if text.len() > max_bytes {
-        let mut end = max_bytes - TRUNCATED.len();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(max_bytes - TRUNCATED.len());
         text.truncate(end);
         text.push_str(TRUNCATED);
     }

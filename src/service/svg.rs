@@ -162,7 +162,7 @@ pub(crate) fn render_tree_bounded(
 /// Parses and renders an SVG document scaled so its longest edge matches `target_px`.
 #[cfg(feature = "ui")]
 pub(crate) fn render_svg_to_edge(bytes: &[u8], target_px: u32) -> Option<RgbaImage> {
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let tree = parse_tree(bytes, None).ok()?;
     let size = tree.size();
     let max_edge = size.width().max(size.height());
     if !max_edge.is_finite() || max_edge <= 0.0 {

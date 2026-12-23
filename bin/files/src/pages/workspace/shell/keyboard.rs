@@ -1143,7 +1143,6 @@ fn current_row_index(tab: &Tab) -> Option<usize> {
             tab.navigation
                 .view()
                 .selection
-                .as_slice()
                 .first()
                 .and_then(|key| tab.backing.position(key))
         })

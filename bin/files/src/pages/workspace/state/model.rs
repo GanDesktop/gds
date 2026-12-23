@@ -174,17 +174,26 @@ impl Row {
         }
         match self {
             Self::File(entry) => entry.matches_prefix(lowercase_prefix),
-            Self::Place(location) => str_starts_with_lowercase(&location.label(), lowercase_prefix),
-            Self::Trash(entry) => {
-                str_starts_with_lowercase(&entry.name.to_string_lossy(), lowercase_prefix)
+            Self::Place(location) => {
+                directory::str_starts_with_lowercased(&location.label(), lowercase_prefix)
             }
+            Self::Trash(entry) => directory::str_starts_with_lowercased(
+                &entry.name.to_string_lossy(),
+                lowercase_prefix,
+            ),
             Self::Tag(tag) => {
                 let leaf = tag.rsplit('/').next().unwrap_or(tag);
-                str_starts_with_lowercase(leaf, lowercase_prefix)
+                directory::str_starts_with_lowercased(leaf, lowercase_prefix)
             }
-            Self::Remote(entry) => str_starts_with_lowercase(&entry.name, lowercase_prefix),
-            Self::Archive(row) => str_starts_with_lowercase(&row.meta.name, lowercase_prefix),
-            Self::Volume(volume) => str_starts_with_lowercase(&volume.name, lowercase_prefix),
+            Self::Remote(entry) => {
+                directory::str_starts_with_lowercased(&entry.name, lowercase_prefix)
+            }
+            Self::Archive(row) => {
+                directory::str_starts_with_lowercased(&row.meta.name, lowercase_prefix)
+            }
+            Self::Volume(volume) => {
+                directory::str_starts_with_lowercased(&volume.name, lowercase_prefix)
+            }
         }
     }
 
@@ -221,18 +230,6 @@ impl Row {
             },
             Self::Volume(_) => IconName::HardDrive,
         }
-    }
-}
-
-fn str_starts_with_lowercase(haystack: &str, lowercase_prefix: &str) -> bool {
-    if haystack.is_ascii() {
-        lowercase_prefix.is_ascii()
-            && haystack
-                .as_bytes()
-                .get(..lowercase_prefix.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(lowercase_prefix.as_bytes()))
-    } else {
-        haystack.to_lowercase().starts_with(lowercase_prefix)
     }
 }
 
@@ -531,7 +528,7 @@ impl Tab {
 
     pub fn key_at(&self, index: usize) -> Option<RowKey> {
         if self.backing.len() == self.rows.len() {
-            self.backing.items().get(index).cloned()
+            self.backing.items().get_index(index).cloned()
         } else {
             self.rows.get(index).map(Row::key)
         }
@@ -553,7 +550,7 @@ impl Tab {
                 }
                 return;
             }
-            if let [only] = selection.as_slice() {
+            if let Some(only) = selection.single() {
                 if let Some(row) = self
                     .backing
                     .position(only)

@@ -18,7 +18,7 @@ use zgui::view::current_host;
 
 pub use host::{KeytipHost, KeytipHostProps};
 #[cfg(test)]
-use layout::{LabelSlot, place_labels, rects_intersect};
+use layout::{LabelSlot, place_labels};
 pub use registry::{
     DialogScopeId, HintPlacement, KeytipRegistry, StagedHint, anchor, anchor_when,
     has_active_modal_scope, stage_shortcut, stage_shortcut_dynamic,

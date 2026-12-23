@@ -9,7 +9,7 @@ pub mod forms;
 pub mod interaction;
 pub mod layout;
 pub mod primitives;
-pub(crate) mod support;
+pub mod support;
 pub mod views;
 
 pub use controls::{

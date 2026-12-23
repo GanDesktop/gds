@@ -4,14 +4,14 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, RwLock},
-    time::Duration,
 };
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::service::{
-    desktop::{mime::MimeDatabase, watch::Sources},
+    context_actions::registry::run_watched_catalog_loop,
+    desktop::mime::MimeDatabase,
     task_manager::{Owner as TaskOwner, Scope},
 };
 
@@ -20,8 +20,6 @@ use super::{
     model::{PluginContext, PluginDiagnostic, PluginRuntimeConfig, ResolvedPluginMenu},
     runtime::{LoadedPlugin, load_plugin},
 };
-
-const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Immutable snapshot of all validated JS plugins and current diagnostics.
 #[derive(Clone, Debug, Default)]
@@ -277,69 +275,42 @@ async fn run_plugin_registry_loop(
     search_dirs: PluginSearchDirs,
     config: PluginRuntimeConfig,
 ) {
-    let (raw_tx, mut raw_rx) = mpsc::channel::<()>(8);
-    let mut sources = Sources::new(raw_tx);
-    let mut revision = 0u64;
-
     let initial_targets = search_dirs.watch_targets(&[]);
-    if let Err(error) = sources.set_directories(initial_targets) {
-        tracing::warn!(%error, "JS plugins watcher unavailable");
-    }
-
-    let cancel = scope.token();
-    loop {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let catalog = load_plugins_from_dirs(&search_dirs, config, &scope).await;
-        if cancel.is_cancelled() {
-            break;
-        }
-
-        for diag in &catalog.diagnostics {
-            tracing::warn!(
-                path = %diag.path.display(),
-                detail = %diag.message,
-                "JS plugin diagnostic"
-            );
-        }
-
-        let watch_targets = search_dirs.watch_targets(&catalog.watch_dirs);
-        if let Err(error) = sources.set_directories(watch_targets) {
-            tracing::warn!(%error, "cannot update JS plugins watches");
-        }
-
-        let Some(inner) = weak.upgrade() else {
-            break;
-        };
-        revision = revision.saturating_add(1);
-        let mut catalog = catalog;
-        catalog.revision = revision;
-        let diagnostics = catalog.diagnostics.clone();
-        *inner
-            .catalog
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(catalog);
-        inner.updates.send_replace(PluginCatalogUpdate {
-            revision,
-            diagnostics,
-        });
-        drop(inner);
-
-        let notified = tokio::select! {
-            () = cancel.cancelled() => None,
-            item = raw_rx.recv() => item,
-        };
-        if notified.is_none() {
-            break;
-        }
-        tokio::select! {
-            () = cancel.cancelled() => break,
-            () = tokio::time::sleep(WATCH_DEBOUNCE) => {}
-        }
-        while raw_rx.try_recv().is_ok() {}
-        if let Err(error) = sources.refresh() {
-            tracing::warn!(%error, "cannot refresh JS plugins watches");
-        }
-    }
+    let load_dirs = search_dirs.clone();
+    run_watched_catalog_loop(
+        "JS plugins",
+        scope,
+        initial_targets,
+        move |scope| {
+            let dirs = load_dirs.clone();
+            async move { Some(load_plugins_from_dirs(&dirs, config, &scope).await) }
+        },
+        move |catalog| {
+            for diag in &catalog.diagnostics {
+                tracing::warn!(
+                    path = %diag.path.display(),
+                    detail = %diag.message,
+                    "JS plugin diagnostic"
+                );
+            }
+            search_dirs.watch_targets(&catalog.watch_dirs)
+        },
+        move |revision, mut catalog| {
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            catalog.revision = revision;
+            let diagnostics = catalog.diagnostics.clone();
+            *inner
+                .catalog
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(catalog);
+            inner.updates.send_replace(PluginCatalogUpdate {
+                revision,
+                diagnostics,
+            });
+            true
+        },
+    )
+    .await;
 }

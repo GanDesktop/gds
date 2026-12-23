@@ -1,7 +1,7 @@
 //! Interactive multi-pass remote copy/move orchestration with conflict dialogs, CAS cut cleanup,
 //! connection locks, sleep inhibition, and dual-side local/remote tab refresh.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use gds::i18n as gds_i18n;
 use gds::service::remote::{self, Address};
@@ -20,6 +20,9 @@ use super::{
     lifecycle::Lifecycle,
     paste::PasteOps,
     remote::{RemoteOps, classify_uri_payload, format_transfer_progress, remote_connection_keys},
+    transfer_ui::{
+        TransferOutcome, TransferScope, prompt_transfer_conflict, report_transfer_outcome,
+    },
 };
 use crate::{
     features::file_operations::{
@@ -309,21 +312,15 @@ impl RemoteOps<'_> {
     ) {
         let mode = job.mode();
         let conflict_for_resolve = conflict.clone();
-        let resolve_weak = self.0.downgrade();
-        let cancel_weak = self.0.downgrade();
-        let shared = Rc::new(RefCell::new(Some((job, active))));
-        let resolve_slot = Rc::clone(&shared);
-        let cancel_slot = Rc::clone(&shared);
-
-        let conflict_id = self.0.conflict_prompt(
+        prompt_transfer_conflict(
+            self.0,
             mode,
             conflict,
-            move |resolution| {
-                let Some((mut next_job, active)) = resolve_slot.borrow_mut().take() else {
-                    return;
-                };
+            (job, active),
+            |(_, active)| active.lease.key().to_owned(),
+            move |ctx, (mut next_job, active), resolution| {
                 active.lease.set_on_cancel(None);
-                let Some(ctx) = resolve_weak.upgrade() else {
+                let Some(ctx) = ctx else {
                     drop(active);
                     return;
                 };
@@ -335,14 +332,11 @@ impl RemoteOps<'_> {
                 next_job.resolve_conflict(&conflict_for_resolve, resolution);
                 RemoteOps(&ctx).advance_remote_transfer(next_job, active);
             },
-            move || {
-                let Some((cancelled_job, active)) = cancel_slot.borrow_mut().take() else {
-                    return;
-                };
+            move |ctx, (cancelled_job, active)| {
                 active.lease.set_on_cancel(None);
                 let had_outcomes = cancelled_job.has_recorded_outcomes();
                 let report = cancelled_job.abort_remaining();
-                let Some(ctx) = cancel_weak.upgrade() else {
+                let Some(ctx) = ctx else {
                     drop(active);
                     return;
                 };
@@ -355,22 +349,6 @@ impl RemoteOps<'_> {
                 }
             },
         );
-
-        let task_key = shared
-            .borrow()
-            .as_ref()
-            .map(|(_, active)| active.lease.key().to_owned());
-        if let Some(task_key) = task_key {
-            let cancel_weak = self.0.downgrade();
-            self.0.set_background_task_on_cancel(
-                &task_key,
-                Some(Rc::new(move || {
-                    if let Some(ctx) = cancel_weak.upgrade() {
-                        let _ = ctx.cancel_conflict_prompt(conflict_id);
-                    }
-                })),
-            );
-        }
     }
 
     fn finish_remote_transfer(&self, report: RemoteTransferReport, active: ActiveRemoteTransfer) {
@@ -463,70 +441,23 @@ impl RemoteOps<'_> {
         merged_dirs: usize,
         failures: Vec<(String, String)>,
     ) {
-        if cancelled {
-            let message = if completed_count == 0 && failures.is_empty() {
-                i18n::text_untracked("paste-cancelled")
-            } else {
-                i18n::text_untracked("remote-cancelled")
-            };
-            self.0.report_notice(message);
-            return;
-        }
-        if !failures.is_empty() {
-            let headline = gds::t_untracked!(
-                "transfer-partial",
-                succeeded = completed_count as i64,
-                failed = failures.len() as i64
-            );
-            let details: Vec<String> = failures
-                .into_iter()
-                .map(|(item, err)| format!("{item}: {err}"))
-                .collect();
-            self.0
-                .report_notice(format!("{headline}\n{}", details.join("\n")));
-            self.0.notify_if_unfocused(
-                "remote-transfer",
-                i18n::text_untracked("transfer-notify-failed-title"),
-                headline,
-                true,
-            );
-            return;
-        }
-        if completed_count == 0 && skipped == 0 && merged_dirs == 0 {
-            return;
-        }
-        let message = if completed_count > 0 && skipped > 0 {
-            if mode == transfer::Mode::Move {
-                gds::t_untracked!(
-                    "move-done-skipped",
-                    succeeded = completed_count as i64,
-                    skipped = skipped as i64
-                )
-            } else {
-                gds::t_untracked!(
-                    "copy-done-skipped",
-                    succeeded = completed_count as i64,
-                    skipped = skipped as i64
-                )
-            }
-        } else if completed_count > 0 {
-            let key = if mode == transfer::Mode::Move {
-                "move-done"
-            } else {
-                "copy-done"
-            };
-            gds_i18n::count_untracked(key, completed_count)
-        } else if merged_dirs > 0 {
-            gds_i18n::count_untracked("paste-merged", merged_dirs)
-        } else {
-            gds_i18n::count_untracked("paste-skipped", skipped)
-        };
-        self.0.report_success(message.clone());
-        self.0.notify_if_unfocused(
-            "remote-transfer",
-            i18n::text_untracked("transfer-notify-title"),
-            message,
-            false,
+        let failed_count = failures.len();
+        let failure_details = failures
+            .into_iter()
+            .map(|(item, err)| format!("{item}: {err}"))
+            .collect();
+        report_transfer_outcome(
+            self.0,
+            TransferOutcome {
+                scope: TransferScope::Remote,
+                mode,
+                cancelled,
+                succeeded: completed_count,
+                skipped,
+                merged_dirs,
+                failed_count,
+                failure_details,
+            },
         );
     }
 }

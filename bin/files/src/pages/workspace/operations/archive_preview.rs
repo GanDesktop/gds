@@ -53,22 +53,6 @@ pub(in crate::pages::workspace) fn decide_archive_open(
     }
 }
 
-const fn canonical_archive_mime(format: ArchiveFormat) -> &'static str {
-    match format {
-        ArchiveFormat::Zip => "application/zip",
-        ArchiveFormat::Tar => "application/x-tar",
-        ArchiveFormat::TarGz => "application/x-compressed-tar",
-        ArchiveFormat::TarBz2 => "application/x-bzip-compressed-tar",
-        ArchiveFormat::TarXz => "application/x-xz-compressed-tar",
-        ArchiveFormat::TarZst => "application/x-zstd-compressed-tar",
-        ArchiveFormat::SevenZ => "application/x-7z-compressed",
-        ArchiveFormat::SingleGz => "application/gzip",
-        ArchiveFormat::SingleBz2 => "application/x-bzip2",
-        ArchiveFormat::SingleXz => "application/x-xz",
-        ArchiveFormat::SingleZst => "application/zstd",
-    }
-}
-
 pub(in crate::pages::workspace) fn is_candidate_archive_name(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(archive::detect_format_from_name)
@@ -113,7 +97,7 @@ impl ArchivePreviewOps<'_> {
                             .and_then(|name| mime_gen.detect_from_name(name))
                             .and_then(|ct| ct.mime.as_ref().map(|mime| mime.to_string()))
                     })
-                    .unwrap_or_else(|| canonical_archive_mime(format).to_owned());
+                    .unwrap_or_else(|| format.canonical_mime().to_owned());
                 let db = mime_gen.dataset();
                 let default_app = mime_apps::default_app_for_mime(&mime, Some(&db));
                 Ok(decide_archive_open(

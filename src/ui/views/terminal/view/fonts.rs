@@ -31,11 +31,7 @@ impl TerminalFonts {
         scale: f32,
         shaper: &Shaper,
     ) -> Self {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let scale = crate::ui::support::sanitize_scale(scale);
         let font_size_css_px = font_size_css_px.clamp(8.0, 48.0);
         let line_height_multiplier = line_height_multiplier.clamp(1.0, 2.0);
         let device_font_size = (font_size_css_px * scale).max(1.0);

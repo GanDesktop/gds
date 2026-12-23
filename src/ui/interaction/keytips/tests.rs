@@ -4,8 +4,7 @@ use zgui::vocab::{Key, Modifiers, NamedKey};
 
 use super::{
     EDGE_INSET, EDGE_MARGIN, HintPlacement, KeytipHost, KeytipRegistry, LabelSlot,
-    ModalRegistration, held_after_key_down, held_after_key_up, place_labels, rects_intersect,
-    scope_allows,
+    ModalRegistration, held_after_key_down, held_after_key_up, place_labels, scope_allows,
 };
 use crate::ui::shortcut::{HeldModifier, Shortcut};
 
@@ -59,7 +58,7 @@ fn assert_clear_and_inside(rects: &[Rect<CssPx, Css>], content: Rect<CssPx, Css>
         );
         for other in &rects[idx + 1..] {
             assert!(
-                !rects_intersect(*rect, *other),
+                !rect.intersects(*other),
                 "label {idx} at {rect:?} overlaps {other:?}"
             );
         }
@@ -188,8 +187,8 @@ fn corner_trailing_trailing_before_and_bottom_leading_placements_avoid_collision
         content,
     );
     assert_clear_and_inside(&row_rects, content);
-    assert!(!rects_intersect(row_rects[1], close));
-    assert!(!rects_intersect(row_rects[2], close));
+    assert!(!row_rects[1].intersects(close));
+    assert!(!row_rects[2].intersects(close));
 
     // 3. BottomLeadingCorner on collapsed row.
     let compact = Rect::new(
@@ -206,7 +205,7 @@ fn corner_trailing_trailing_before_and_bottom_leading_placements_avoid_collision
         content,
     );
     assert_clear_and_inside(&bottom_rects, content);
-    assert!(rects_intersect(bottom_rects[0], compact));
+    assert!(bottom_rects[0].intersects(compact));
 
     // 4. Dense overlapping targets never overlap or leave content.
     let dense: Vec<LabelSlot> = (0..18)
@@ -218,7 +217,7 @@ fn corner_trailing_trailing_before_and_bottom_leading_placements_avoid_collision
 
 #[test]
 fn rects_intersect_requires_positive_area_overlap() {
-    let outer = Rect::new(
+    let outer: Rect<CssPx, Css> = Rect::new(
         Point::new(CssPx(0.0), CssPx(0.0)),
         Size::new(CssPx(10.0), CssPx(10.0)),
     );
@@ -234,10 +233,10 @@ fn rects_intersect_requires_positive_area_overlap() {
         Point::new(CssPx(8.0), CssPx(8.0)),
         Size::new(CssPx(4.0), CssPx(4.0)),
     );
-    assert!(!rects_intersect(zero_width_inside, outer));
-    assert!(!rects_intersect(outer, zero_width_inside));
-    assert!(!rects_intersect(outer, touching_edge));
-    assert!(rects_intersect(outer, overlapping));
+    assert!(!zero_width_inside.intersects(outer));
+    assert!(!outer.intersects(zero_width_inside));
+    assert!(!outer.intersects(touching_edge));
+    assert!(outer.intersects(overlapping));
 }
 
 #[test]

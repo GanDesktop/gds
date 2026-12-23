@@ -1,6 +1,8 @@
 //! Process-wide live-reloading registry for drop-in `scripts/`.
 
 use std::{
+    future::Future,
+    path::PathBuf,
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -94,57 +96,46 @@ impl ScriptsRegistry {
     }
 }
 
-async fn run_registry_loop(
-    weak: std::sync::Weak<RegistryInner>,
+/// Shared filesystem-watch + debounce + reload loop used by live-reloading catalog registries.
+pub(crate) async fn run_watched_catalog_loop<Catalog, LoadFut>(
+    label: &'static str,
     scope: Scope,
-    script_dirs: ScriptDirs,
-) {
+    initial_targets: Vec<PathBuf>,
+    mut load: impl FnMut(Scope) -> LoadFut,
+    mut watch_targets: impl FnMut(&Catalog) -> Vec<PathBuf>,
+    mut publish: impl FnMut(u64, Catalog) -> bool,
+) where
+    LoadFut: Future<Output = Option<Catalog>>,
+{
     let (raw_tx, mut raw_rx) = mpsc::channel::<()>(8);
     let mut sources = Sources::new(raw_tx);
     let mut revision = 0u64;
 
-    let initial_targets = script_dirs.watch_targets(&[]);
     if let Err(error) = sources.set_directories(initial_targets) {
-        tracing::warn!(%error, "drop-in scripts watcher unavailable");
+        tracing::warn!(%error, "{label} watcher unavailable");
     }
 
     let cancel = scope.token();
     loop {
-        let dirs_clone = script_dirs.clone();
-        let load_task = scope.spawn_blocking_named("Load drop-in scripts", move || {
-            load_scripts_from_dirs(&dirs_clone)
-        });
-        let Ok(catalog) = load_task.await else {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Some(catalog) = load(scope.clone()).await else {
             break;
         };
-
-        for diag in &catalog.diagnostics {
-            tracing::warn!(
-                path = %diag.path.display(),
-                detail = %diag.message,
-                "drop-in script diagnostic"
-            );
-        }
-
-        let watch_targets = script_dirs.watch_targets(&catalog.watch_dirs);
-        if let Err(error) = sources.set_directories(watch_targets) {
-            tracing::warn!(%error, "cannot update drop-in scripts watches");
-        }
-
-        let Some(inner) = weak.upgrade() else {
+        if cancel.is_cancelled() {
             break;
-        };
+        }
+
+        let targets = watch_targets(&catalog);
+        if let Err(error) = sources.set_directories(targets) {
+            tracing::warn!(%error, "cannot update {label} watches");
+        }
+
         revision = revision.saturating_add(1);
-        let diagnostics = catalog.diagnostics.clone();
-        *inner
-            .catalog
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(catalog);
-        inner.updates.send_replace(ScriptsUpdate {
-            revision,
-            diagnostics,
-        });
-        drop(inner);
+        if !publish(revision, catalog) {
+            break;
+        }
 
         let notified = tokio::select! {
             () = cancel.cancelled() => None,
@@ -159,7 +150,58 @@ async fn run_registry_loop(
         }
         while raw_rx.try_recv().is_ok() {}
         if let Err(error) = sources.refresh() {
-            tracing::warn!(%error, "cannot refresh drop-in scripts watches");
+            tracing::warn!(%error, "cannot refresh {label} watches");
         }
     }
+}
+
+async fn run_registry_loop(
+    weak: std::sync::Weak<RegistryInner>,
+    scope: Scope,
+    script_dirs: ScriptDirs,
+) {
+    let initial_targets = script_dirs.watch_targets(&[]);
+    let load_dirs = script_dirs.clone();
+    run_watched_catalog_loop(
+        "drop-in scripts",
+        scope,
+        initial_targets,
+        move |scope| {
+            let dirs = load_dirs.clone();
+            async move {
+                scope
+                    .spawn_blocking_named("Load drop-in scripts", move || {
+                        load_scripts_from_dirs(&dirs)
+                    })
+                    .await
+                    .ok()
+            }
+        },
+        move |catalog| {
+            for diag in &catalog.diagnostics {
+                tracing::warn!(
+                    path = %diag.path.display(),
+                    detail = %diag.message,
+                    "drop-in script diagnostic"
+                );
+            }
+            script_dirs.watch_targets(&catalog.watch_dirs)
+        },
+        move |revision, catalog| {
+            let Some(inner) = weak.upgrade() else {
+                return false;
+            };
+            let diagnostics = catalog.diagnostics.clone();
+            *inner
+                .catalog
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(catalog);
+            inner.updates.send_replace(ScriptsUpdate {
+                revision,
+                diagnostics,
+            });
+            true
+        },
+    )
+    .await;
 }

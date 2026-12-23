@@ -34,20 +34,29 @@ impl ScriptDirs {
     /// their existing ancestors by [`crate::service::desktop::watch::Sources::set_directories`]).
     #[must_use]
     pub fn watch_targets(&self, extra_subdirs: &[PathBuf]) -> Vec<PathBuf> {
-        let mut targets = Vec::new();
-        let mut seen = HashSet::new();
-        for (dir, _) in &self.script_dirs {
-            if seen.insert(dir.clone()) {
-                targets.push(dir.clone());
-            }
-        }
-        for sub in extra_subdirs {
-            if seen.insert(sub.clone()) {
-                targets.push(sub.clone());
-            }
-        }
-        targets
+        merge_watch_targets(&self.script_dirs, extra_subdirs)
     }
+}
+
+/// Deduplicate ordered `(dir, user_owned)` search roots and extra watched subdirectories while
+/// preserving precedence order.
+pub(crate) fn merge_watch_targets(
+    base_dirs: &[(PathBuf, bool)],
+    extra_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    for (dir, _) in base_dirs {
+        if seen.insert(dir.clone()) {
+            targets.push(dir.clone());
+        }
+    }
+    for sub in extra_dirs {
+        if seen.insert(sub.clone()) {
+            targets.push(sub.clone());
+        }
+    }
+    targets
 }
 
 /// Resolve standard GDS Files drop-in script directories:
@@ -258,7 +267,7 @@ fn walk_script_dir(
     }
 }
 
-fn is_world_writable(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_world_writable(metadata: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

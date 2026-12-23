@@ -443,13 +443,9 @@ pub(super) fn render_footer_actions(
 }
 
 pub(super) fn initial_selection_end(display: &str, kind: EntryKind) -> usize {
-    if kind != EntryKind::Directory
-        && let Some(parts) = names::split_name(OsStr::new(display))
-        && let Some(stem) = parts.stem.to_str()
-        && display.starts_with(stem)
-        && display.as_bytes().get(stem.len()) == Some(&b'.')
-    {
-        return stem.len();
+    if kind != EntryKind::Directory {
+        names::stem_selection_end(display)
+    } else {
+        display.len()
     }
-    display.len()
 }

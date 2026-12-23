@@ -4,7 +4,6 @@ use std::{
     cell::RefCell,
     ffi::OsString,
     fs,
-    io::Read,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -926,10 +925,13 @@ fn install_readonly_fs_methods<'js>(
 }
 
 fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
-    let file = fs::File::open(path).ok()?;
-    let mut out = Vec::new();
-    file.take(max_bytes as u64).read_to_end(&mut out).ok()?;
-    Some(out)
+    crate::persistence::regular_file::read_prefix(
+        path,
+        max_bytes as u64,
+        crate::persistence::regular_file::SymlinkPolicy::Follow,
+    )
+    .ok()
+    .map(|read| read.contents)
 }
 
 fn write_checked_bytes(path: &Path, bytes: &[u8], overwrite: bool) -> Result<(), String> {

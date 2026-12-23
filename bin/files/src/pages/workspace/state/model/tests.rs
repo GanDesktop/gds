@@ -270,7 +270,7 @@ fn fifty_thousand_row_tab_selected_lookup_and_history_compaction() {
     let previous = tab.navigation.history_view(0).expect("previous visit");
     assert!(!previous.selection.is_range());
     assert_eq!(
-        previous.selection.as_slice(),
+        previous.selection,
         &[
             RowKey::Local(dir_a.join("entry-00100.txt")),
             RowKey::Local(dir_a.join("entry-00101.txt")),

@@ -1,4 +1,4 @@
-//! Shared internal UI helpers for CSS bounds scaling, window-root listeners, and guarded i18n.
+//! Shared UI helpers for CSS bounds scaling, window-root listeners, and guarded i18n.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,10 +10,9 @@ use zgui::view::ListenerGuard;
 
 use crate::app::Gds;
 
-/// Returns `node`'s finite positive device-to-CSS scale factor, falling back to `1.0`.
+/// Normalizes a device-to-CSS scale factor, falling back to `1.0` when non-finite or non-positive.
 #[must_use]
-pub(crate) fn node_scale(node: &NodeRef) -> f32 {
-    let scale = node.scale();
+pub fn sanitize_scale(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -21,14 +20,16 @@ pub(crate) fn node_scale(node: &NodeRef) -> f32 {
     }
 }
 
+/// Returns `node`'s finite positive device-to-CSS scale factor, falling back to `1.0`.
+#[must_use]
+pub fn node_scale(node: &NodeRef) -> f32 {
+    sanitize_scale(node.scale())
+}
+
 /// Converts a device-pixel rectangle into CSS pixels using `scale` (falling back to `1.0`).
 #[must_use]
-pub(crate) fn device_rect_to_css(bounds: Rect<DevicePx, Device>, scale: f32) -> Rect<CssPx, Css> {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+pub fn device_rect_to_css(bounds: Rect<DevicePx, Device>, scale: f32) -> Rect<CssPx, Css> {
+    let scale = sanitize_scale(scale);
     Rect::new(
         Point::new(
             CssPx(bounds.origin.x.0 / scale),
@@ -43,7 +44,7 @@ pub(crate) fn device_rect_to_css(bounds: Rect<DevicePx, Device>, scale: f32) -> 
 
 /// Returns `node`'s window-space border box converted from device pixels into CSS pixels.
 #[must_use]
-pub(crate) fn node_css_bounds(node: &NodeRef) -> Option<Rect<CssPx, Css>> {
+pub fn node_css_bounds(node: &NodeRef) -> Option<Rect<CssPx, Css>> {
     let bounds = node.window_bounds()?;
     Some(device_rect_to_css(bounds, node_scale(node)))
 }
@@ -90,7 +91,7 @@ fn attach_listeners_resolved(
 ///
 /// Returns an `ensure` callback for callers that may need to attach synchronously before the
 /// initial `RenderEffect` pass runs (for example, on an immediate pointer press).
-pub(crate) fn attach_window_root_listeners(
+pub fn attach_window_root_listeners(
     node: NodeRef,
     attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
 ) -> Rc<dyn Fn()> {
@@ -99,7 +100,7 @@ pub(crate) fn attach_window_root_listeners(
 
 /// Attaches listeners directly to `node` once `node` mounts, cleaning them up when the current
 /// reactive owner unmounts.
-pub(crate) fn attach_node_listeners(
+pub fn attach_node_listeners(
     node: NodeRef,
     attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,
 ) {
@@ -108,7 +109,7 @@ pub(crate) fn attach_node_listeners(
 
 /// Attaches listeners to `node`'s enclosing window root once into a window-scoped `guards` store,
 /// dropping only the mount observer when the current reactive owner unmounts.
-pub(crate) fn attach_window_root_listeners_into(
+pub fn attach_window_root_listeners_into(
     node: NodeRef,
     guards: StoredValue<Vec<ListenerGuard>, LocalStorage>,
     attach: impl Fn(NodeRef) -> Vec<ListenerGuard> + 'static,

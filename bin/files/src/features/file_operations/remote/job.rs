@@ -112,15 +112,13 @@ impl CachedDir {
     }
 
     fn suggest_free_name(&self, original: &str) -> String {
-        let occupied = self.occupied_os_names();
+        let mut occupied = self.occupied_os_names();
         let original_os = OsStr::new(original);
-        for index in 2..=10_000 {
-            let candidate = names::numbered(original_os, index);
-            if !occupied.contains(&candidate) {
-                return candidate.to_string_lossy().into_owned();
-            }
-        }
-        format!("{original} (copy)")
+        occupied.insert(original_os.to_os_string());
+        names::free_name_in_memory(original_os, &occupied).map_or_else(
+            |_| format!("{original} (copy)"),
+            |candidate| candidate.to_string_lossy().into_owned(),
+        )
     }
 }
 

@@ -7,11 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gds::ui::{IconName, drag::DRAG_THRESHOLD};
+use gds::ui::{IconName, drag::DRAG_THRESHOLD, support::attach_node_listeners};
 use zgui::prelude::*;
-use zgui::reactive::{RenderEffect, Signal, StoredValue, on_cleanup_local, prelude::GetValue};
+use zgui::reactive::{Signal, StoredValue, on_cleanup_local, prelude::GetValue};
 use zgui::view;
-use zgui::view::{EventCx, ListenerGuard, ListenerOptions, events};
+use zgui::view::{EventCx, ListenerOptions, events};
 use zgui::vocab::{Key, NamedKey, PointerButton};
 
 use super::DragCoordinator;
@@ -742,12 +742,7 @@ pub(in super::super) fn install_coordinator(ctx: &Context) {
                 native_coord.handle_drag_source_event(&native_weak, event);
             })
         });
-        let root_guards: Rc<RefCell<Vec<ListenerGuard>>> = Rc::new(RefCell::new(Vec::new()));
-        let root_guards_watch = Rc::clone(&root_guards);
-        let attach_fx = RenderEffect::new(move |_| {
-            if root_node.get().is_none() || !root_guards_watch.borrow().is_empty() {
-                return;
-            }
+        attach_node_listeners(root_node, move |root_node| {
             let weak_inner = weak.clone();
             let coord_inner = Rc::clone(&esc_coord);
             let mut attached = Vec::with_capacity(5);
@@ -814,13 +809,11 @@ pub(in super::super) fn install_coordinator(ctx: &Context) {
             ) {
                 attached.push(guard);
             }
-            *root_guards_watch.borrow_mut() = attached;
+            attached
         });
 
         on_cleanup_local(move || {
-            drop(attach_fx);
             drop(drag_source_guard);
-            root_guards.borrow_mut().clear();
             if let Some(ctx) = cleanup_weak.upgrade() {
                 ctx.drag().native_active.set(false);
             }

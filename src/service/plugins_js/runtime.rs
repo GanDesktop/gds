@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rquickjs::{Array, AsyncContext, AsyncRuntime, Ctx, Function, Module, Object, Value};
+use rquickjs::{
+    Array, AsyncContext, AsyncRuntime, Coerced, Ctx, FromJs as _, Function, Module, Object, Value,
+};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
@@ -1118,7 +1120,7 @@ async fn evaluate_dynamic_action<'js>(
         let settled = await_if_promise(raw)
             .await
             .map_err(|err| format_js_error(ctx, err))?;
-        if !is_js_truthy(&settled) {
+        if !is_js_truthy(ctx, &settled)? {
             return Ok(None);
         }
     }
@@ -1175,7 +1177,7 @@ async fn evaluate_dynamic_action<'js>(
             let val = f
                 .call::<_, Value<'js>>((ctx_js.clone(),))
                 .map_err(|err| format_js_error(ctx, err))?;
-            is_js_truthy(&val)
+            is_js_truthy(ctx, &val)?
         }
     };
     let mut destructive = meta.destructive;
@@ -1266,7 +1268,7 @@ async fn evaluate_provider<'js>(
         let settled = await_if_promise(raw)
             .await
             .map_err(|err| format_js_error(ctx, err))?;
-        if !is_js_truthy(&settled) {
+        if !is_js_truthy(ctx, &settled)? {
             return Ok(Vec::new());
         }
     }
@@ -1445,23 +1447,10 @@ fn parse_dynamic_nodes<'js>(
     Ok(out)
 }
 
-fn is_js_truthy<'js>(val: &Value<'js>) -> bool {
-    if val.is_null() || val.is_undefined() {
-        return false;
-    }
-    if let Some(b) = val.as_bool() {
-        return b;
-    }
-    if let Some(i) = val.as_int() {
-        return i != 0;
-    }
-    if let Some(f) = val.as_float() {
-        return f != 0.0 && !f.is_nan();
-    }
-    if let Some(s) = val.as_string() {
-        return s.to_string().is_ok_and(|text| !text.is_empty());
-    }
-    true
+fn is_js_truthy<'js>(ctx: &Ctx<'js>, val: &Value<'js>) -> Result<bool, String> {
+    Coerced::<bool>::from_js(ctx, val.clone())
+        .map(|coerced| coerced.0)
+        .map_err(|err| format_js_error(ctx, err))
 }
 
 fn fold_plugin_menus(

@@ -351,9 +351,7 @@ impl Rows<'_> {
                     let mut out: Vec<Row> = listing
                         .tags
                         .iter()
-                        .filter(|tag| {
-                            filter_lower.is_empty() || tag.to_lowercase().contains(&filter_lower)
-                        })
+                        .filter(|tag| directory::str_contains_lowercased(tag, &filter_lower))
                         .cloned()
                         .map(Row::Tag)
                         .collect();
@@ -403,9 +401,11 @@ impl Rows<'_> {
                         !in_picker || LocationCapabilities::for_location(loc).allowed_in_picker
                     })
                     .filter(|loc| {
-                        filter_lower.is_empty()
-                            || loc.label().to_lowercase().contains(&filter_lower)
-                            || loc.display_address().to_lowercase().contains(&filter_lower)
+                        directory::str_contains_lowercased(&loc.label(), &filter_lower)
+                            || directory::str_contains_lowercased(
+                                &loc.display_address(),
+                                &filter_lower,
+                            )
                     })
                     .cloned()
                     .map(Row::Place)
@@ -413,28 +413,20 @@ impl Rows<'_> {
                 Contents::Network { mounts, .. } => mounts
                     .iter()
                     .filter(|path| {
-                        filter_lower.is_empty()
-                            || path
-                                .to_string_lossy()
-                                .to_lowercase()
-                                .contains(&filter_lower)
+                        directory::str_contains_lowercased(&path.to_string_lossy(), &filter_lower)
                     })
                     .map(|path| Row::Place(Location::from(path.as_path())))
                     .collect(),
                 Contents::Trash(entries) => entries
                     .iter()
                     .filter(|entry| {
-                        filter_lower.is_empty()
-                            || entry
-                                .name
-                                .to_string_lossy()
-                                .to_lowercase()
-                                .contains(&filter_lower)
-                            || entry
-                                .original_path
-                                .to_string_lossy()
-                                .to_lowercase()
-                                .contains(&filter_lower)
+                        directory::str_contains_lowercased(
+                            &entry.name.to_string_lossy(),
+                            &filter_lower,
+                        ) || directory::str_contains_lowercased(
+                            &entry.original_path.to_string_lossy(),
+                            &filter_lower,
+                        )
                     })
                     .cloned()
                     .map(Row::Trash)
@@ -484,9 +476,8 @@ impl Rows<'_> {
                     .iter()
                     .filter(|volume| {
                         volume.visible
-                            && (filter_lower.is_empty()
-                                || volume.name.to_lowercase().contains(&filter_lower)
-                                || volume.label.to_lowercase().contains(&filter_lower))
+                            && (directory::str_contains_lowercased(&volume.name, &filter_lower)
+                                || directory::str_contains_lowercased(&volume.label, &filter_lower))
                     })
                     .cloned()
                     .map(Row::Volume)

@@ -35,16 +35,15 @@ pub(in super::super) struct CssRect {
 
 impl CssRect {
     pub(in super::super) fn from_node(node: &NodeRef) -> Option<Self> {
-        let bounds = node.window_bounds()?;
-        let scale = node.scale().max(0.01);
-        let width = bounds.size.width.0 / scale;
-        let height = bounds.size.height.0 / scale;
+        let bounds = gds::ui::support::node_css_bounds(node)?;
+        let width = bounds.size.width.0;
+        let height = bounds.size.height.0;
         if width <= 0.5 || height <= 0.5 {
             return None;
         }
         Some(Self {
-            left: bounds.origin.x.0 / scale,
-            top: bounds.origin.y.0 / scale,
+            left: bounds.origin.x.0,
+            top: bounds.origin.y.0,
             width,
             height,
         })

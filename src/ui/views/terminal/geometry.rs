@@ -48,11 +48,7 @@ impl GridGeometry {
         scale: f32,
         display_offset: usize,
     ) -> Self {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let scale = crate::ui::support::sanitize_scale(scale);
         let inset_x = (INSET_X_CSS * scale).round();
         let inset_y = (INSET_Y_CSS * scale).round();
         let avail_w = (bounds_width - 2.0 * inset_x).max(0.0);

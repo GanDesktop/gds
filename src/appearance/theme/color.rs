@@ -82,19 +82,13 @@ impl ColorExt for Color {
     }
 }
 
-fn linearize_srgb(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// WCAG 2.1 relative luminance in `[0.0, 1.0]` for an opaque sRGB color.
 pub(crate) fn relative_luminance(color: Color) -> f32 {
-    let [r, g, b] = color.to_space(ColorSpace::Srgb).components();
-    0.2126 * linearize_srgb(r) + 0.7152 * linearize_srgb(g) + 0.0722 * linearize_srgb(b)
+    let [r, g, b] = color
+        .to_space(ColorSpace::Srgb)
+        .components()
+        .map(|c| c.clamp(0.0, 1.0));
+    color::OpaqueColor::<color::Srgb>::new([r, g, b]).relative_luminance()
 }
 
 /// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two opaque colors.

@@ -824,33 +824,26 @@ pub fn TerminalView(
         let error = error_sig.get();
         let non_duplicate_error =
             error.filter(|err| !matches!(&status, Status::Failed(failed_msg) if failed_msg == err));
-        let app = Gds::try_current();
         let status_notice = match status {
             Status::Starting | Status::Running => None,
             Status::Stopping => Some((
-                app.as_ref().map_or_else(
-                    || "Stopping session…".to_owned(),
-                    |gds| gds.i18n().text("gds-terminal-stopping"),
-                ),
+                crate::ui::support::i18n_text_or("gds-terminal-stopping", "Stopping session…"),
                 false,
             )),
             Status::Closed => Some((
-                app.as_ref().map_or_else(
-                    || "Session ended".to_owned(),
-                    |gds| gds.i18n().text("gds-terminal-exited"),
-                ),
+                crate::ui::support::i18n_text_or("gds-terminal-exited", "Session ended"),
                 false,
             )),
             Status::Failed(msg) => {
-                let prefix = app.as_ref().map_or_else(
-                    || "Terminal I/O failed".to_owned(),
-                    |gds| gds.i18n().text("gds-terminal-io-failed"),
+                let prefix = crate::ui::support::i18n_text_or(
+                    "gds-terminal-io-failed",
+                    "Terminal I/O failed",
                 );
                 Some((format!("{prefix}: {msg}"), true))
             }
             Status::Exited { code, signal } => {
                 let signal_str = signal.unwrap_or_else(|| "—".to_owned());
-                let label = if let Some(gds) = app.as_ref() {
+                let label = if let Some(gds) = Gds::try_current() {
                     crate::t!(
                         @gds,
                         "gds-terminal-exit-status",

@@ -232,12 +232,11 @@ fn table_width(ctx: &Context) -> f32 {
 }
 
 fn pointer_inside_node(node: NodeRef, x: f32, y: f32) -> Option<bool> {
-    let bounds = node.window_bounds()?;
-    let scale = node.scale().max(0.01);
-    let left = bounds.origin.x.0 / scale;
-    let top = bounds.origin.y.0 / scale;
-    let right = (bounds.origin.x.0 + bounds.size.width.0) / scale;
-    let bottom = (bounds.origin.y.0 + bounds.size.height.0) / scale;
+    let bounds = gds::ui::support::node_css_bounds(&node)?;
+    let left = bounds.origin.x.0;
+    let top = bounds.origin.y.0;
+    let right = left + bounds.size.width.0;
+    let bottom = top + bounds.size.height.0;
     Some(x >= left && x <= right && y >= top && y <= bottom)
 }
 

@@ -8,7 +8,7 @@ use zgui::vocab::Role;
 use zgui::{component, view};
 
 use super::install_keytip_stylesheet;
-use super::layout::{LabelSlot, candidates, estimated_badge_size, place_labels, rects_intersect};
+use super::layout::{LabelSlot, candidates, estimated_badge_size, place_labels};
 use super::registry::{
     KeytipRegistry, KeytipWindow, StagedHint, active_occlusion_surface, held_after_key_down,
     held_after_key_up, scope_allows,
@@ -84,9 +84,7 @@ fn sample_keytips(
         let Some(anchor) = node_css_bounds(&entry.target) else {
             continue;
         };
-        if anchor.size.width.0 <= 0.0
-            || anchor.size.height.0 <= 0.0
-            || !rects_intersect(anchor, content)
+        if anchor.size.width.0 <= 0.0 || anchor.size.height.0 <= 0.0 || !anchor.intersects(content)
         {
             continue;
         }
@@ -108,15 +106,15 @@ fn sample_keytips(
             if !is_toast_hint {
                 let control_occluded = anchor.size.width.0 <= toast_rect.size.width.0
                     && anchor.size.height.0 <= toast_rect.size.height.0
-                    && rects_intersect(anchor, toast_rect);
+                    && anchor.intersects(toast_rect);
                 let slot = LabelSlot {
                     anchor,
                     size: badge_size,
                     placement,
                 };
-                let badge_occluded = candidates(slot, content).first().is_some_and(|origin| {
-                    rects_intersect(Rect::new(*origin, badge_size), toast_rect)
-                });
+                let badge_occluded = candidates(slot, content)
+                    .first()
+                    .is_some_and(|origin| Rect::new(*origin, badge_size).intersects(toast_rect));
                 if control_occluded || badge_occluded {
                     continue;
                 }

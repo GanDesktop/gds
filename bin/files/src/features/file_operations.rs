@@ -44,6 +44,57 @@ fn read_interruptible(
     }
 }
 
+/// Canonicalize `path`'s parent directory while keeping its final component untouched so leaf
+/// symbolic links are never dereferenced.
+///
+/// Returns `Ok(None)` when `path` has no parent or no final file name (for example `/` or `..`).
+pub(crate) fn canonicalize_parent_join_leaf(
+    path: &std::path::Path,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    let (Some(parent), Some(leaf)) = (path.parent(), path.file_name()) else {
+        return Ok(None);
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    };
+    Ok(Some(parent.canonicalize()?.join(leaf)))
+}
+
+/// Async counterpart to [`canonicalize_parent_join_leaf`].
+pub(crate) async fn canonicalize_parent_join_leaf_async(
+    path: &std::path::Path,
+) -> std::io::Result<Option<std::path::PathBuf>> {
+    let (Some(parent), Some(leaf)) = (path.parent(), path.file_name()) else {
+        return Ok(None);
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    };
+    Ok(Some(tokio::fs::canonicalize(parent).await?.join(leaf)))
+}
+
+/// Check whether placing `source` into `destination_dir` would put a real directory into itself
+/// or one of its descendants, without dereferencing a leaf symbolic link at `source`.
+pub(crate) async fn is_local_dir_into_self_async(
+    source: &std::path::Path,
+    destination_dir: &std::path::Path,
+) -> std::io::Result<bool> {
+    let canonical_source = match canonicalize_parent_join_leaf_async(source).await? {
+        Some(path) => path,
+        None => tokio::fs::canonicalize(source).await?,
+    };
+    let metadata = tokio::fs::symlink_metadata(&canonical_source).await?;
+    if !metadata.is_dir() {
+        return Ok(false);
+    }
+    let canonical_dest = tokio::fs::canonicalize(destination_dir).await?;
+    Ok(canonical_dest.starts_with(&canonical_source))
+}
+
 /// Ensure a private staging or preview directory tree is owner-accessible (`0o700` on Unix)
 /// so recursive deletion succeeds without following symbolic links.
 fn make_tree_removable(path: &std::path::Path) -> std::io::Result<()> {

@@ -297,19 +297,14 @@ impl Tracker {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn resolve_original(path: &Path) -> Result<PathBuf, Error> {
-        Ok(path
-            .parent()
-            .ok_or_else(|| Error::InvalidRecord {
-                path: path.to_owned(),
-            })?
-            .canonicalize()
+        super::canonicalize_parent_join_leaf(path)
             .map_err(|source| Error::Io {
                 path: path.to_owned(),
                 source,
             })?
-            .join(path.file_name().ok_or_else(|| Error::InvalidRecord {
+            .ok_or_else(|| Error::InvalidRecord {
                 path: path.to_owned(),
-            })?))
+            })
     }
 }
 

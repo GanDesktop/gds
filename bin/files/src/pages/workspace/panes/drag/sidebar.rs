@@ -671,14 +671,13 @@ fn row_grab_offset(
 ) -> (f32, f32) {
     let fallback_w = (presentation.width() - 2.0 * SIDEBAR_PADDING)
         .max(COLLAPSED_SIDEBAR_WIDTH - 2.0 * SIDEBAR_PADDING);
-    let Some(bounds) = node.window_bounds() else {
+    let Some(bounds) = gds::ui::support::node_css_bounds(node) else {
         return (fallback_w * 0.5, default_height * 0.5);
     };
-    let scale = node.scale().max(0.01);
-    let left = bounds.origin.x.0 / scale;
-    let top = bounds.origin.y.0 / scale;
-    let width = (bounds.size.width.0 / scale).max(1.0);
-    let height = (bounds.size.height.0 / scale).max(1.0);
+    let left = bounds.origin.x.0;
+    let top = bounds.origin.y.0;
+    let width = bounds.size.width.0.max(1.0);
+    let height = bounds.size.height.0.max(1.0);
     (
         (pointer.0 - left).clamp(0.0, width),
         (pointer.1 - top).clamp(0.0, height),

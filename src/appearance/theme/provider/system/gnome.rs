@@ -397,29 +397,26 @@ fn parse_ini_bool(value: &str) -> Option<bool> {
 }
 
 fn parse_gtk_css(css: &str, colors: &mut HashMap<String, Color>, overridden: &mut HashSet<String>) {
-    let stripped = strip_css_comments(css);
-    let mut cursor = stripped.as_str();
-    while let Some(pos) = cursor.find("@define-color") {
-        let after_kw = &cursor[pos + "@define-color".len()..];
-        let trimmed = after_kw.trim_start();
-        if after_kw.len() == trimmed.len() {
-            cursor = after_kw;
-            continue;
-        }
-        let Some(semi) = trimmed.find(';') else {
+    let mut input = cssparser::ParserInput::new(css);
+    let mut parser = cssparser::Parser::new(&mut input);
+    while !parser.is_exhausted() {
+        let Ok(token) = parser.next() else {
             break;
         };
-        let directive = trimmed[..semi].trim();
-        cursor = &trimmed[semi + 1..];
-        let Some((name, expr)) = split_first_token(directive) else {
-            continue;
-        };
-        if !is_css_ident(name) {
+        if !matches!(token, cssparser::Token::AtKeyword(kw) if kw.eq_ignore_ascii_case("define-color"))
+        {
             continue;
         }
-        if let Some(color) = parse_color_expr(expr, colors, 0) {
-            colors.insert(name.to_owned(), color);
-            overridden.insert(name.to_owned());
+        let Ok(name) = parser.expect_ident().map(|ident| ident.as_ref().to_owned()) else {
+            skip_until_semicolon(&mut parser);
+            continue;
+        };
+        let Some(expr) = consume_until_semicolon(&mut parser) else {
+            break;
+        };
+        if let Some(color) = parse_color_expr(expr.trim(), colors, 0) {
+            colors.insert(name.clone(), color);
+            overridden.insert(name);
         } else {
             tracing::debug!(
                 name,
@@ -430,55 +427,124 @@ fn parse_gtk_css(css: &str, colors: &mut HashMap<String, Color>, overridden: &mu
     }
 }
 
-fn strip_css_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        let after_start = &rest[start + 2..];
-        let Some(end) = after_start.find("*/") else {
-            return out;
-        };
-        rest = &after_start[end + 2..];
+fn consume_nested_block(parser: &mut cssparser::Parser<'_, '_>) {
+    let _ = parser.parse_nested_block(|nested| {
+        while let Ok(token) = nested.next() {
+            if matches!(
+                token,
+                cssparser::Token::Function(_)
+                    | cssparser::Token::ParenthesisBlock
+                    | cssparser::Token::CurlyBracketBlock
+                    | cssparser::Token::SquareBracketBlock
+            ) {
+                consume_nested_block(nested);
+            }
+        }
+        Ok::<_, cssparser::ParseError<'_, ()>>(())
+    });
+}
+
+fn is_block_token(token: &cssparser::Token<'_>) -> bool {
+    matches!(
+        token,
+        cssparser::Token::Function(_)
+            | cssparser::Token::ParenthesisBlock
+            | cssparser::Token::CurlyBracketBlock
+            | cssparser::Token::SquareBracketBlock
+    )
+}
+
+fn skip_until_semicolon(parser: &mut cssparser::Parser<'_, '_>) {
+    while let Ok(token) = parser.next() {
+        if matches!(token, cssparser::Token::Semicolon) {
+            break;
+        }
+        if is_block_token(token) {
+            consume_nested_block(parser);
+        }
     }
-    out.push_str(rest);
-    out
 }
 
-fn split_first_token(input: &str) -> Option<(&str, &str)> {
-    let input = input.trim();
-    let split = input.find(char::is_whitespace)?;
-    let (head, tail) = input.split_at(split);
-    Some((head, tail.trim()))
-}
-
-fn is_css_ident(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+fn consume_until_semicolon<'i>(parser: &mut cssparser::Parser<'i, '_>) -> Option<&'i str> {
+    let start = parser.position();
+    loop {
+        let before = parser.position();
+        match parser.next() {
+            Ok(cssparser::Token::Semicolon) => {
+                return Some(parser.slice(start..before));
+            }
+            Ok(token) if is_block_token(token) => consume_nested_block(parser),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 fn parse_color_expr(expr: &str, colors: &HashMap<String, Color>, depth: usize) -> Option<Color> {
-    if depth >= MAX_COLOR_DEPTH {
+    if depth >= MAX_COLOR_DEPTH || expr.is_empty() {
         return None;
     }
-    let expr = expr.trim();
-    if expr.is_empty() {
-        return None;
+    let mut input = cssparser::ParserInput::new(expr);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let state = parser.state();
+    match parser.next().ok()? {
+        cssparser::Token::AtKeyword(name) => {
+            let name = name.as_ref().to_owned();
+            if !parser.is_exhausted() {
+                return None;
+            }
+            return colors.get(&name).copied();
+        }
+        cssparser::Token::Function(func) if func.eq_ignore_ascii_case("alpha") => {
+            let parsed = parser
+                .parse_nested_block(|block| {
+                    parse_alpha_args(block, colors, depth + 1)
+                        .ok_or_else(|| block.new_custom_error::<(), ()>(()))
+                })
+                .ok()?;
+            return parser.is_exhausted().then_some(parsed);
+        }
+        _ => {}
     }
-    if let Some(name) = expr.strip_prefix('@') {
-        return is_css_ident(name)
-            .then(|| colors.get(name).copied())
-            .flatten();
-    }
-    if let Some(args) = strip_call(expr, "alpha") {
-        let (inner, factor) = split_last_top_level_comma(args)?;
-        let color = parse_color_expr(inner, colors, depth + 1)?;
-        let factor = parse_alpha(factor)?;
-        return Some(color.with_alpha((color.alpha() * factor).clamp(0.0, 1.0)));
-    }
+    parser.reset(&state);
     parse_css_color_literal(expr)
+}
+
+fn parse_alpha_args(
+    block: &mut cssparser::Parser<'_, '_>,
+    colors: &HashMap<String, Color>,
+    next_depth: usize,
+) -> Option<Color> {
+    let args_start = block.position();
+    let mut last_comma: Option<(cssparser::SourcePosition, cssparser::SourcePosition)> = None;
+    while !block.is_exhausted() {
+        let before = block.position();
+        match block.next() {
+            Ok(cssparser::Token::Comma) => {
+                last_comma = Some((before, block.position()));
+            }
+            Ok(token) if is_block_token(token) => consume_nested_block(block),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    let (comma_start, after_comma) = last_comma?;
+    let inner = block.slice(args_start..comma_start).trim();
+    let factor_raw = block.slice(after_comma..block.position()).trim();
+    let color = parse_color_expr(inner, colors, next_depth)?;
+    let factor = parse_alpha_token(factor_raw)?;
+    Some(color.with_alpha((color.alpha() * factor).clamp(0.0, 1.0)))
+}
+
+fn parse_alpha_token(raw: &str) -> Option<f32> {
+    let mut input = cssparser::ParserInput::new(raw);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let value = match parser.next().ok()? {
+        cssparser::Token::Number { value, .. } => *value,
+        cssparser::Token::Percentage { unit_value, .. } => *unit_value,
+        _ => return None,
+    };
+    (parser.is_exhausted() && value.is_finite()).then(|| value.clamp(0.0, 1.0))
 }
 
 fn parse_css_color_literal(expr: &str) -> Option<Color> {
@@ -503,41 +569,5 @@ fn normalize_srgb_channel(value: f32) -> f32 {
         exact_u8
     } else {
         clamped
-    }
-}
-
-fn strip_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
-    let prefix = expr.get(..name.len())?;
-    if !prefix.eq_ignore_ascii_case(name) {
-        return None;
-    }
-    let rest = expr[name.len()..].trim_start();
-    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
-    Some(inner)
-}
-
-fn split_last_top_level_comma(args: &str) -> Option<(&str, &str)> {
-    let mut depth = 0usize;
-    for (index, ch) in args.char_indices().rev() {
-        match ch {
-            ')' => depth += 1,
-            '(' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                return Some((args[..index].trim(), args[index + 1..].trim()));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn parse_alpha(token: &str) -> Option<f32> {
-    let token = token.trim();
-    if let Some(pct) = token.strip_suffix('%') {
-        let value: f32 = pct.trim().parse().ok()?;
-        value.is_finite().then(|| (value / 100.0).clamp(0.0, 1.0))
-    } else {
-        let value: f32 = token.parse().ok()?;
-        value.is_finite().then(|| value.clamp(0.0, 1.0))
     }
 }

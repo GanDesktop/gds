@@ -10,7 +10,7 @@ use alacritty_terminal::{
     },
     vte::ansi::{Color, NamedColor, Rgb},
 };
-use zgui::canvas::zgui_color::Color as ZguiColor;
+use zgui::canvas::zgui_color::{Color as ZguiColor, ColorSpace};
 
 use crate::{app::Gds, appearance::theme};
 
@@ -37,63 +37,14 @@ impl Palette {
     }
 
     pub(in crate::ui::views::terminal) fn fallback() -> Self {
-        let mut colors = [Rgb { r: 0, g: 0, b: 0 }; COUNT];
-        let defaults: [(u8, u8, u8); 16] = [
-            (0x1d, 0x1f, 0x21),
-            (0xcc, 0x66, 0x66),
-            (0xb5, 0xbd, 0x68),
-            (0xf0, 0xc6, 0x74),
-            (0x81, 0xa2, 0xbe),
-            (0xb2, 0x94, 0xbb),
-            (0x8a, 0xbe, 0xb7),
-            (0xc5, 0xc8, 0xc6),
-            (0x66, 0x66, 0x66),
-            (0xd5, 0x4e, 0x53),
-            (0xb9, 0xca, 0x4a),
-            (0xe7, 0xc5, 0x47),
-            (0x7a, 0xa6, 0xda),
-            (0xc3, 0x97, 0xd8),
-            (0x70, 0xc0, 0xb1),
-            (0xea, 0xea, 0xea),
-        ];
-        for (i, (r, g, b)) in defaults.iter().copied().enumerate() {
-            let rgb = Rgb { r, g, b };
-            colors[i] = rgb;
-            if i < 8 {
-                colors[NamedColor::DimBlack as usize + i] = dim(rgb);
-            }
-        }
-        let fg = Rgb {
-            r: 0xc5,
-            g: 0xc8,
-            b: 0xc6,
-        };
-        let bg = Rgb {
-            r: 0x1d,
-            g: 0x1f,
-            b: 0x21,
-        };
-        colors[NamedColor::Foreground as usize] = fg;
-        colors[NamedColor::Background as usize] = bg;
-        colors[NamedColor::Cursor as usize] = fg;
-        colors[NamedColor::BrightForeground as usize] = Rgb {
-            r: 0xea,
-            g: 0xea,
-            b: 0xea,
-        };
-        colors[NamedColor::DimForeground as usize] = dim(fg);
-        Self {
-            background: from_rgb(bg),
-            foreground: from_rgb(fg),
-            selection: from_rgb(Rgb {
-                r: 0x37,
-                g: 0x3b,
-                b: 0x41,
-            }),
-            selected_text: from_rgb(fg),
-            cursor_text: from_rgb(bg),
-            colors,
-        }
+        let mut palette = Self::from_roles(theme::TerminalColors::fallback(theme::Mode::Dark), 1.0);
+        palette.selection = from_rgb(Rgb {
+            r: 0x37,
+            g: 0x3b,
+            b: 0x41,
+        });
+        palette.selected_text = palette.foreground;
+        palette
     }
 
     pub(crate) fn from_roles(roles: theme::TerminalColors, opacity: f32) -> Self {
@@ -168,7 +119,7 @@ fn opaque(color: ZguiColor) -> ZguiColor {
 }
 
 pub(crate) fn to_rgb(color: ZguiColor) -> Rgb {
-    let [r, g, b] = color.components();
+    let [r, g, b] = color.to_space(ColorSpace::Srgb).components();
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
     Rgb {
         r: channel(r),
@@ -178,12 +129,7 @@ pub(crate) fn to_rgb(color: ZguiColor) -> Rgb {
 }
 
 fn from_rgb(color: Rgb) -> ZguiColor {
-    ZguiColor::srgb(
-        f32::from(color.r) / 255.0,
-        f32::from(color.g) / 255.0,
-        f32::from(color.b) / 255.0,
-        1.0,
-    )
+    ZguiColor::srgb_u8(color.r, color.g, color.b, 255)
 }
 
 fn dim(color: Rgb) -> Rgb {

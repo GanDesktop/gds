@@ -81,7 +81,7 @@ pub(in crate::pages::workspace) fn matches_virtual_filter(
     show_hidden: bool,
 ) -> bool {
     (show_hidden || !entry.name.starts_with('.'))
-        && (filter_lower.is_empty() || entry.name.to_lowercase().contains(filter_lower))
+        && directory::str_contains_lowercased(entry.name, filter_lower)
 }
 
 fn virtual_type_sort_rank(

@@ -4,7 +4,6 @@ use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
     ops::Range,
-    path::Path,
     rc::Rc,
 };
 
@@ -237,17 +236,11 @@ impl NameForm {
 }
 
 fn initial_selection_end(purpose: NamePurpose, display: &str) -> usize {
-    if purpose == NamePurpose::Rename
-        && let Some(stem) = Path::new(display)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-        && !stem.is_empty()
-        && display.starts_with(stem)
-        && display.as_bytes().get(stem.len()) == Some(&b'.')
-    {
-        return stem.len();
+    if purpose == NamePurpose::Rename {
+        names::stem_selection_end(display)
+    } else {
+        display.len()
     }
-    display.len()
 }
 
 #[cfg(test)]

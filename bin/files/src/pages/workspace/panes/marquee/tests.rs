@@ -112,7 +112,7 @@ fn list_marquee_additive_and_toggle_slice_backing_with_zero_row_key_calls() {
     const ROW_H: f32 = 32.0;
 
     let mut tab = make_tab(200);
-    let keys = tab.backing.items().to_vec();
+    let keys: Vec<_> = tab.backing.items().iter().cloned().collect();
     let _ = take_row_key_calls();
 
     // Empty baseline under Shift or Ctrl stays an O(1) range.
@@ -150,7 +150,7 @@ fn list_marquee_additive_and_toggle_slice_backing_with_zero_row_key_calls() {
     );
     assert_eq!(take_row_key_calls(), 0);
     assert_eq!(
-        tab.navigation.view().selection.as_slice(),
+        tab.navigation.view().selection,
         &[
             keys[1].clone(),
             keys[5].clone(),
@@ -177,7 +177,7 @@ fn list_marquee_additive_and_toggle_slice_backing_with_zero_row_key_calls() {
     );
     assert_eq!(take_row_key_calls(), 0);
     assert_eq!(
-        tab.navigation.view().selection.as_slice(),
+        tab.navigation.view().selection,
         &[keys[1].clone(), keys[3].clone(), keys[6].clone()]
     );
 }
@@ -185,7 +185,7 @@ fn list_marquee_additive_and_toggle_slice_backing_with_zero_row_key_calls() {
 #[test]
 fn grid_marquee_uses_backing_without_row_key_calls_and_preserves_contiguous_range() {
     let mut tab = make_tab(12);
-    let keys = tab.backing.items().to_vec();
+    let keys: Vec<_> = tab.backing.items().iter().cloned().collect();
     let grid = Grid::new(480.0, 1.0);
     assert!(grid.columns >= 2);
     let baseline = Selection::new();
@@ -228,7 +228,7 @@ fn grid_marquee_uses_backing_without_row_key_calls_and_preserves_contiguous_rang
     );
     assert_eq!(take_row_key_calls(), 0);
     assert_eq!(
-        tab.navigation.view().selection.as_slice(),
+        tab.navigation.view().selection,
         &[keys[0].clone(), keys[grid.columns].clone()]
     );
 }

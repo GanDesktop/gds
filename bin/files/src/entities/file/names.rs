@@ -111,6 +111,20 @@ fn is_tar_compression_ext(ext: &OsStr) -> bool {
     )
 }
 
+/// Byte offset marking the end of `display`'s stem for rename/save selection,
+/// preserving compound `.tar.<ext>` extensions and keeping leading-dot names intact.
+#[must_use]
+pub fn stem_selection_end(display: &str) -> usize {
+    if let Some(parts) = split_name(OsStr::new(display))
+        && let Some(stem) = parts.stem.to_str()
+        && display.starts_with(stem)
+        && display.as_bytes().get(stem.len()) == Some(&b'.')
+    {
+        return stem.len();
+    }
+    display.len()
+}
+
 /// Insert a numbered marker before the extension: `report.pdf` becomes
 /// `report (2).pdf`, `archive.tar.gz` becomes `archive (2).tar.gz`, while `.env`
 /// and extensionless names keep their whole original text as the stem.

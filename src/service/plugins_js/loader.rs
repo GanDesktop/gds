@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::{self, Read as _},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -13,7 +14,10 @@ use rquickjs::{
     module::Declared,
 };
 
-use crate::service::xdg;
+use crate::service::{
+    context_actions::loader::{is_world_writable, merge_watch_targets},
+    xdg,
+};
 
 use super::model::{MAX_LOADED_PLUGINS, MAX_PLUGIN_MODULE_BYTES, PluginDiagnostic};
 
@@ -32,19 +36,7 @@ impl PluginSearchDirs {
     /// their existing ancestors by [`crate::service::desktop::watch::Sources::set_directories`]).
     #[must_use]
     pub fn watch_targets(&self, extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
-        let mut targets = Vec::new();
-        let mut seen = HashSet::new();
-        for (dir, _) in &self.plugin_dirs {
-            if seen.insert(dir.clone()) {
-                targets.push(dir.clone());
-            }
-        }
-        for dir in extra_dirs {
-            if seen.insert(dir.clone()) {
-                targets.push(dir.clone());
-            }
-        }
-        targets
+        merge_watch_targets(&self.plugin_dirs, extra_dirs)
     }
 }
 
@@ -210,43 +202,53 @@ fn is_js_extension(name: &str) -> bool {
     lower.ends_with(".js") || lower.ends_with(".mjs")
 }
 
-#[cfg(unix)]
-pub(crate) fn is_world_writable(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o002 != 0
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_world_writable(_meta: &fs::Metadata) -> bool {
-    false
-}
-
 /// Read a JS module enforcing `o-w`, regular-file, size cap (`512 KiB`), and optional directory
 /// canonical containment.
 pub(crate) fn read_checked_module(
     path: &Path,
     confined_root: Option<&Path>,
 ) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|err| format!("cannot stat module: {err}"))?;
-    if !meta.is_file() {
-        return Err("plugin module is not a regular file".to_owned());
-    }
-    if is_world_writable(&meta) {
-        return Err("ignoring world-writable plugin file (chmod o-w to enable)".to_owned());
-    }
-    if meta.len() > MAX_PLUGIN_MODULE_BYTES {
-        return Err(format!(
-            "plugin module exceeds {} KiB limit",
-            MAX_PLUGIN_MODULE_BYTES / 1024
-        ));
-    }
     let canonical = fs::canonicalize(path).map_err(|err| format!("cannot resolve path: {err}"))?;
     if let Some(root) = confined_root
         && !canonical.starts_with(root)
     {
         return Err("module import escapes plugin directory".to_owned());
     }
-    fs::read_to_string(&canonical).map_err(|err| format!("cannot read module: {err}"))
+    let opened = crate::persistence::regular_file::open(
+        &canonical,
+        crate::persistence::regular_file::SymlinkPolicy::Follow,
+    )
+    .map_err(|err| {
+        if err.kind() == io::ErrorKind::InvalidInput {
+            "plugin module is not a regular file".to_owned()
+        } else {
+            format!("cannot read module: {err}")
+        }
+    })?;
+    if is_world_writable(&opened.metadata) {
+        return Err("ignoring world-writable plugin file (chmod o-w to enable)".to_owned());
+    }
+    if opened.metadata.len() > MAX_PLUGIN_MODULE_BYTES {
+        return Err(format!(
+            "plugin module exceeds {} KiB limit",
+            MAX_PLUGIN_MODULE_BYTES / 1024
+        ));
+    }
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(opened.metadata.len().min(MAX_PLUGIN_MODULE_BYTES)).unwrap_or(0),
+    );
+    opened
+        .file
+        .take(MAX_PLUGIN_MODULE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("cannot read module: {err}"))?;
+    if bytes.len() as u64 > MAX_PLUGIN_MODULE_BYTES {
+        return Err(format!(
+            "plugin module exceeds {} KiB limit",
+            MAX_PLUGIN_MODULE_BYTES / 1024
+        ));
+    }
+    String::from_utf8(bytes).map_err(|err| format!("cannot read module: {err}"))
 }
 
 /// In-memory source bundle captured when a plugin loads so fresh `run()` runtimes never touch disk

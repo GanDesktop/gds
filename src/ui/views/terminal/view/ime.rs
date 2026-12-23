@@ -29,11 +29,7 @@ impl PreeditState {
 }
 
 fn clamp_utf8_offset(text: &str, offset: usize) -> usize {
-    let mut clamped = offset.min(text.len());
-    while clamped > 0 && !text.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
+    text.floor_char_boundary(offset.min(text.len()))
 }
 
 fn clamp_utf8_range(text: &str, range: Range<usize>) -> Range<usize> {

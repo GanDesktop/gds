@@ -10,7 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use crate::entities::file::names::{NameError, numbered, split_name, validate};
+pub use crate::entities::file::names::{
+    NameError, numbered, split_name, stem_selection_end, validate,
+};
 
 /// How many numbered candidates are tried before giving up on a name.
 const MAX_NAME_ATTEMPTS: u32 = 10_000;

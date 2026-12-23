@@ -70,7 +70,7 @@ pub fn KeytipSuffix(
                     let fallback_width = estimated_badge_size(&label_text).width.0 + gap_px;
                     let total_width = observed_inner
                         .get()
-                        .map(|sz| (sz.width.0 / inner_ref.scale().max(0.01)).ceil())
+                        .map(|sz| (sz.width.0 / crate::ui::support::node_scale(&inner_ref)).ceil())
                         .filter(|&w| w > 1.0)
                         .unwrap_or(fallback_width);
                     let p = progress.get();

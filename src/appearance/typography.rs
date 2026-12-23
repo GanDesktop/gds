@@ -134,26 +134,19 @@ impl Resolved {
 }
 
 fn css_font_stack(primary: &str, fallback: &str) -> String {
-    if primary.trim().is_empty() {
+    let sanitized: std::borrow::Cow<'_, str> = if primary.contains('\0') {
+        std::borrow::Cow::Owned(primary.replace('\0', ""))
+    } else {
+        std::borrow::Cow::Borrowed(primary)
+    };
+    if sanitized.trim().is_empty() {
         return fallback.to_owned();
     }
-    let mut escaped = String::with_capacity(primary.len());
-    for ch in primary.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\a "),
-            '\r' => escaped.push_str("\\d "),
-            '\u{000C}' => escaped.push_str("\\c "),
-            '\0' => {}
-            _ => escaped.push(ch),
-        }
-    }
-    if escaped.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        format!("\"{escaped}\", {fallback}")
-    }
+    let mut out = String::with_capacity(sanitized.len() + fallback.len() + 4);
+    let _ = cssparser::serialize_string(&sanitized, &mut out);
+    out.push_str(", ");
+    out.push_str(fallback);
+    out
 }
 
 struct ResolvedFamily {

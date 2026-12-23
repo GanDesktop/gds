@@ -203,7 +203,6 @@ fn content_focus_single_dispatch_and_open_menu_or_columns_portal_isolates_worksp
                 .navigation
                 .view()
                 .selection
-                .as_slice()
                 .first()
                 .expect("single selected key");
             tab.backing.position(key).expect("selected row index")
@@ -745,7 +744,7 @@ fn typeahead_filename_matching_and_auto_focus_search_switch() {
         let selected_label = |browser: &Browser| -> Option<String> {
             browser.read_untracked(|state| {
                 let tab = state.tab();
-                let key = tab.navigation.view().selection.as_slice().first()?;
+                let key = tab.navigation.view().selection.first()?;
                 let idx = tab.backing.position(key)?;
                 tab.rows.get(idx).map(Row::label)
             })

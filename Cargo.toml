@@ -166,11 +166,11 @@ desktop = [
     "dep:open", "dep:thiserror", "dep:url", "dep:ashpd", "dep:zbus",
     "dep:rustix", "dep:chrono", "dep:directories", "dep:percent-encoding",
     "dep:roxmltree", "dep:sha2", "dep:tempfile", "dep:freedesktop-desktop-entry",
-    "dep:globset", "dep:xdg-mime",
+    "dep:globset", "dep:xdg-mime", "dep:which",
 ]
 file-tags = ["dep:rustix", "dep:tracing"]
 storage = [
-    "task-manager",
+    "persistence", "task-manager",
     "dep:toasty", "dep:toasty-driver-sqlite", "dep:toasty-core",
     "dep:tokio", "dep:thiserror", "dep:nix",
 ]
@@ -185,7 +185,7 @@ file-inspection = [
     "persistence", "task-manager",
     "dep:lofty", "dep:mp4-atom",
     "dep:tracing", "dep:directories", "dep:flate2", "dep:image", "dep:png", "dep:resvg",
-    "dep:thiserror", "dep:tempfile", "dep:url", "dep:md-5",
+    "dep:thiserror", "dep:tempfile", "dep:url", "dep:md-5", "dep:which",
 ]
 remote = [
     "persistence", "task-manager", "dep:tokio", "dep:anyhow", "dep:futures-lite", "dep:russh",
@@ -195,9 +195,9 @@ remote = [
 appearance = [
     "system-fonts",
     "app", "persistence", "task-manager",
-    "watch", "dep:zgui", "dep:zgui-ui-tokens", "dep:color", "dep:fontconfig-sys", "dep:directories", "dep:tracing",
+    "watch", "dep:zgui", "dep:zgui-ui-tokens", "dep:color", "dep:cssparser", "dep:fontconfig-sys", "dep:directories", "dep:tracing",
     "dep:serde", "dep:serde_json", "dep:thiserror", "dep:toml", "dep:rust-ini",
-    "dep:zbus", "dep:futures-lite",
+    "dep:ashpd", "ashpd?/settings", "dep:zbus", "dep:futures-lite",
 ]
 i18n = ["dep:fluent-bundle", "dep:fluent-syntax", "dep:serde", "dep:thiserror", "dep:unic-langid"]
 ui = [
@@ -205,7 +205,7 @@ ui = [
     "appearance", "i18n", "persistence", "persistence-settings", "logs", "terminal", "file-inspection",
     "dep:zgui", "dep:zgui-ui", "dep:zgui-ui-tokens", "dep:zgui-ui-primitives",
     "dep:zgui-image",
-    "dep:anyhow", "dep:markdown",
+    "dep:anyhow", "dep:hashlink", "dep:markdown",
     "dep:unicode-segmentation", "dep:unicode-width", "dep:chrono",
 ]
 context-actions = [
@@ -219,6 +219,8 @@ archive = [
     "dep:bzip2",
     "dep:encoding_rs",
     "dep:flate2",
+    "dep:hashlink",
+    "dep:infer",
     "dep:lzma-rust2",
     "dep:nix",
     "dep:percent-encoding",
@@ -235,7 +237,7 @@ archive = [
 ]
 files = [
     "archive", "ui", "desktop", "context-actions", "plugins-js", "file-tags", "storage", "remote", "dep:clap", "dep:globset",
-    "dep:ignore", "dep:mime_guess", "dep:nix", "dep:nucleo-matcher", "dep:roxmltree", "dep:trash",
+    "dep:ignore", "dep:indexmap", "dep:mime_guess", "dep:nix", "dep:nucleo-matcher", "dep:roxmltree", "dep:trash",
     "dep:tokio-util", "dep:walkdir", "dep:which",
 ]
 images = [
@@ -309,6 +311,8 @@ toml = { version = "0.9", optional = true }
 url = { version = "2", features = ["serde"], optional = true }
 percent-encoding = { version = "2", optional = true }
 directories = { version = "6", optional = true }
+hashlink = { version = "0.12", optional = true }
+indexmap = { version = "2", optional = true }
 tempfile = { version = "3", optional = true }
 walkdir = { version = "2.5", optional = true }
 

@@ -30,6 +30,24 @@ impl ArchiveFormat {
             Self::SingleGz | Self::SingleBz2 | Self::SingleXz | Self::SingleZst
         )
     }
+
+    /// Canonical FreeDesktop MIME type for this archive format.
+    #[must_use]
+    pub const fn canonical_mime(self) -> &'static str {
+        match self {
+            Self::Zip => "application/zip",
+            Self::Tar => "application/x-tar",
+            Self::TarGz => "application/x-compressed-tar",
+            Self::TarBz2 => "application/x-bzip-compressed-tar",
+            Self::TarXz => "application/x-xz-compressed-tar",
+            Self::TarZst => "application/x-zstd-compressed-tar",
+            Self::SevenZ => "application/x-7z-compressed",
+            Self::SingleGz => "application/gzip",
+            Self::SingleBz2 => "application/x-bzip2",
+            Self::SingleXz => "application/x-xz",
+            Self::SingleZst => "application/zstd",
+        }
+    }
 }
 
 /// Supported archive formats for creating new archives.
@@ -89,7 +107,7 @@ const EXCLUDED_EXTENSIONS: &[&str] = &[
 ];
 
 /// Compound extensions matched before single-file compression extensions.
-const COMPOUND_EXTENSIONS: &[(&str, ArchiveFormat)] = &[
+pub(super) const COMPOUND_EXTENSIONS: &[(&str, ArchiveFormat)] = &[
     (".tar.gz", ArchiveFormat::TarGz),
     (".tar.bz2", ArchiveFormat::TarBz2),
     (".tar.xz", ArchiveFormat::TarXz),
@@ -221,29 +239,25 @@ pub fn strip_single_compression_ext(name: &OsStr, format: ArchiveFormat) -> Stri
 }
 
 fn sniff_magic(buf: &[u8]) -> Option<ArchiveFormat> {
-    if buf.len() >= 4
-        && (buf.starts_with(b"PK\x03\x04")
-            || buf.starts_with(b"PK\x05\x06")
-            || buf.starts_with(b"PK\x07\x08"))
-    {
+    if infer::archive::is_zip(buf) {
         return Some(ArchiveFormat::Zip);
     }
-    if buf.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+    if infer::archive::is_7z(buf) {
         return Some(ArchiveFormat::SevenZ);
     }
-    if buf.len() >= 262 && &buf[257..262] == b"ustar" {
+    if infer::archive::is_tar(buf) {
         return Some(ArchiveFormat::Tar);
     }
-    if buf.starts_with(&[0x1F, 0x8B]) {
+    if infer::archive::is_gz(buf) {
         return Some(ArchiveFormat::SingleGz);
     }
-    if buf.len() >= 4 && buf.starts_with(b"BZh") && matches!(buf[3], b'1'..=b'9') {
+    if infer::archive::is_bz2(buf) && buf.get(3).is_some_and(|b| matches!(b, b'1'..=b'9')) {
         return Some(ArchiveFormat::SingleBz2);
     }
-    if buf.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0x00]) {
+    if infer::archive::is_xz(buf) {
         return Some(ArchiveFormat::SingleXz);
     }
-    if buf.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+    if infer::archive::is_zst(buf) {
         return Some(ArchiveFormat::SingleZst);
     }
     None

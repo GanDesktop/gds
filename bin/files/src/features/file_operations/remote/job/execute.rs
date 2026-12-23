@@ -276,15 +276,11 @@ pub(super) async fn is_into_self(source: &Resource, target: &Resource) -> bool {
     if let (Some(src_addr), Some(dst_addr)) = (source.remote_address(), target.remote_address()) {
         return dst_addr.is_same_or_descendant_of(src_addr);
     }
-    if let (Some(src_path), Some(dst_path)) = (source.local_path(), target.local_path())
-        && let Ok(meta) = tokio::fs::symlink_metadata(src_path).await
-        && meta.is_dir()
-        && let (Ok(canon_src), Ok(canon_dst)) = (
-            tokio::fs::canonicalize(src_path).await,
-            tokio::fs::canonicalize(dst_path.parent().unwrap_or(dst_path)).await,
-        )
-    {
-        return canon_dst.starts_with(&canon_src);
+    if let (Some(src_path), Some(dst_path)) = (source.local_path(), target.local_path()) {
+        let dst_dir = dst_path.parent().unwrap_or(dst_path);
+        return crate::features::file_operations::is_local_dir_into_self_async(src_path, dst_dir)
+            .await
+            .unwrap_or(false);
     }
     false
 }

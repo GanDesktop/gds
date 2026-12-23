@@ -3,6 +3,11 @@ use super::{
     DesktopAppearance, DesktopSnapshot as Snapshot,
     mode::{Contrast, Mode},
 };
+use ashpd::desktop::settings::{
+    ACCENT_COLOR_SCHEME_KEY as ACCENT_COLOR_KEY, APPEARANCE_NAMESPACE as NAMESPACE,
+    COLOR_SCHEME_KEY, CONTRAST_KEY, ColorScheme, Contrast as PortalContrast, Namespace,
+    REDUCED_MOTION_KEY, ReducedMotion, Settings as SettingsProxy,
+};
 use futures_lite::StreamExt as _;
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::watch;
@@ -12,25 +17,22 @@ use zgui::canvas::zgui_color::Color;
 #[cfg(test)]
 mod tests;
 
-const NAMESPACE: &str = "org.freedesktop.appearance";
 const GNOME_INTERFACE_NAMESPACE: &str = "org.gnome.desktop.interface";
 const KDE_ICONS_NAMESPACE: &str = "org.kde.kdeglobals.Icons";
-const REDUCED_MOTION_KEY: &str = "reduced-motion";
-const COLOR_SCHEME_KEY: &str = "color-scheme";
-const ACCENT_COLOR_KEY: &str = "accent-color";
-const CONTRAST_KEY: &str = "contrast";
 const GNOME_ICON_THEME_KEY: &str = "icon-theme";
 const KDE_ICON_THEME_KEY: &str = "Theme";
 const PRIME_TIMEOUT: Duration = Duration::from_millis(300);
 const INITIAL_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
 
-type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+type Settings = HashMap<String, Namespace>;
 
 #[derive(Debug, thiserror::Error)]
 enum ListenerError {
     #[error("portal D-Bus error: {0}")]
     Dbus(#[from] zbus::Error),
+    #[error("settings portal error: {0}")]
+    Portal(#[from] ashpd::Error),
     #[error("appearance portal SettingChanged signal stream closed unexpectedly")]
     StreamClosed,
 }
@@ -78,9 +80,9 @@ pub(crate) async fn prime(
         return;
     }
     let result = tokio::time::timeout(PRIME_TIMEOUT, async {
-        let connection = connect.await?;
-        let proxy = portal_proxy(&connection).await?;
-        read(&proxy).await
+        let connection = connect.await.map_err(ListenerError::from)?;
+        let proxy = SettingsProxy::with_connection(connection).await?;
+        read(&proxy).await.map_err(ListenerError::from)
     })
     .await;
     match result {
@@ -157,42 +159,23 @@ async fn watch_session<Connect, Wait>(
     }
 }
 
-async fn portal_proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy<'_>> {
-    zbus::Proxy::new(
-        connection,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings",
-    )
-    .await
-}
-
 async fn listen_on(
     connection: zbus::Connection,
     sender: &watch::Sender<Option<PortalState>>,
     current: &mut PortalState,
     desktop: &DesktopAppearance,
 ) -> Result<(), ListenerError> {
-    let proxy = portal_proxy(&connection).await?;
+    let proxy = SettingsProxy::with_connection(connection).await?;
     // Subscribe first so a change during the initial read is not lost. ReadAll
     // is available in v1 and avoids the legacy Read method's nested variants.
-    let mut changes = proxy.receive_signal("SettingChanged").await?;
+    let mut changes = proxy.receive_setting_changed().await?;
     publish(&proxy, sender, current, desktop).await?;
-    while let Some(message) = changes.next().await {
-        let (namespace, key, _value): (String, String, OwnedValue) =
-            match message.body().deserialize() {
-                Ok(fields) => fields,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "ignoring malformed appearance portal SettingChanged signal"
-                    );
-                    continue;
-                }
-            };
+    while let Some(setting) = changes.next().await {
+        let namespace = setting.namespace();
+        let key = setting.key();
         let relevant = (namespace == NAMESPACE
             && matches!(
-                key.as_str(),
+                key,
                 REDUCED_MOTION_KEY | COLOR_SCHEME_KEY | ACCENT_COLOR_KEY | CONTRAST_KEY
             ))
             || (namespace == GNOME_INTERFACE_NAMESPACE && key == GNOME_ICON_THEME_KEY)
@@ -214,11 +197,11 @@ async fn listen_on(
 }
 
 async fn publish(
-    proxy: &zbus::Proxy<'_>,
+    proxy: &SettingsProxy,
     sender: &watch::Sender<Option<PortalState>>,
     current: &mut PortalState,
     desktop: &DesktopAppearance,
-) -> zbus::Result<()> {
+) -> Result<(), ashpd::Error> {
     let settings = read(proxy).await?;
     let next = {
         let mut stored = desktop.write();
@@ -241,16 +224,9 @@ async fn publish(
     Ok(())
 }
 
-async fn read(proxy: &zbus::Proxy<'_>) -> zbus::Result<Settings> {
+async fn read(proxy: &SettingsProxy) -> Result<Settings, ashpd::Error> {
     proxy
-        .call(
-            "ReadAll",
-            &(vec![
-                NAMESPACE,
-                GNOME_INTERFACE_NAMESPACE,
-                KDE_ICONS_NAMESPACE,
-            ],),
-        )
+        .read_all(&[NAMESPACE, GNOME_INTERFACE_NAMESPACE, KDE_ICONS_NAMESPACE])
         .await
 }
 
@@ -271,21 +247,24 @@ fn parse_settings(settings: &Settings, previous: &Snapshot) -> Snapshot {
     };
     let reduced_motion = namespace
         .get(REDUCED_MOTION_KEY)
-        .and_then(|value| u32::try_from(value).ok())
-        == Some(1);
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| ReducedMotion::try_from(value).ok())
+        == Some(ReducedMotion::ReducedMotion);
     let color_scheme = namespace
         .get(COLOR_SCHEME_KEY)
-        .and_then(|value| u32::try_from(value).ok())
-        .and_then(|value| match value {
-            1 => Some(Mode::Dark),
-            2 => Some(Mode::Light),
-            _ => None,
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| ColorScheme::try_from(value).ok())
+        .and_then(|scheme| match scheme {
+            ColorScheme::PreferDark => Some(Mode::Dark),
+            ColorScheme::PreferLight => Some(Mode::Light),
+            ColorScheme::NoPreference => None,
         });
     let accent_color = namespace.get(ACCENT_COLOR_KEY).and_then(parse_accent_color);
     let contrast = if namespace
         .get(CONTRAST_KEY)
-        .and_then(|value| u32::try_from(value).ok())
-        == Some(1)
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| PortalContrast::try_from(value).ok())
+        == Some(PortalContrast::High)
     {
         Contrast::More
     } else {

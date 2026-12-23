@@ -1,37 +1,11 @@
 //! Desktop Entry 1.5 `TryExec=` probing and `Exec=` field-code expansion.
 
-use std::{env, ffi::OsString, fs, path::Path};
+use std::{ffi::OsString, path::Path};
 
 /// Check whether a `TryExec=` executable exists and is executable on this system.
 #[must_use]
 pub(crate) fn try_exec_available(program: &str) -> bool {
-    let candidate = Path::new(program);
-    if candidate.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) {
-        return is_executable_file(candidate);
-    }
-    let Some(path_env) = env::var_os("PATH") else {
-        return false;
-    };
-    env::split_paths(&path_env)
-        .map(|dir| dir.join(program))
-        .any(|path| is_executable_file(&path))
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    !program.is_empty() && which::which(program).is_ok()
 }
 
 /// Split and expand a Desktop Entry `Exec=` value (already unescaped for

@@ -162,7 +162,7 @@ pub fn Frame(
         let border_size = frame_node.observe_border_size();
         let fx = zgui::reactive::RenderEffect::new(move |_| {
             if let Some(size) = border_size.get() {
-                let s = frame_node.scale().max(1.0);
+                let s = crate::ui::support::node_scale(&frame_node);
                 let w = size.width.0 / s;
                 let h = size.height.0 / s;
                 if w > 0.0 && (observed_w.get_untracked() - w).abs() > 0.25 {
