@@ -493,3 +493,125 @@ fn notifications_stage_exit_animation_until_animation_end_and_skip_when_reduced_
         })
         .expect("headless notifications motion test ran");
 }
+
+#[test]
+fn clicking_notification_toast_does_not_dismiss_open_popover() {
+    use zgui::geom::{CssPx, DevicePx, Point, Size};
+    use zgui::reactive::{LocalStorage, RwSignal};
+    use zgui::vocab::{PointerAction, PointerButton, PointerEvent};
+    use zgui_ui_primitives::Binding;
+
+    use crate::app::Gds;
+    use crate::service::task_manager::Scope;
+    use crate::ui::popover::AnchoredPopoverProps;
+
+    let open_slot: Rc<RefCell<Option<RwSignal<bool, LocalStorage>>>> = Rc::new(RefCell::new(None));
+    let open_v = Rc::clone(&open_slot);
+    let open_d = Rc::clone(&open_slot);
+    let queue_slot: Rc<RefCell<Option<NotificationQueue>>> = Rc::new(RefCell::new(None));
+    let queue_v = Rc::clone(&queue_slot);
+    let queue_d = Rc::clone(&queue_slot);
+
+    let driver = move |handler: Box<dyn AppHandler>| -> Result<(), PlatformError> {
+        let mut harness = Harness::new(handler);
+        harness.deliver_to_first(SurfaceEvent::Resized(Size::new(
+            DevicePx(640.0),
+            DevicePx(480.0),
+        )));
+        harness.settle(8);
+
+        let open = open_d.borrow().expect("open signal");
+        let queue = queue_d.borrow().expect("notification queue");
+        assert!(open.get_untracked(), "popover should start open");
+
+        // Push a toast into the top-right notification stack (top: 42px, right: 12px).
+        queue.push(Report::new(Level::Info, "Passive toast").autohide(false));
+        harness.settle(8);
+
+        let toast_bounds = queue
+            .runtime
+            .try_with_value(|rt| rt.host_ref)
+            .flatten()
+            .and_then(|node| crate::ui::support::node_css_bounds(&node))
+            .expect("notification stack bounds");
+        let toast_pt = Point::new(
+            CssPx(toast_bounds.origin.x.0 + toast_bounds.size.width.0 * 0.5),
+            CssPx(toast_bounds.origin.y.0 + toast_bounds.size.height.0 * 0.5),
+        );
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(toast_pt).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Released,
+            event: PointerEvent::mouse(toast_pt).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.settle(8);
+        assert!(
+            open.get_untracked(),
+            "clicking a passive OverlayLayer::Toast notification must not dismiss an open popover"
+        );
+
+        // Clicking empty canvas outside both popover and toast still dismisses the popover.
+        let outside_pt = Point::new(CssPx(20.0), CssPx(440.0));
+        harness.deliver_to_first(SurfaceEvent::Pointer {
+            action: PointerAction::Pressed,
+            event: PointerEvent::mouse(outside_pt).with_button(PointerButton::Primary),
+            modifiers: Modifiers::NONE,
+            timestamp: Timestamp::ORIGIN,
+        });
+        harness.settle(8);
+        assert!(
+            !open.get_untracked(),
+            "clicking outside both popover and toast must still dismiss the popover"
+        );
+
+        harness.shut_down();
+        Ok(())
+    };
+
+    zgui::app()
+        .with_title("gds-notifications-passive-layer-test")
+        .with_size(640.0, 480.0)
+        .with_renderer(Box::new(noop_renderer))
+        .run_on(driver, move || {
+            let gds = Gds::try_current().unwrap_or_else(|| Gds::install(Scope::default()));
+            gds.appearance().motion().set_enabled(false);
+            let _ = gds.appearance().install_window_sheet();
+            let open = RwSignal::new_local(true);
+            let anchor = NodeRef::new();
+            *open_v.borrow_mut() = Some(open);
+            let q = Rc::clone(&queue_v);
+            view! {
+                NotificationHost {
+                    {{
+                        *q.borrow_mut() = NotificationQueue::current();
+                        view! {
+                            box(style:width = "640px", style:height = "480px") {
+                                box(
+                                    node_ref = anchor,
+                                    style:width = "80px",
+                                    style:height = "28px",
+                                ) {
+                                    "Anchor"
+                                }
+                                AnchoredPopover(
+                                    anchor = anchor,
+                                    open = Binding::from(open),
+                                ) {
+                                    box(style:width = "120px", style:height = "60px") {
+                                        "Popover body"
+                                    }
+                                }
+                            }
+                        }
+                    }}
+                }
+            }
+        })
+        .expect("headless passive toast layer test ran");
+}

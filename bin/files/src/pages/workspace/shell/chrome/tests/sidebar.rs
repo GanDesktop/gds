@@ -997,6 +997,7 @@ fn sidebar_split_dividers_resize_quick_access_and_volumes_and_survive_accordion(
                 let mut items: Vec<_> = collect_live_role(&surface, Role::Splitter)
                     .into_iter()
                     .map(|(b, _)| b)
+                    .filter(|b| b.label.contains("Resize sidebar"))
                     .collect();
                 items.sort_by(|a, b| a.center_y().total_cmp(&b.center_y()));
                 items

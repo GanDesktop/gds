@@ -6,14 +6,13 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gds::i18n;
 use gds::service::file_tags;
-use gds::ui::feedback::tooltip::HintTooltipProps;
-use gds::ui::{TagProps, TagSize};
+use gds::ui::field::{ChipAppearance, ChipInputShellProps, ChipItem};
+use gds::ui::{TagSize, TagTone};
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, Owner, RwSignal, Signal, UnsyncCallback};
-use zgui::view::{FrameHandle, current_host, install_stylesheet, request_frame};
+use zgui::view::{ListenerOptions, current_host, events, install_stylesheet};
 use zgui::vocab::{Key, Modifiers, NamedKey};
 use zgui::{include_css, view};
-use zgui_ui::InputProps;
 use zgui_ui_primitives::Binding;
 
 #[cfg(unix)]
@@ -24,6 +23,7 @@ use crate::pages::workspace::{
 };
 
 use super::editor::{StepOutcome, TabPhase};
+use super::tab::{DeferredFocus, TabPhaseSignal, phase_feedback_view};
 use history::{History, Snapshot};
 
 const TAGS_SHEET: &str = "gds-files-workspace-tags";
@@ -60,14 +60,13 @@ struct TagEditorInner {
     ctx: WeakContext,
     owner: Owner,
     path: RefCell<PathBuf>,
-    input_ref: NodeRef,
+    focus: DeferredFocus,
     draft: RwSignal<String, LocalStorage>,
     tags: RwSignal<Vec<String>, LocalStorage>,
     original: RefCell<Vec<String>>,
     history: RefCell<History>,
-    phase: RwSignal<TabPhase, LocalStorage>,
+    phase: TabPhaseSignal,
     ime: ImeComposition,
-    pending_focus: RefCell<Option<FrameHandle>>,
 }
 
 #[derive(Clone)]
@@ -80,14 +79,13 @@ impl TagEditor {
                 ctx: ctx.downgrade(),
                 owner: owner.clone(),
                 path: RefCell::new(path.clone()),
-                input_ref: NodeRef::new(),
+                focus: DeferredFocus::new(),
                 draft: RwSignal::new_local(String::new()),
                 tags: RwSignal::new_local(Vec::new()),
                 original: RefCell::new(Vec::new()),
                 history: RefCell::new(History::default()),
-                phase: RwSignal::new_local(TabPhase::Loading),
+                phase: TabPhaseSignal::new(TabPhase::Loading),
                 ime: ImeComposition::new(),
-                pending_focus: RefCell::new(None),
             })
         });
         let editor = Self(inner);
@@ -114,13 +112,13 @@ impl TagEditor {
                         *target.0.original.borrow_mut() = loaded.clone();
                         *target.0.history.borrow_mut() = History::with_tags(loaded.clone());
                         let _ = target.0.tags.try_set(loaded);
-                        let _ = target.0.phase.try_set(TabPhase::Ready { error: None });
+                        target.0.phase.set_ready();
                         if auto_focus {
                             target.focus();
                         }
                     }
                     Err(message) => {
-                        let _ = target.0.phase.try_set(TabPhase::Unavailable(message));
+                        target.0.phase.set_unavailable(message);
                     }
                 }
             },
@@ -129,10 +127,7 @@ impl TagEditor {
     }
 
     fn editable(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_ready)
-            .unwrap_or(false)
+        self.0.phase.is_ready_untracked()
     }
 
     pub(super) fn set_path(&self, path: PathBuf) {
@@ -140,29 +135,23 @@ impl TagEditor {
     }
 
     pub(super) fn is_loading(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_loading).unwrap_or(false)
+        self.0.phase.is_loading()
     }
 
     pub(super) fn is_saving(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_saving).unwrap_or(false)
+        self.0.phase.is_saving()
     }
 
     pub(super) fn is_saving_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_saving)
-            .unwrap_or(false)
+        self.0.phase.is_saving_untracked()
     }
 
     pub(super) fn available(&self) -> bool {
-        self.0.phase.try_with(TabPhase::is_ready).unwrap_or(false)
+        self.0.phase.is_ready()
     }
 
     pub(super) fn available_untracked(&self) -> bool {
-        self.0
-            .phase
-            .try_with_untracked(TabPhase::is_ready)
-            .unwrap_or(false)
+        self.0.phase.is_ready_untracked()
     }
 
     pub(super) fn has_changes_untracked(&self) -> bool {
@@ -187,19 +176,7 @@ impl TagEditor {
     }
 
     pub(super) fn focus(&self) {
-        if self.0.input_ref.is_bound() {
-            self.0.input_ref.focus();
-            return;
-        }
-        let weak = Rc::downgrade(&self.0);
-        let handle = self.0.owner.with(|| {
-            request_frame(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    inner.input_ref.focus();
-                }
-            })
-        });
-        *self.0.pending_focus.borrow_mut() = Some(handle);
+        self.0.focus.focus(&self.0.owner);
     }
 
     fn record_input(&self, value: String) {
@@ -209,7 +186,8 @@ impl TagEditor {
         }
         let selection = self
             .0
-            .input_ref
+            .focus
+            .node()
             .selection()
             .unwrap_or(value.len()..value.len());
         let tags = self.0.tags.try_get_untracked().unwrap_or_default();
@@ -225,15 +203,16 @@ impl TagEditor {
                 true,
             );
         }
-        let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
+        self.0.phase.set_ready();
     }
 
     fn restore_snapshot(&self, snapshot: Snapshot) {
         let _ = self.0.tags.try_set(snapshot.tags);
         let _ = self.0.draft.try_set(snapshot.draft.clone());
-        self.0.input_ref.set_value(&snapshot.draft);
-        self.0.input_ref.set_selection(snapshot.selection);
-        let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
+        let input = self.0.focus.node();
+        input.set_value(&snapshot.draft);
+        input.set_selection(snapshot.selection);
+        self.0.phase.set_ready();
     }
 
     fn add(&self) -> Result<bool, String> {
@@ -244,16 +223,15 @@ impl TagEditor {
         let parsed = match parse_draft_tags(&raw) {
             Ok(parsed) => parsed,
             Err(msg) => {
-                let _ = self.0.phase.try_set(TabPhase::Ready {
-                    error: Some(msg.clone()),
-                });
+                self.0.phase.set_error(Some(msg.clone()));
                 return Err(msg);
             }
         };
+        let input = self.0.focus.node();
         if parsed.is_empty() {
             let _ = self.0.draft.try_set(String::new());
-            self.0.input_ref.set_value("");
-            self.0.input_ref.set_selection(0..0);
+            input.set_value("");
+            input.set_selection(0..0);
             self.0.history.borrow_mut().break_typing();
             return Ok(false);
         }
@@ -277,9 +255,9 @@ impl TagEditor {
         }
         let _ = self.0.tags.try_set(tags);
         let _ = self.0.draft.try_set(String::new());
-        self.0.input_ref.set_value("");
-        self.0.input_ref.set_selection(0..0);
-        let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
+        input.set_value("");
+        input.set_selection(0..0);
+        self.0.phase.set_ready();
         Ok(true)
     }
 
@@ -296,7 +274,8 @@ impl TagEditor {
         let draft = self.0.draft.try_get_untracked().unwrap_or_default();
         let selection = self
             .0
-            .input_ref
+            .focus
+            .node()
             .selection()
             .unwrap_or(draft.len()..draft.len());
         {
@@ -312,7 +291,7 @@ impl TagEditor {
             );
         }
         let _ = self.0.tags.try_set(tags);
-        let _ = self.0.phase.try_set(TabPhase::Ready { error: None });
+        self.0.phase.set_ready();
     }
 
     fn handle_key(&self, event: &mut zgui::view::EventCx<'_, zgui::view::events::KeyDown>) {
@@ -403,7 +382,7 @@ impl TagEditor {
         let save_path = self.0.path.borrow().clone();
         let weak = Rc::downgrade(&self.0);
 
-        let _ = self.0.phase.try_set(TabPhase::Saving);
+        self.0.phase.set_saving();
 
         let done = RefCell::new(Some(Box::new(on_done) as Box<dyn FnOnce(StepOutcome)>));
         ctx.blocking(
@@ -429,15 +408,13 @@ impl TagEditor {
                 match result {
                     Ok(saved) => {
                         *target.0.original.borrow_mut() = saved;
-                        let _ = target.0.phase.try_set(TabPhase::Ready { error: None });
+                        target.0.phase.set_ready();
                         if let Some(callback) = done.borrow_mut().take() {
                             callback(StepOutcome::Saved);
                         }
                     }
                     Err(message) => {
-                        let _ = target.0.phase.try_set(TabPhase::Ready {
-                            error: Some(message),
-                        });
+                        target.0.phase.set_error(Some(message));
                         if let Some(callback) = done.borrow_mut().take() {
                             callback(StepOutcome::Failed { committed: false });
                         }
@@ -447,108 +424,86 @@ impl TagEditor {
         );
     }
 
-    fn chip(&self, tag: String) -> AnyView {
-        let tooltip_tag = tag.clone();
-        let display = tag.clone();
-        let remove_tag = tag;
-        let editor = self.clone();
-        let disabled = Signal::derive_local(move || editor.is_saving());
-        let remove_editor = self.clone();
-
-        AnyView::new(view! {
-            box(class = "gds-files-tag-chip-wrap") {
-                HintTooltip(text = tooltip_tag) {
-                    Tag(
-                        size = TagSize::Sm,
-                        closable = true,
-                        disabled = disabled,
-                        close_label = Signal::derive_local(|| i18n::text("tags-remove")),
-                        class = "gds-files-tag-chip",
-                        on_close = UnsyncCallback::new(move |()| {
-                            remove_editor.remove(&remove_tag);
-                            remove_editor.focus();
-                        }),
-                        on:click = |ev: &mut zgui::view::EventCx<'_, zgui::view::events::Click>| {
-                            ev.stop_propagation();
-                        },
-                    ) {
-                        {display}
-                    }
-                }
-            }
-        })
-    }
-
     pub(super) fn fields(&self) -> AnyView {
         install_tags_stylesheet();
         let tags_sig = self.0.tags;
         let draft_sig = self.0.draft;
         let phase_sig = self.0.phase;
         self.0.ime.reset();
-        let ime_attrs = self.0.ime.attrs();
-        let input_ref = self.0.input_ref;
+        let input_ref = self.0.focus.node();
 
-        let disabled =
-            Signal::derive_local(move || !phase_sig.try_with(TabPhase::is_ready).unwrap_or(false));
-        let invalid = Signal::derive_local(move || {
-            phase_sig
-                .try_with(|phase| phase.error().is_some())
-                .unwrap_or(false)
-        });
+        let disabled = phase_sig.not_ready_signal();
+        let invalid = phase_sig.invalid_signal();
         let draft_value = Signal::derive_local(move || draft_sig.try_get().unwrap_or_default());
+        let chips = Signal::derive_local(move || {
+            tags_sig
+                .try_get()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|label| ChipItem {
+                    label,
+                    dot_color: None,
+                })
+                .collect()
+        });
 
-        let chips_editor = self.clone();
+        let remove_editor = self.clone();
         let input_editor = self.clone();
         let key_editor = self.clone();
-        let field_focus_editor = self.clone();
+        let entry_attrs = self.0.ime.attrs().listener(
+            events::KEY_DOWN,
+            ListenerOptions::DEFAULT,
+            move |ev: &mut EventCx<'_, events::KeyDown>| key_editor.handle_key(ev),
+        );
+
+        let shell = view! {
+            ChipInputShell(
+                chips = chips,
+                on_remove = UnsyncCallback::new(move |idx: usize| {
+                    if let Some(tag) = tags_sig
+                        .try_get_untracked()
+                        .and_then(|tags| tags.get(idx).cloned())
+                    {
+                        remove_editor.remove(&tag);
+                    }
+                }),
+                entry_value = Binding::controlled(draft_value, move |next| {
+                    input_editor.record_input(next);
+                }),
+                entry_ref = input_ref,
+                shell_class = "gds-files-tag-editor__field",
+                entry_class = "gds-files-tag-editor__inline-input",
+                chip_appearance = {
+                    ChipAppearance {
+                        tone: TagTone::Default,
+                        size: TagSize::Sm,
+                        chip_class: Some("gds-files-tag-chip"),
+                        wrap_class: Some("gds-files-tag-chip-wrap"),
+                        tooltip: true,
+                    }
+                },
+                close_label = Some(Signal::derive_local(|| i18n::text("tags-remove"))),
+                keep_placeholder = true,
+                focus_on_remove = true,
+                disabled = disabled,
+                invalid = invalid,
+                placeholder = Some(Signal::derive_local(|| i18n::text("tags-add-placeholder"))),
+                entry_attrs = entry_attrs,
+            )
+        };
+        let feedback = phase_feedback_view(
+            phase_sig,
+            "gds-files-tag-editor__error",
+            "gds-files-tag-editor__status",
+            Some("tags-loading"),
+            Some("tags-saving"),
+            None,
+        );
 
         AnyView::new(view! {
             column(class = "gds-files-tag-editor") {
-                box(
-                    class = "gds-files-tag-editor__field",
-                    attr:data-invalid = move || invalid.get().then(|| "true".to_owned()),
-                    attr:data-disabled = move || disabled.get().then(|| "true".to_owned()),
-                    on:click = move |_| {
-                        if !disabled.get_untracked() {
-                            field_focus_editor.focus();
-                        }
-                    },
-                ) {
-                    {move || {
-                        tags_sig
-                            .try_get()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|tag| chips_editor.chip(tag))
-                            .collect::<Vec<_>>()
-                    }}
-                    Input(
-                        class = "gds-files-tag-editor__inline-input",
-                        node_ref = input_ref,
-                        placeholder = i18n::text("tags-add-placeholder"),
-                        disabled = disabled,
-                        invalid = invalid,
-                        value = Binding::controlled(draft_value, move |next| {
-                            input_editor.record_input(next);
-                        }),
-                        {..ime_attrs},
-                        on:key_down = move |ev| key_editor.handle_key(ev),
-                    )
-                }
-                {move || match phase_sig.try_get() {
-                    Some(TabPhase::Loading) => Some(AnyView::new(view! {
-                        text(class = "gds-files-tag-editor__status") {{i18n::text("tags-loading")}}
-                    })),
-                    Some(TabPhase::Saving) => Some(AnyView::new(view! {
-                        text(class = "gds-files-tag-editor__status") {{i18n::text("tags-saving")}}
-                    })),
-                    Some(TabPhase::Unavailable(err)) | Some(TabPhase::Ready { error: Some(err) }) => {
-                        Some(AnyView::new(view! {
-                            text(class = "gds-files-tag-editor__error") {{err}}
-                        }))
-                    }
-                    Some(TabPhase::Ready { error: None }) | None => None,
-                }}
+                {shell}
+                {feedback}
             }
         })
     }

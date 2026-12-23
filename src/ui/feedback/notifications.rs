@@ -839,6 +839,11 @@ pub fn NotificationHost(children: Children) -> impl IntoView {
     let host_ref = NodeRef::new();
     let column_ref = NodeRef::new();
     queue.register_host_ref(column_ref);
+    {
+        let stack = zgui_ui_primitives::dismiss::LayerStack::current();
+        let layer = stack.push_passive(OverlayLayer::Toast, column_ref);
+        on_cleanup_local(move || stack.pop(layer));
+    }
     if let (Some(app), Some(window)) = (Gds::try_current(), try_use_window()) {
         app.ui().notifications().register(window, queue);
     }

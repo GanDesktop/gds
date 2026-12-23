@@ -16,7 +16,7 @@ use zgui::reactive::{
     RenderEffect, RwSignal, Signal, UnsyncCallback, enter_non_reactive_zone, on_cleanup_local,
 };
 use zgui::view::{CustomPropertyName, Scoped, current_host, events, install_stylesheet};
-use zgui::vocab::{PointerButton, Role, SharedString};
+use zgui::vocab::{Key, Modifiers, NamedKey, Orientation, PointerButton, Role, SharedString};
 use zgui::{include_css, view};
 use zgui_ui::VirtualListProps;
 use zgui_ui_primitives::Binding;
@@ -56,6 +56,8 @@ pub(super) fn install_list_stylesheet() {
 }
 
 const MAX_COLUMN_WIDTH: f32 = 900.0;
+const COLUMN_KEY_STEP: f32 = 16.0;
+const COLUMN_KEY_LARGE_STEP: f32 = 48.0;
 
 #[derive(Clone, PartialEq)]
 enum HeaderStructure {
@@ -234,6 +236,22 @@ fn table_width(ctx: &Context) -> f32 {
     content_columns_width(ctx).max(Geometry(ctx).table_viewport_width())
 }
 
+fn persist_column_widths(ctx: &Context) {
+    let widths = ctx
+        .chrome()
+        .column_widths
+        .get_untracked()
+        .into_iter()
+        .map(|(col, width)| (col.id().to_owned(), width))
+        .collect();
+    ctx.update(|state| {
+        state
+            .places
+            .set_widths(state.tab().navigation.location().clone(), widths);
+    });
+    ctx.save_places();
+}
+
 fn pointer_inside_node(node: NodeRef, x: f32, y: f32) -> Option<bool> {
     let bounds = gds::ui::support::node_css_bounds(&node)?;
     let left = bounds.origin.x.0;
@@ -283,6 +301,22 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
     }
 
     let label_text = i18n::text(column.label_id());
+    let min_width = column_min_width(column);
+    let splitter_width = local_memo({
+        let ctx = ctx.clone();
+        move || column_width(&ctx, column)
+    });
+    let splitter_label = label_text.clone();
+    let splitter_attrs = Attrs::new().a11y_from(
+        A11yBinding::new(Role::Splitter)
+            .orientation(Orientation::Vertical)
+            .label(move || SharedString::from(splitter_label.clone()))
+            .numeric_value(move || f64::from(splitter_width.get()))
+            .step(move |a11y| {
+                a11y.numeric_range(f64::from(min_width), f64::from(MAX_COLUMN_WIDTH))
+                    .numeric_step(f64::from(COLUMN_KEY_STEP))
+            }),
+    );
     let sort_state = if !sortable {
         HeaderSortState::Unsortable
     } else if active {
@@ -324,6 +358,48 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
             box(
                 node_ref = resize_ref,
                 class = "gds-files-header-resize",
+                tabindex = Focus::Sequential,
+                {..splitter_attrs},
+                on:key_down = {
+                    let c = ctx.clone();
+                    move |ev: &mut EventCx<'_, events::KeyDown>| {
+                        if ev.modifiers.contains(Modifiers::CONTROL)
+                            || ev.modifiers.contains(Modifiers::ALT)
+                            || ev.modifiers.contains(Modifiers::META)
+                        {
+                            return;
+                        }
+                        let step = if ev.modifiers.contains(Modifiers::SHIFT) {
+                            COLUMN_KEY_LARGE_STEP
+                        } else {
+                            COLUMN_KEY_STEP
+                        };
+                        let current = column_width_untracked(&c, column);
+                        let next = match ev.key {
+                            Key::Named(NamedKey::ArrowLeft) => {
+                                (current - step).clamp(min_width, MAX_COLUMN_WIDTH)
+                            }
+                            Key::Named(NamedKey::ArrowRight) => {
+                                (current + step).clamp(min_width, MAX_COLUMN_WIDTH)
+                            }
+                            Key::Named(NamedKey::Home) if !ev.modifiers.contains(Modifiers::SHIFT) => {
+                                min_width
+                            }
+                            Key::Named(NamedKey::End) if !ev.modifiers.contains(Modifiers::SHIFT) => {
+                                MAX_COLUMN_WIDTH
+                            }
+                            _ => return,
+                        };
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        if (next - current).abs() > f32::EPSILON {
+                            c.chrome().column_widths.update(|widths| {
+                                widths.insert(column, next);
+                            });
+                            persist_column_widths(&c);
+                        }
+                    }
+                },
                 on:pointer_down = {
                     let win = window.clone();
                     move |ev: &mut EventCx<'_, events::PointerDown>| {
@@ -349,7 +425,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
                         c.chrome().column_widths.update(|widths| {
                             widths.insert(
                                 column,
-                                (base_w + delta).clamp(column_min_width(column), MAX_COLUMN_WIDTH),
+                                (base_w + delta).clamp(min_width, MAX_COLUMN_WIDTH),
                             );
                         });
                     }
@@ -373,18 +449,7 @@ fn column_header(ctx: &Context, column: Column) -> AnyView {
                             {
                                 w.set_cursor(CursorStyle::Default);
                             }
-                            let widths = resize_end
-                                .chrome().column_widths
-                                .get_untracked()
-                                .into_iter()
-                                .map(|(col, width)| (col.id().to_owned(), width))
-                                .collect();
-                            resize_end.update(|state| {
-                                state
-                                    .places
-                                    .set_widths(state.tab().navigation.location().clone(), widths);
-                            });
-                            resize_end.save_places();
+                            persist_column_widths(&resize_end);
                         }
                     }
                 },
@@ -438,7 +503,7 @@ pub(super) fn attach_list_scroll_observer(ctx: &Context) {
     let scroll_fx = RenderEffect::new(move |_| {
         let pos = scroll_obs.get();
         if pos.scrollport.width.0 > 0.0 || pos.scrollport.height.0 > 0.0 {
-            let s = list_node.scale().max(1.0);
+            let s = gds::ui::support::node_scale(&list_node);
             EnrichmentRunner(&ctx).viewport_changed(Point::new(
                 CssPx(pos.offset.x.0 / s),
                 CssPx(pos.offset.y.0 / s),

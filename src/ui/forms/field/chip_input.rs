@@ -11,12 +11,35 @@ use zgui_ui_primitives::{Binding, Controllable};
 
 use super::quote_css_string;
 use crate::ui::badge::{TagProps, TagSize, TagTone};
+use crate::ui::tooltip::HintTooltipProps;
 
 /// Display model for one removable chip rendered inside [`ChipInputShell`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ChipItem {
-    pub(super) label: String,
-    pub(super) dot_color: Option<String>,
+pub struct ChipItem {
+    pub label: String,
+    pub dot_color: Option<String>,
+}
+
+/// Visual presentation for removable chips rendered inside [`ChipInputShell`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChipAppearance {
+    pub tone: TagTone,
+    pub size: TagSize,
+    pub chip_class: Option<&'static str>,
+    pub wrap_class: Option<&'static str>,
+    pub tooltip: bool,
+}
+
+impl Default for ChipAppearance {
+    fn default() -> Self {
+        Self {
+            tone: TagTone::Secondary,
+            size: TagSize::Xs,
+            chip_class: None,
+            wrap_class: None,
+            tooltip: false,
+        }
+    }
 }
 
 /// Pops the last selected chip on `Backspace` when the inline entry draft is empty.
@@ -42,7 +65,7 @@ pub(super) fn handle_backspace_pop_chip(
 /// empty-only placeholder display, focus forwarding, and optional trailing adornment.
 #[allow(clippy::too_many_arguments)]
 #[component]
-pub(super) fn ChipInputShell(
+pub fn ChipInputShell(
     chips: Signal<Vec<ChipItem>, LocalStorage>,
     on_remove: UnsyncCallback<usize>,
     entry_value: Binding<String>,
@@ -50,6 +73,10 @@ pub(super) fn ChipInputShell(
     shell_class: &'static str,
     #[prop(optional)] chips_class: Option<&'static str>,
     entry_class: &'static str,
+    #[prop(default = ChipAppearance::default())] chip_appearance: ChipAppearance,
+    #[prop(optional)] close_label: Option<Signal<String, LocalStorage>>,
+    #[prop(default = false)] keep_placeholder: bool,
+    #[prop(default = false)] focus_on_remove: bool,
     #[prop(default = false)] compact: bool,
     disabled: Signal<bool, LocalStorage>,
     invalid: Signal<bool, LocalStorage>,
@@ -81,7 +108,7 @@ pub(super) fn ChipInputShell(
             .custom_property(
                 CustomPropertyName::new("zui-field-placeholder"),
                 move || {
-                    let show = chips.with(Vec::is_empty);
+                    let show = keep_placeholder || chips.with(Vec::is_empty);
                     Some(if show {
                         quote_css_string(&ph.get())
                     } else {
@@ -99,22 +126,69 @@ pub(super) fn ChipInputShell(
 
     let chips_view = move || {
         let is_disabled = disabled.get();
+        let chip_cls = chip_appearance.chip_class.unwrap_or_default();
         chips
             .get()
             .into_iter()
             .enumerate()
             .map(|(idx, chip)| {
-                AnyView::new(view! {
-                    Tag(
-                        tone = TagTone::Secondary,
-                        size = TagSize::Xs,
-                        dot_color = Signal::stored_local(chip.dot_color),
-                        closable = Signal::stored_local(!is_disabled),
-                        on_close = UnsyncCallback::new(move |()| on_remove.run(idx)),
-                    ) {
-                        {chip.label}
+                let tooltip_text = chip.label.clone();
+                let on_chip_close = UnsyncCallback::new(move |()| {
+                    on_remove.run(idx);
+                    if focus_on_remove {
+                        entry_ref.focus();
                     }
-                })
+                });
+                let tag_view = match close_label {
+                    Some(lbl) => AnyView::new(view! {
+                        Tag(
+                            tone = chip_appearance.tone,
+                            size = chip_appearance.size,
+                            dot_color = Signal::stored_local(chip.dot_color),
+                            closable = Signal::stored_local(!is_disabled),
+                            close_label = lbl,
+                            class = chip_cls,
+                            on_close = on_chip_close,
+                            on:click = |ev: &mut EventCx<'_, events::Click>| {
+                                ev.stop_propagation();
+                            },
+                        ) {
+                            {chip.label}
+                        }
+                    }),
+                    None => AnyView::new(view! {
+                        Tag(
+                            tone = chip_appearance.tone,
+                            size = chip_appearance.size,
+                            dot_color = Signal::stored_local(chip.dot_color),
+                            closable = Signal::stored_local(!is_disabled),
+                            class = chip_cls,
+                            on_close = on_chip_close,
+                            on:click = |ev: &mut EventCx<'_, events::Click>| {
+                                ev.stop_propagation();
+                            },
+                        ) {
+                            {chip.label}
+                        }
+                    }),
+                };
+                let inner = if chip_appearance.tooltip {
+                    AnyView::new(view! {
+                        HintTooltip(text = tooltip_text) {
+                            {tag_view}
+                        }
+                    })
+                } else {
+                    tag_view
+                };
+                match chip_appearance.wrap_class {
+                    Some(wrap_cls) => AnyView::new(view! {
+                        box(class = wrap_cls) {
+                            {inner}
+                        }
+                    }),
+                    None => inner,
+                }
             })
             .collect::<Vec<_>>()
     };

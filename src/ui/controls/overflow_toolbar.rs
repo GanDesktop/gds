@@ -3,13 +3,13 @@
 use zgui::prelude::*;
 use zgui::reactive::{LocalStorage, RwSignal, Signal, UnsyncCallback};
 use zgui::view::current_host;
-use zgui::vocab::{Key, NamedKey, Role};
+use zgui::vocab::{HasPopup, Role};
 use zgui::{component, include_css, view};
 use zgui_ui_primitives::{Align, Binding, Placement, Side};
 
 use crate::ui::button::{ButtonProps, ButtonSize, ButtonVariant, IconButtonProps};
-use crate::ui::icon::{IconName, IconProps};
-use crate::ui::popover::AnchoredPopoverProps;
+use crate::ui::icon::IconName;
+use crate::ui::menu::{AnchoredMenuProps, MenuEntry, MenuIcon, render_entries};
 use crate::ui::support::i18n_text_or;
 
 const OVERFLOW_SHEET: &str = "gds-ui-overflow-toolbar";
@@ -158,7 +158,19 @@ pub fn OverflowToolbar(
                 if overflow_count == 0 {
                     return AnyView::new(());
                 }
-                let hidden: Vec<OverflowAction> = all.into_iter().skip(vis_count).collect();
+                let entries: Vec<MenuEntry> = all
+                    .into_iter()
+                    .skip(vis_count)
+                    .map(|act| MenuEntry::Item {
+                        label: act.label,
+                        icon: act.icon.map(MenuIcon::from),
+                        tooltip: None,
+                        shortcut: None,
+                        disabled: act.disabled,
+                        destructive: act.destructive || act.variant == ButtonVariant::Destructive,
+                        on_select: act.on_click,
+                    })
+                    .collect();
                 AnyView::new(view! {
                     box(class = "gds-overflow-toolbar__more") {
                         IconButton(
@@ -169,62 +181,16 @@ pub fn OverflowToolbar(
                             class = if size == ButtonSize::Md { "gds-overflow-toolbar__more-btn--md" } else { "" },
                             label = resolved_more,
                             toggled = Signal::derive_local(move || menu_open.get()),
+                            a11y:has_popup = HasPopup::Menu,
+                            a11y:expanded = move || menu_open.get(),
                             on:click = move |_| menu_open.update(|o| *o = !*o),
                         )
-                        AnchoredPopover(
+                        AnchoredMenu(
                             anchor = more_anchor,
                             open = open_bind,
-                            placement = Signal::stored_local(Placement::new(Side::Bottom, Align::End)),
-                            label = resolved_more,
-                            class = "gds-overflow-toolbar__popover",
+                            placement = Placement::new(Side::Bottom, Align::End),
                         ) {
-                            column(class = "gds-overflow-toolbar__list") {
-                                {hidden
-                                    .iter()
-                                    .cloned()
-                                    .map(|act| {
-                                        let cb = act.on_click;
-                                        let dis = act.disabled;
-                                        let destructive =
-                                            act.destructive || act.variant == ButtonVariant::Destructive;
-                                        let lbl = act.label;
-                                        let a11y_lbl = lbl.clone();
-                                        let item_attrs = Attrs::new()
-                                            .state(UiState::DISABLED, dis);
-                                        AnyView::new(view! {
-                                            control(
-                                                class = "gds-overflow-toolbar__item",
-                                                tabindex = if dis { Focus::Programmatic } else { Focus::Sequential },
-                                                attr:data-disabled = dis.then(|| "true".to_owned()),
-                                                attr:data-destructive = destructive.then(|| "true".to_owned()),
-                                                a11y:role = Role::MenuItem,
-                                                a11y:label = a11y_lbl,
-                                                a11y:disabled = dis,
-                                                {..item_attrs},
-                                                on:click = move |_| {
-                                                    if !dis {
-                                                        menu_open.set(false);
-                                                        cb.run(());
-                                                    }
-                                                },
-                                                on:key_down = move |ev: &mut EventCx<'_, events::KeyDown>| {
-                                                    if !dis && matches!(ev.key, Key::Named(NamedKey::Enter | NamedKey::Space)) {
-                                                        ev.prevent_default();
-                                                        ev.stop_propagation();
-                                                        menu_open.set(false);
-                                                        cb.run(());
-                                                    }
-                                                },
-                                            ) {
-                                                {act.icon.map(|ic| AnyView::new(view! {
-                                                    Icon(name = ic, size = 14.0)
-                                                }))}
-                                                text(class = "gds-overflow-toolbar__item-label") { {lbl} }
-                                            }
-                                        })
-                                    })
-                                    .collect::<Vec<_>>()}
-                            }
+                            {render_entries(entries.clone())}
                         }
                     }
                 })

@@ -12,7 +12,8 @@ use zgui::geom::{CssPx, DevicePx, Point, Size};
 use zgui::platform::{AppHandler, PlatformError, SurfaceEvent};
 use zgui::prelude::GetUntracked;
 use zgui::vocab::{
-    KeyEvent, Modifiers, PointerAction, PointerButton, PointerEvent, Role, Timestamp,
+    KeyEvent, KeyState, Modifiers, NamedKey, PhysicalKey, PointerAction, PointerButton,
+    PointerEvent, Role, Timestamp,
 };
 use zgui_platform_headless::Harness;
 
@@ -184,6 +185,44 @@ fn column_header_resize_drag_tracks_continuous_pointer_moves_without_losing_capt
             (column_width(&browser, Column::Name) - (initial + 180.0)).abs() < 0.5,
             "PointerCancel must restore pre-drag width ({:.1})",
             initial + 180.0
+        );
+        assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
+
+        // Keyboard resize on the Role::Splitter handle: ArrowRight (+16px), Shift+ArrowLeft (-48px),
+        // Home (min width 180px), and End (max width 900px).
+        resize_node.focus();
+        harness.settle(4);
+        let send_resize_key =
+            |harness: &mut Harness<Box<dyn AppHandler>>, key: NamedKey, modifiers: Modifiers| {
+                harness.deliver_to_first(SurfaceEvent::Key {
+                    state: KeyState::Pressed,
+                    event: KeyEvent::named(key, PhysicalKey::Unidentified(0)),
+                    modifiers,
+                    timestamp: Timestamp::ORIGIN,
+                });
+                harness.settle(4);
+            };
+
+        let before_kb = column_width_untracked(&browser, Column::Name);
+        send_resize_key(&mut harness, NamedKey::ArrowRight, Modifiers::NONE);
+        assert!(
+            (column_width(&browser, Column::Name) - (before_kb + 16.0)).abs() < 0.5,
+            "ArrowRight on column splitter must widen by 16px"
+        );
+        send_resize_key(&mut harness, NamedKey::ArrowLeft, Modifiers::SHIFT);
+        assert!(
+            (column_width(&browser, Column::Name) - (before_kb + 16.0 - 48.0)).abs() < 0.5,
+            "Shift+ArrowLeft on column splitter must narrow by 48px"
+        );
+        send_resize_key(&mut harness, NamedKey::Home, Modifiers::NONE);
+        assert!(
+            (column_width(&browser, Column::Name) - 180.0).abs() < 0.5,
+            "Home on Column::Name splitter must clamp to min width (180px)"
+        );
+        send_resize_key(&mut harness, NamedKey::End, Modifiers::NONE);
+        assert!(
+            (column_width(&browser, Column::Name) - 900.0).abs() < 0.5,
+            "End on Column::Name splitter must clamp to max width (900px)"
         );
         assert_directory_header_and_row_cell_parity(&browser, &[0, 1]);
 

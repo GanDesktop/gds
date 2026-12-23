@@ -60,8 +60,12 @@ pub(super) fn capture_p0_p1(ctx: &mut Session<'_>, out_dir: &Path) -> Result<()>
     ctx.controller.set_view(CalendarView::Week);
     clear_toasts(ctx.harness);
     ctx.controller.toggle_command_palette();
+    let sync_matches = {
+        let _non_reactive = zgui::reactive::enter_non_reactive_zone();
+        ctx.controller.search_palette_items("sync")
+    };
     ensure!(
-        !ctx.controller.search_palette_items("sync").is_empty(),
+        !sync_matches.is_empty(),
         "Command palette search for \"sync\" must return matches"
     );
     ctx.capture("25-command-palette-dark-wide", out_dir)?;

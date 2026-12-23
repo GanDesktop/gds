@@ -5,9 +5,9 @@ mod tests;
 
 use zgui::prelude::*;
 use zgui::reactive::{
-    LocalStorage, RenderEffect, RwSignal, Signal, UnsyncCallback, on_cleanup_local,
+    LocalStorage, RenderEffect, RwSignal, Signal, StoredValue, UnsyncCallback, on_cleanup_local,
 };
-use zgui::view::current_host;
+use zgui::view::{ScrollBehavior, ScrollTarget, current_host};
 use zgui::vocab::{Key, NamedKey, Role};
 use zgui::{component, include_css, view};
 use zgui_ui_primitives::Binding;
@@ -118,6 +118,13 @@ pub fn CommandPalette(
 
     let selected_idx = RwSignal::new_local(0usize);
     let input_ref = NodeRef::new();
+    let list_ref = NodeRef::new();
+    let item_refs = StoredValue::new_local(Vec::<NodeRef>::new());
+    let active_idx = Signal::derive_local(move || {
+        selected_idx
+            .get()
+            .min(items.with(Vec::len).saturating_sub(1))
+    });
 
     let reset_fx = RenderEffect::new(move |prev: Option<(bool, u64)>| {
         let state = (open.get().unwrap_or(false), generation.get());
@@ -161,6 +168,24 @@ pub fn CommandPalette(
                     leading_icon = IconName::Search,
                     placeholder = placeholder,
                     label = title,
+                    input_attrs = Attrs::new().a11y_from(
+                        A11yBinding::unspecified()
+                            .controls(list_ref)
+                            .active_descendant(move || {
+                                if items.with(Vec::len) == 0 {
+                                    return zgui::vocab::NodeId(0);
+                                }
+                                let idx = active_idx.get();
+                                item_refs
+                                    .try_with_value(|refs| {
+                                        refs.get(idx).and_then(|node_ref| node_ref.get())
+                                    })
+                                    .flatten()
+                                    .map_or(zgui::vocab::NodeId(0), |id| {
+                                        zgui::vocab::NodeId(id.as_u64())
+                                    })
+                            }),
+                    ),
                     on_clear = UnsyncCallback::new(move |()| {
                         query.write(String::new());
                         selected_idx.set(0);
@@ -172,6 +197,11 @@ pub fn CommandPalette(
                             ev.prevent_default();
                             ev.stop_propagation();
                             selected_idx.set(next);
+                            if let Some(row_ref) =
+                                item_refs.try_with_value(|refs| refs.get(next).copied()).flatten()
+                            {
+                                row_ref.scroll_to(ScrollTarget::IntoView, ScrollBehavior::Instant);
+                            }
                             return;
                         }
                         match ev.key {
@@ -196,10 +226,16 @@ pub fn CommandPalette(
                     },
                 )
                 scroll(class = "gds-command-palette__scroll") {
-                    column(class = "gds-command-palette__list") {
+                    column(
+                        node_ref = list_ref,
+                        class = "gds-command-palette__list",
+                        a11y:role = Role::ListBox,
+                        a11y:label = move || title.get(),
+                    ) {
                         {move || {
                             let list = items.get();
                             if list.is_empty() {
+                                item_refs.try_update_value(Vec::clear);
                                 return vec![AnyView::new(view! {
                                     EmptyState(
                                         icon = IconName::Search,
@@ -209,11 +245,13 @@ pub fn CommandPalette(
                                     )
                                 })];
                             }
-                            let active = selected_idx.get().min(list.len().saturating_sub(1));
-                            list.into_iter()
+                            let mut refs = Vec::with_capacity(list.len());
+                            let rows = list
+                                .into_iter()
                                 .enumerate()
                                 .map(|(idx, item)| {
-                                    let is_active = idx == active;
+                                    let row_ref = NodeRef::new();
+                                    refs.push(row_ref);
                                     let id_click = item.id;
                                     let title_text = item.title;
                                     let subtitle = item.subtitle;
@@ -222,9 +260,13 @@ pub fn CommandPalette(
                                     let shortcut = item.shortcut;
                                     AnyView::new(view! {
                                         row(
+                                            node_ref = row_ref,
                                             class = "gds-command-palette__item",
-                                            attr:data-active = is_active.then(|| "true".to_owned()),
-                                            a11y:role = Role::Button,
+                                            attr:data-active = move || {
+                                                (idx == active_idx.get()).then(|| "true".to_owned())
+                                            },
+                                            a11y:role = Role::ListBoxOption,
+                                            a11y:selected = move || idx == active_idx.get(),
                                             a11y:label = title_text.clone(),
                                             on:pointer_enter = move |_| selected_idx.set(idx),
                                             on:click = move |_| on_select.run(id_click.clone()),
@@ -261,7 +303,9 @@ pub fn CommandPalette(
                                         }
                                     })
                                 })
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            item_refs.try_update_value(|slot| *slot = refs);
+                            rows
                         }}
                     }
                 }

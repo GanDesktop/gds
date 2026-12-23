@@ -34,6 +34,7 @@ pub use calendar_pickers::{
     DateTimePickerField, DateTimePickerFieldProps, MiniCalendar, MiniCalendarProps, MonthPicker,
     MonthPickerProps, YearPicker, YearPickerProps, decade_grid_years, month_grid_cells,
 };
+pub use chip_input::{ChipAppearance, ChipInputShell, ChipInputShellProps, ChipItem};
 pub use date_picker::{DatePickerField, DatePickerFieldProps};
 pub use datetime_model::{
     CalendarDayCell, TimeSlotOption, WeekStartDay, build_month_cells, build_time_slots,

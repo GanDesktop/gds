@@ -149,7 +149,8 @@
     z-index: 2;
 }
 
-.gds-files-header-resize:hover {
+.gds-files-header-resize:hover,
+.gds-files-header-resize:focus-visible {
     background-color: var(--gds-primary);
 }
 
